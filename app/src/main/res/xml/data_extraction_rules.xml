@@ -3,11 +3,13 @@
     <cloud-backup>
         <include domain="file" path="mynote" />
         <exclude domain="file" path="mynote/secrets.bin" />
+        <exclude domain="file" path="mynote/drive_token.bin" />
         <exclude domain="file" path="mynote/settings.json" />
     </cloud-backup>
     <device-transfer>
         <include domain="file" path="mynote" />
         <exclude domain="file" path="mynote/secrets.bin" />
+        <exclude domain="file" path="mynote/drive_token.bin" />
         <exclude domain="file" path="mynote/settings.json" />
     </device-transfer>
 </data-extraction-rules>

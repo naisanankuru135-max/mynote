@@ -250,6 +250,14 @@ data class AudioClipMeta(
   val aiSummary: String = "",
 )
 
+@Serializable
+data class NotebookFolder(
+  val id: String = UUID.randomUUID().toString(),
+  val name: String,
+  val colorHex: Long = COVER_COLOR_PRESETS.first(),
+  val createdAtMs: Long = System.currentTimeMillis(),
+)
+
 /**
  * Top-level metadata for a notebook stored in local-first JSON files.
  */
@@ -269,6 +277,7 @@ data class NotebookMeta(
   val isLocked: Boolean = false,
   val smartInversion: Boolean? = null,
   val tags: List<String> = emptyList(),
+  val folderId: String? = null,
 )
 
 /**
@@ -282,17 +291,44 @@ data class NotebookDocument(
   val audioClips: List<AudioClipMeta> = emptyList(),
 )
 
+@Serializable
+data class BundleManifest(
+  val version: Int = 1,
+  val folders: List<NotebookFolder> = emptyList(),
+)
+
 /**
- * Global user preferences including PIN hash, Gemini API configuration, and dark-mode sync.
+ * Global user preferences including PIN hash, Gemini API configuration, recent pen colors,
+ * dark-mode sync, and optional Google Drive API token.
  */
 @Serializable
 data class AppSettings(
   val geminiApiKey: String = "",
-  val geminiModel: String = "gemini-2.5-flash",
+  val geminiModel: String = DEFAULT_GEMINI_MODEL,
   val pinHashSha256: String? = null,
   val syncSmartInversionWithOs: Boolean = false,
   val laserDurationMs: Long = 1800L,
   val stylusOnlyDrawing: Boolean = false,
+  val recentPenColors: List<Long> = DEFAULT_RECENT_PEN_COLORS,
+  val googleDriveAccessToken: String = "",
+)
+
+const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+
+val RECOMMENDED_GEMINI_MODELS = listOf(
+  "gemini-3.8-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-4-hydrogen",
+  "gemini-4-neon",
+  "gemini-4-carbon",
+)
+
+val DEFAULT_RECENT_PEN_COLORS = listOf(
+  0xFF1A1C1E,
+  0xFF1565C0,
+  0xFFC62828,
+  0xFF2E7D32,
+  0xFFFFEB3B,
 )
 
 /**

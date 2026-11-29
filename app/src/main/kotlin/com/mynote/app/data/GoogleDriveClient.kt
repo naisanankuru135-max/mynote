@@ -1,0 +1,272 @@
+package com.mynote.app.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.UUID
+
+data class DriveBackupFile(
+  val id: String,
+  val name: String,
+  val modifiedTime: String,
+  val sizeBytes: Long,
+)
+
+/**
+ * Lightweight Google Drive API v3 REST client using an OAuth2 Bearer access token.
+ * Stores backups inside a dedicated `MyNote_Backups` folder in the user's Google Drive.
+ */
+object GoogleDriveClient {
+
+  private const val DRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files"
+  private const val DRIVE_UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart"
+  private const val FOLDER_MIME = "application/vnd.google-apps.folder"
+  private val FILE_ID_REGEX = Regex("^[a-zA-Z0-9_-]{8,128}$")
+
+  internal fun isValidDriveFileId(id: String): Boolean = FILE_ID_REGEX.matches(id)
+
+  suspend fun ensureSyncFolder(
+    accessToken: String,
+    folderName: String = "MyNote_Backups",
+  ): Result<String> = withContext(Dispatchers.IO) {
+    val cleanToken = accessToken.trim()
+    if (cleanToken.isBlank()) {
+      return@withContext Result.failure(IllegalStateException("Google Drive アクセストークンが未設定です。"))
+    }
+    var searchConn: HttpURLConnection? = null
+    var createConn: HttpURLConnection? = null
+    try {
+      val safeFolderName = folderName.replace("'", "")
+      val query = "mimeType='$FOLDER_MIME' and name='$safeFolderName' and trashed=false"
+      val encodedQ = URLEncoder.encode(query, "UTF-8")
+      val searchUrl = "$DRIVE_FILES_URL?q=$encodedQ&fields=files(id,name)&pageSize=5"
+
+      searchConn = (URL(searchUrl).openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 15_000
+        readTimeout = 20_000
+        setRequestProperty("Authorization", "Bearer $cleanToken")
+      }
+      val searchCode = searchConn.responseCode
+      val searchStream = if (searchCode in 200..299) searchConn.inputStream else searchConn.errorStream
+      val searchBody = searchStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+      if (searchCode !in 200..299) {
+        return@withContext Result.failure(RuntimeException(formatDriveError(searchBody, searchCode)))
+      }
+      val files = JSONObject(searchBody).optJSONArray("files")
+      val existingId = files?.optJSONObject(0)?.optString("id").orEmpty()
+      if (isValidDriveFileId(existingId)) {
+        return@withContext Result.success(existingId)
+      }
+
+      // Create dedicated backup folder in Drive
+      createConn = (URL("$DRIVE_FILES_URL?fields=id").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        connectTimeout = 15_000
+        readTimeout = 20_000
+        doOutput = true
+        setRequestProperty("Authorization", "Bearer $cleanToken")
+        setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+      }
+      val createBody = JSONObject()
+        .put("name", safeFolderName)
+        .put("mimeType", FOLDER_MIME)
+      createConn.outputStream.use { it.write(createBody.toString().toByteArray(Charsets.UTF_8)) }
+
+      val createCode = createConn.responseCode
+      val createStream = if (createCode in 200..299) createConn.inputStream else createConn.errorStream
+      val createResp = createStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+      if (createCode !in 200..299) {
+        return@withContext Result.failure(RuntimeException(formatDriveError(createResp, createCode)))
+      }
+      val createdId = JSONObject(createResp).optString("id")
+      if (!isValidDriveFileId(createdId)) {
+        Result.failure(IOException("Google Drive フォルダIDの取得に失敗しました。"))
+      } else {
+        Result.success(createdId)
+      }
+    } catch (e: Exception) {
+      Result.failure(e)
+    } finally {
+      searchConn?.disconnect()
+      createConn?.disconnect()
+    }
+  }
+
+  suspend fun uploadBackupFile(
+    accessToken: String,
+    fileName: String,
+    zipFile: File,
+    mimeType: String = "application/zip",
+  ): Result<DriveBackupFile> = withContext(Dispatchers.IO) {
+    val cleanToken = accessToken.trim()
+    if (cleanToken.isBlank()) {
+      return@withContext Result.failure(IllegalStateException("Google Drive アクセストークンが未設定です。"))
+    }
+    if (!zipFile.exists() || zipFile.length() <= 0L) {
+      return@withContext Result.failure(IllegalStateException("アップロードするバックアップファイルが見つかりません。"))
+    }
+    val folderId = ensureSyncFolder(cleanToken).getOrElse { return@withContext Result.failure(it) }
+
+    val boundary = "MyNoteBoundary_${UUID.randomUUID().toString().replace("-", "")}"
+    val metadataJson = JSONObject()
+      .put("name", fileName)
+      .put("parents", JSONArray().put(folderId))
+      .toString()
+
+    val prefix = buildString {
+      append("--").append(boundary).append("\r\n")
+      append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
+      append(metadataJson).append("\r\n")
+      append("--").append(boundary).append("\r\n")
+      append("Content-Type: ").append(mimeType).append("\r\n\r\n")
+    }.toByteArray(Charsets.UTF_8)
+    val suffix = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+    val totalLength = prefix.size.toLong() + zipFile.length() + suffix.size.toLong()
+
+    var conn: HttpURLConnection? = null
+    try {
+      conn = (URL("$DRIVE_UPLOAD_URL&fields=id,name,modifiedTime,size").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        connectTimeout = 20_000
+        readTimeout = 120_000
+        doOutput = true
+        setFixedLengthStreamingMode(totalLength)
+        setRequestProperty("Authorization", "Bearer $cleanToken")
+        setRequestProperty("Content-Type", "multipart/related; boundary=$boundary")
+      }
+      conn.outputStream.use { out ->
+        out.write(prefix)
+        zipFile.inputStream().buffered().use { input ->
+          input.copyTo(out, bufferSize = 32 * 1024)
+        }
+        out.write(suffix)
+      }
+
+      val code = conn.responseCode
+      val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+      val resp = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+      if (code !in 200..299) {
+        return@withContext Result.failure(RuntimeException(formatDriveError(resp, code)))
+      }
+      val obj = JSONObject(resp)
+      Result.success(
+        DriveBackupFile(
+          id = obj.optString("id"),
+          name = obj.optString("name", fileName),
+          modifiedTime = obj.optString("modifiedTime"),
+          sizeBytes = obj.optString("size").toLongOrNull() ?: zipFile.length(),
+        ),
+      )
+    } catch (e: Exception) {
+      Result.failure(e)
+    } finally {
+      conn?.disconnect()
+    }
+  }
+
+  suspend fun listBackupFiles(accessToken: String): Result<List<DriveBackupFile>> = withContext(Dispatchers.IO) {
+    val cleanToken = accessToken.trim()
+    if (cleanToken.isBlank()) {
+      return@withContext Result.failure(IllegalStateException("Google Drive アクセストークンが未設定です。"))
+    }
+    val folderId = ensureSyncFolder(cleanToken).getOrElse { return@withContext Result.failure(it) }
+    var conn: HttpURLConnection? = null
+    try {
+      val q = "'$folderId' in parents and trashed=false"
+      val encodedQ = URLEncoder.encode(q, "UTF-8")
+      val url = "$DRIVE_FILES_URL?q=$encodedQ&orderBy=modifiedTime%20desc&fields=files(id,name,modifiedTime,size)&pageSize=30"
+      conn = (URL(url).openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 15_000
+        readTimeout = 20_000
+        setRequestProperty("Authorization", "Bearer $cleanToken")
+      }
+      val code = conn.responseCode
+      val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+      val resp = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+      if (code !in 200..299) {
+        return@withContext Result.failure(RuntimeException(formatDriveError(resp, code)))
+      }
+      val arr = JSONObject(resp).optJSONArray("files") ?: JSONArray()
+      val items = buildList {
+        for (i in 0 until arr.length()) {
+          val obj = arr.optJSONObject(i) ?: continue
+          val id = obj.optString("id")
+          if (!isValidDriveFileId(id)) continue
+          add(
+            DriveBackupFile(
+              id = id,
+              name = obj.optString("name", "backup.zip"),
+              modifiedTime = obj.optString("modifiedTime"),
+              sizeBytes = obj.optString("size").toLongOrNull() ?: 0L,
+            ),
+          )
+        }
+      }
+      Result.success(items)
+    } catch (e: Exception) {
+      Result.failure(e)
+    } finally {
+      conn?.disconnect()
+    }
+  }
+
+  suspend fun downloadBackupFile(
+    accessToken: String,
+    fileId: String,
+    targetFile: File,
+  ): Result<File> = withContext(Dispatchers.IO) {
+    val cleanToken = accessToken.trim()
+    if (cleanToken.isBlank()) {
+      return@withContext Result.failure(IllegalStateException("Google Drive アクセストークンが未設定です。"))
+    }
+    if (!isValidDriveFileId(fileId)) {
+      return@withContext Result.failure(IllegalArgumentException("無効なGoogle DriveファイルIDです。"))
+    }
+    var conn: HttpURLConnection? = null
+    try {
+      conn = (URL("$DRIVE_FILES_URL/$fileId?alt=media").openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 20_000
+        readTimeout = 120_000
+        setRequestProperty("Authorization", "Bearer $cleanToken")
+      }
+      val code = conn.responseCode
+      if (code !in 200..299) {
+        val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        return@withContext Result.failure(RuntimeException(formatDriveError(err, code)))
+      }
+      targetFile.parentFile?.mkdirs()
+      conn.inputStream.buffered().use { input ->
+        targetFile.outputStream().use { output ->
+          input.copyTo(output, bufferSize = 32 * 1024)
+        }
+      }
+      Result.success(targetFile)
+    } catch (e: Exception) {
+      if (targetFile.exists()) targetFile.delete()
+      Result.failure(e)
+    } finally {
+      conn?.disconnect()
+    }
+  }
+
+  private fun formatDriveError(responseText: String, code: Int): String {
+    if (code == 401 || code == 403) {
+      return "Google Drive 認証エラー (HTTP $code): アクセストークンの有効期限切れ、または drive.file スコープ権限が不足しています。"
+    }
+    val msg = try {
+      JSONObject(responseText).optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+    } catch (_: Exception) {
+      null
+    }
+    return "Google Drive APIエラー: ${msg ?: "HTTP $code"}"
+  }
+}

@@ -56,6 +56,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.File
 import java.io.OutputStream
 import java.util.UUID
 import kotlin.math.abs
@@ -322,6 +323,40 @@ class EditorViewModel(
     val updatedBox = state.penBox.toMutableList().apply { set(index, updatedSlot) }
     _uiState.update { it.copy(penBox = updatedBox) }
     persistenceQueue.trySend { repository.savePenBox(updatedBox) }
+  }
+
+  fun selectRecentColor(colorHex: Long) {
+    val cleanHex = 0xFF000000L or (colorHex and 0xFFFFFFL)
+    val state = _uiState.value
+    val index = state.selectedSlotIndex
+    val current = state.penBox.getOrNull(index) ?: return
+    val updatedSlot = current.copy(colorHex = cleanHex)
+    val updatedBox = state.penBox.toMutableList().apply { set(index, updatedSlot) }
+    _uiState.update { it.copy(penBox = updatedBox, activeTool = EditorTool.PEN) }
+    persistenceQueue.trySend { repository.savePenBox(updatedBox) }
+  }
+
+  fun addAndSelectColor(colorHex: Long) {
+    val rgb = colorHex and 0xFFFFFFL
+    val cleanHex = 0xFF000000L or rgb
+    val state = _uiState.value
+    val nextRecent = (listOf(cleanHex) + state.settings.recentPenColors.filterNot { (it and 0xFFFFFFL) == rgb }).take(5)
+    val updatedSettings = state.settings.copy(recentPenColors = nextRecent)
+    val index = state.selectedSlotIndex
+    val current = state.penBox.getOrNull(index) ?: return
+    val updatedSlot = current.copy(colorHex = cleanHex)
+    val updatedBox = state.penBox.toMutableList().apply { set(index, updatedSlot) }
+    _uiState.update {
+      it.copy(
+        settings = updatedSettings,
+        penBox = updatedBox,
+        activeTool = EditorTool.PEN,
+      )
+    }
+    persistenceQueue.trySend {
+      repository.savePenBox(updatedBox)
+      repository.saveSettings(updatedSettings)
+    }
   }
 
   fun transformCamera(centroid: Offset, panDelta: Offset, zoomChange: Float) {
@@ -1550,6 +1585,44 @@ class EditorViewModel(
         onDone(true)
       } catch (e: Exception) {
         _uiState.update { it.copy(statusMessage = "バックアップ書き出し失敗: ${e.message ?: "エラー"}") }
+        onDone(false)
+      }
+    }
+  }
+
+  fun exportNotebookPdfToFile(
+    file: File,
+    includeBg: Boolean,
+    includeTapes: Boolean,
+    quality: Int,
+    onDone: (Boolean) -> Unit,
+  ) {
+    val state = _uiState.value
+    val meta = state.meta ?: run {
+      onDone(false)
+      return
+    }
+    val doc = NotebookDocument(meta, state.pages, state.bookmarks, state.audioClips)
+    viewModelScope.launch {
+      try {
+        file.outputStream().use {
+          PdfHelper.exportNotebookToPdf(repository, doc, it, includeBg, includeTapes, quality)
+        }
+        onDone(true)
+      } catch (e: Exception) {
+        _uiState.update { it.copy(statusMessage = "Google Drive用PDF作成失敗: ${e.message ?: "エラー"}") }
+        onDone(false)
+      }
+    }
+  }
+
+  fun exportBackupZipToFile(file: File, onDone: (Boolean) -> Unit) {
+    viewModelScope.launch {
+      try {
+        file.outputStream().use { repository.exportBackupZip(notebookId, it) }
+        onDone(true)
+      } catch (e: Exception) {
+        _uiState.update { it.copy(statusMessage = "Google Drive用バックアップ作成失敗: ${e.message ?: "エラー"}") }
         onDone(false)
       }
     }

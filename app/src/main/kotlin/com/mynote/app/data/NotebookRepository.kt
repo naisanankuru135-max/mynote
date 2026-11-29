@@ -33,6 +33,7 @@ import javax.crypto.spec.PBEKeySpec
 interface NotebookRepository {
   val notebooks: Flow<List<NotebookMeta>>
   val trashedNotebooks: Flow<List<NotebookMeta>>
+  val folders: Flow<List<NotebookFolder>>
   val settings: Flow<AppSettings>
 
   suspend fun refreshNotebooks()
@@ -41,6 +42,7 @@ interface NotebookRepository {
     mode: NotebookMode,
     template: PaperTemplate,
     coverColorHex: Long,
+    folderId: String? = null,
   ): NotebookMeta
 
   suspend fun importPdfNotebook(
@@ -48,7 +50,17 @@ interface NotebookRepository {
     pdfUri: Uri,
     title: String,
     coverColorHex: Long = COVER_COLOR_PRESETS[0],
+    folderId: String? = null,
   ): NotebookMeta?
+
+  suspend fun createFolder(
+    name: String,
+    colorHex: Long = COVER_COLOR_PRESETS[0],
+  ): NotebookFolder
+  suspend fun renameFolder(folderId: String, newName: String)
+  suspend fun deleteFolder(folderId: String)
+  suspend fun moveNotebookToFolder(notebookId: String, folderId: String?)
+  suspend fun moveNotebooksToFolder(notebookIds: Set<String>, folderId: String?)
 
   suspend fun moveToTrash(notebookId: String)
   suspend fun restoreFromTrash(notebookId: String)
@@ -82,7 +94,9 @@ interface NotebookRepository {
   suspend fun saveSettings(settings: AppSettings)
 
   suspend fun exportBackupZip(notebookId: String, outputStream: OutputStream)
+  suspend fun exportAllNotebooksZip(outputStream: OutputStream)
   suspend fun importBackupZip(inputStream: InputStream): NotebookMeta?
+  suspend fun importBackupOrBundleZip(inputStream: InputStream): List<NotebookMeta>
 }
 
 class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
@@ -100,23 +114,29 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   private val _trashedNotebooks = MutableStateFlow<List<NotebookMeta>>(emptyList())
   override val trashedNotebooks: Flow<List<NotebookMeta>> = _trashedNotebooks.asStateFlow()
 
+  private val _folders = MutableStateFlow<List<NotebookFolder>>(emptyList())
+  override val folders: Flow<List<NotebookFolder>> = _folders.asStateFlow()
+
   private val _settings = MutableStateFlow(AppSettings())
   override val settings: Flow<AppSettings> = _settings.asStateFlow()
 
   private val notebooksDir: File get() = File(rootDir, "notebooks")
   private val indexFile: File get() = File(rootDir, "index.json")
+  private val foldersFile: File get() = File(rootDir, "folders.json")
   private val penBoxFile: File get() = File(rootDir, "pen_box.json")
   private val settingsFile: File get() = File(rootDir, "settings.json")
   private val secretStorage: SecretStorage by lazy { SecretStorage(File(rootDir, "secrets.bin")) }
+  private val driveTokenStorage: SecretStorage by lazy { SecretStorage(File(rootDir, "drive_token.bin")) }
 
   override suspend fun refreshNotebooks() {
-    val (loaded, loadedSettings) = withContext(Dispatchers.IO) {
+    val (loaded, loadedFolders, loadedSettings) = withContext(Dispatchers.IO) {
       ioMutex.withLock {
         ensureRoot()
-        readIndexLocked() to readSettingsLocked()
+        Triple(readIndexLocked(), readFoldersLocked(), readSettingsLocked())
       }
     }
     publishIndex(loaded)
+    _folders.value = loadedFolders
     _settings.value = loadedSettings
   }
 
@@ -125,6 +145,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     mode: NotebookMode,
     template: PaperTemplate,
     coverColorHex: Long,
+    folderId: String?,
   ): NotebookMeta {
     val now = System.currentTimeMillis()
     val firstPage = PageMeta(
@@ -140,6 +161,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       updatedAtMs = now,
       pageIds = listOf(firstPage.id),
       coverColorHex = coverColorHex,
+      folderId = folderId,
     )
     val doc = NotebookDocument(meta = meta, pages = listOf(firstPage))
 
@@ -161,6 +183,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     pdfUri: Uri,
     title: String,
     coverColorHex: Long,
+    folderId: String?,
   ): NotebookMeta? = withContext(Dispatchers.IO) {
     val notebookId = UUID.randomUUID().toString()
     val notebookDir = File(notebooksDir, notebookId)
@@ -216,6 +239,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         updatedAtMs = now,
         pageIds = pages.map { it.id },
         coverColorHex = coverColorHex,
+        folderId = folderId,
       )
       val doc = NotebookDocument(meta = meta, pages = pages)
       val updatedList = ioMutex.withLock {
@@ -231,6 +255,92 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       notebookDir.deleteRecursively()
       null
     }
+  }
+
+  override suspend fun createFolder(name: String, colorHex: Long): NotebookFolder {
+    val folder = NotebookFolder(
+      name = name.trim().ifBlank { "新しいフォルダ" },
+      colorHex = colorHex,
+    )
+    val updated = withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        val next = readFoldersLocked() + folder
+        writeFoldersLocked(next)
+        next
+      }
+    }
+    _folders.value = updated
+    return folder
+  }
+
+  override suspend fun renameFolder(folderId: String, newName: String) {
+    val trimmed = newName.trim()
+    if (trimmed.isEmpty()) return
+    val updated = withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        val next = readFoldersLocked().map {
+          if (it.id == folderId) it.copy(name = trimmed) else it
+        }
+        writeFoldersLocked(next)
+        next
+      }
+    }
+    _folders.value = updated
+  }
+
+  override suspend fun deleteFolder(folderId: String) {
+    val (updatedFolders, updatedIndex) = withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        val nextFolders = readFoldersLocked().filterNot { it.id == folderId }
+        writeFoldersLocked(nextFolders)
+        val currentIndex = readIndexLocked()
+        val nextIndex = currentIndex.map { meta ->
+          if (meta.folderId == folderId) {
+            readDocumentLocked(meta.id)?.let { doc ->
+              writeDocumentLocked(doc.copy(meta = doc.meta.copy(folderId = null)))
+            }
+            meta.copy(folderId = null)
+          } else {
+            meta
+          }
+        }
+        writeIndexLocked(nextIndex)
+        nextFolders to nextIndex
+      }
+    }
+    _folders.value = updatedFolders
+    publishIndex(updatedIndex)
+  }
+
+  override suspend fun moveNotebookToFolder(notebookId: String, folderId: String?) {
+    moveNotebooksToFolder(setOf(notebookId), folderId)
+  }
+
+  override suspend fun moveNotebooksToFolder(notebookIds: Set<String>, folderId: String?) {
+    if (notebookIds.isEmpty()) return
+    val updatedList = withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        val currentIndex = readIndexLocked()
+        val nextIndex = currentIndex.map { meta ->
+          if (meta.id in notebookIds) {
+            val updatedMeta = meta.copy(folderId = folderId, updatedAtMs = System.currentTimeMillis())
+            readDocumentLocked(meta.id)?.let { doc ->
+              writeDocumentLocked(doc.copy(meta = updatedMeta))
+            }
+            updatedMeta
+          } else {
+            meta
+          }
+        }
+        writeIndexLocked(nextIndex)
+        nextIndex
+      }
+    }
+    publishIndex(updatedList)
   }
 
   override suspend fun moveToTrash(notebookId: String) {
@@ -436,15 +546,17 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   }
 
   override suspend fun saveSettings(settings: AppSettings) {
+    val normalized = normalizeSettings(settings)
     withContext(Dispatchers.IO) {
       ioMutex.withLock {
         ensureRoot()
-        secretStorage.saveApiKey(settings.geminiApiKey)
-        val sanitized = settings.copy(geminiApiKey = "")
+        secretStorage.saveApiKey(normalized.geminiApiKey)
+        driveTokenStorage.saveApiKey(normalized.googleDriveAccessToken)
+        val sanitized = normalized.copy(geminiApiKey = "", googleDriveAccessToken = "")
         atomicWrite(settingsFile, json.encodeToString(sanitized))
       }
     }
-    _settings.value = settings
+    _settings.value = normalized
   }
 
   override suspend fun exportBackupZip(notebookId: String, outputStream: OutputStream) {
@@ -453,86 +565,188 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         val notebookDir = File(notebooksDir, notebookId)
         if (!notebookDir.exists()) return@withLock
         ZipOutputStream(BufferedOutputStream(outputStream)).use { zip ->
-          notebookDir.walkTopDown().filter { it.isFile }.forEach { file ->
-            val relPath = file.relativeTo(notebookDir).path.replace(File.separatorChar, '/')
-            zip.putNextEntry(ZipEntry(relPath))
-            file.inputStream().use { it.copyTo(zip) }
-            zip.closeEntry()
+          addDirectoryEntriesToZip(notebookDir, prefix = "", zip = zip)
+        }
+      }
+    }
+  }
+
+  override suspend fun exportAllNotebooksZip(outputStream: OutputStream) {
+    withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        val folders = readFoldersLocked()
+        val activeIds = readIndexLocked()
+          .filter { it.deletedAtMs == null }
+          .map { it.id }
+        ZipOutputStream(BufferedOutputStream(outputStream)).use { zip ->
+          val manifestBytes = json.encodeToString(BundleManifest(version = 1, folders = folders))
+            .toByteArray(Charsets.UTF_8)
+          zip.putNextEntry(ZipEntry("bundle_manifest.json"))
+          zip.write(manifestBytes)
+          zip.closeEntry()
+
+          activeIds.forEach { nbId ->
+            val nbDir = File(notebooksDir, nbId)
+            if (nbDir.exists()) {
+              addDirectoryEntriesToZip(nbDir, prefix = "notebooks/$nbId/", zip = zip)
+            }
           }
         }
       }
     }
   }
 
+  private fun addDirectoryEntriesToZip(
+    sourceDir: File,
+    prefix: String,
+    zip: ZipOutputStream,
+  ) {
+    sourceDir.walkTopDown().filter { it.isFile }.forEach { file ->
+      val relPath = prefix + file.relativeTo(sourceDir).path.replace(File.separatorChar, '/')
+      zip.putNextEntry(ZipEntry(relPath))
+      file.inputStream().use { it.copyTo(zip) }
+      zip.closeEntry()
+    }
+  }
+
   override suspend fun importBackupZip(inputStream: InputStream): NotebookMeta? =
+    importBackupOrBundleZip(inputStream).firstOrNull()
+
+  override suspend fun importBackupOrBundleZip(inputStream: InputStream): List<NotebookMeta> =
     withContext(Dispatchers.IO) {
       val tempDir = File(rootDir, "import_${UUID.randomUUID()}")
       try {
         tempDir.mkdirs()
-        val canonicalRoot = tempDir.canonicalPath + File.separator
-        ZipInputStream(BufferedInputStream(inputStream)).use { zip ->
-          var entryCount = 0
-          var totalUncompressedBytes = 0L
-          val buffer = ByteArray(16 * 1024)
-          var entry = zip.nextEntry
-          while (entry != null) {
-            entryCount++
-            if (entryCount > MAX_ZIP_ENTRIES) {
-              throw IllegalStateException("Backup archive exceeds maximum entry count")
-            }
-            if (!entry.isDirectory) {
-              val dest = File(tempDir, entry.name)
-              if (dest.canonicalPath.startsWith(canonicalRoot)) {
-                dest.parentFile?.mkdirs()
-                dest.outputStream().use { out ->
-                  while (true) {
-                    val read = zip.read(buffer)
-                    if (read <= 0) break
-                    totalUncompressedBytes += read
-                    if (totalUncompressedBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
-                      throw IllegalStateException("Backup archive exceeds uncompressed size limit")
-                    }
-                    out.write(buffer, 0, read)
-                  }
-                }
+        extractZipSafely(inputStream, tempDir)
+
+        val manifestFile = File(tempDir, "bundle_manifest.json")
+        if (manifestFile.exists()) {
+          val manifest = json.decodeFromString<BundleManifest>(manifestFile.readText())
+          val (updatedFolders, updatedIndex, importedList) = ioMutex.withLock {
+            ensureRoot()
+            val nextFolders = readFoldersLocked().toMutableList()
+            val folderIdMap = mutableMapOf<String, String>()
+            manifest.folders.forEach { incoming ->
+              val existingByName = nextFolders.firstOrNull { it.name == incoming.name }
+              if (existingByName != null) {
+                folderIdMap[incoming.id] = existingByName.id
+              } else {
+                val created = incoming.copy(id = UUID.randomUUID().toString())
+                nextFolders.add(created)
+                folderIdMap[incoming.id] = created.id
               }
             }
-            zip.closeEntry()
-            entry = zip.nextEntry
+            writeFoldersLocked(nextFolders)
+
+            val nextIndex = readIndexLocked().toMutableList()
+            val imported = mutableListOf<NotebookMeta>()
+            val notebooksRoot = File(tempDir, "notebooks")
+            notebooksRoot.listFiles()?.filter { it.isDirectory }?.forEach { nbDir ->
+              importExtractedNotebookLocked(
+                sourceDir = nbDir,
+                resolveFolderId = { fid -> fid?.let { folderIdMap[it] } },
+              )?.let { meta ->
+                nextIndex.add(meta)
+                imported.add(meta)
+              }
+            }
+            writeIndexLocked(nextIndex)
+            Triple(nextFolders, nextIndex, imported.toList())
           }
+          tempDir.deleteRecursively()
+          _folders.value = updatedFolders
+          publishIndex(updatedIndex)
+          return@withContext importedList
         }
+
         val metaFile = File(tempDir, "meta.json")
         if (!metaFile.exists()) {
           tempDir.deleteRecursively()
-          return@withContext null
+          return@withContext emptyList()
         }
-        val doc = json.decodeFromString<NotebookDocument>(metaFile.readText())
-        val newId = UUID.randomUUID().toString()
-        val importedMeta = doc.meta.copy(
-          id = newId,
-          deletedAtMs = null,
-          updatedAtMs = System.currentTimeMillis(),
-        )
-        val importedDoc = doc.copy(meta = importedMeta)
-        val finalDir = File(notebooksDir, newId)
-        if (!tempDir.renameTo(finalDir)) {
-          tempDir.copyRecursively(finalDir, overwrite = true)
-          tempDir.deleteRecursively()
-        }
-        val updatedList = ioMutex.withLock {
+
+        val (updatedIndex, importedMeta) = ioMutex.withLock {
           ensureRoot()
-          writeDocumentLocked(importedDoc)
-          val current = readIndexLocked() + importedMeta
+          val existingFolderIds = readFoldersLocked().map { it.id }.toSet()
+          val meta = importExtractedNotebookLocked(
+            sourceDir = tempDir,
+            resolveFolderId = { fid -> fid?.takeIf { it in existingFolderIds } },
+          ) ?: return@withLock readIndexLocked() to null
+          val current = readIndexLocked() + meta
           writeIndexLocked(current)
-          current
+          current to meta
         }
-        publishIndex(updatedList)
-        importedMeta
+        tempDir.deleteRecursively()
+        if (importedMeta != null) {
+          publishIndex(updatedIndex)
+          listOf(importedMeta)
+        } else {
+          emptyList()
+        }
       } catch (_: Exception) {
         tempDir.deleteRecursively()
-        null
+        emptyList()
       }
     }
+
+  private fun extractZipSafely(inputStream: InputStream, targetDir: File) {
+    val canonicalRoot = targetDir.canonicalPath + File.separator
+    ZipInputStream(BufferedInputStream(inputStream)).use { zip ->
+      var entryCount = 0
+      var totalUncompressedBytes = 0L
+      val buffer = ByteArray(16 * 1024)
+      var entry = zip.nextEntry
+      while (entry != null) {
+        entryCount++
+        if (entryCount > MAX_ZIP_ENTRIES) {
+          throw IllegalStateException("Backup archive exceeds maximum entry count")
+        }
+        if (!entry.isDirectory) {
+          val dest = File(targetDir, entry.name)
+          if (dest.canonicalPath.startsWith(canonicalRoot)) {
+            dest.parentFile?.mkdirs()
+            dest.outputStream().use { out ->
+              while (true) {
+                val read = zip.read(buffer)
+                if (read <= 0) break
+                totalUncompressedBytes += read
+                if (totalUncompressedBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
+                  throw IllegalStateException("Backup archive exceeds uncompressed size limit")
+                }
+                out.write(buffer, 0, read)
+              }
+            }
+          }
+        }
+        zip.closeEntry()
+        entry = zip.nextEntry
+      }
+    }
+  }
+
+  private fun importExtractedNotebookLocked(
+    sourceDir: File,
+    resolveFolderId: (String?) -> String?,
+  ): NotebookMeta? {
+    val metaFile = File(sourceDir, "meta.json")
+    if (!metaFile.exists()) return null
+    val doc = json.decodeFromString<NotebookDocument>(metaFile.readText())
+    val newId = UUID.randomUUID().toString()
+    val importedMeta = doc.meta.copy(
+      id = newId,
+      deletedAtMs = null,
+      updatedAtMs = System.currentTimeMillis(),
+      folderId = resolveFolderId(doc.meta.folderId),
+    )
+    val importedDoc = doc.copy(meta = importedMeta)
+    val finalDir = File(notebooksDir, newId)
+    if (!sourceDir.renameTo(finalDir)) {
+      sourceDir.copyRecursively(finalDir, overwrite = true)
+    }
+    writeDocumentLocked(importedDoc)
+    return importedMeta
+  }
 
   private fun ensureRoot() {
     if (!rootDir.exists()) rootDir.mkdirs()
@@ -552,6 +766,19 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     atomicWrite(indexFile, json.encodeToString(items))
   }
 
+  private fun readFoldersLocked(): List<NotebookFolder> {
+    if (!foldersFile.exists()) return emptyList()
+    return try {
+      json.decodeFromString<List<NotebookFolder>>(foldersFile.readText())
+    } catch (_: Exception) {
+      emptyList()
+    }
+  }
+
+  private fun writeFoldersLocked(items: List<NotebookFolder>) {
+    atomicWrite(foldersFile, json.encodeToString(items))
+  }
+
   private fun readSettingsLocked(): AppSettings {
     val parsed = if (!settingsFile.exists()) {
       AppSettings()
@@ -562,18 +789,57 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         AppSettings()
       }
     }
-    // Migrate legacy plaintext API key from settings.json into SecretStorage automatically
+    // Migrate legacy plaintext keys from settings.json into encrypted storage automatically
     val storedKey = secretStorage.loadApiKey()
+    var rewriteSettings = false
     val effectiveKey = if (storedKey.isNotEmpty()) {
       storedKey
     } else if (parsed.geminiApiKey.isNotBlank()) {
       secretStorage.saveApiKey(parsed.geminiApiKey)
-      atomicWrite(settingsFile, json.encodeToString(parsed.copy(geminiApiKey = "")))
+      rewriteSettings = true
       parsed.geminiApiKey
     } else {
       ""
     }
-    return parsed.copy(geminiApiKey = effectiveKey)
+    val storedDriveToken = driveTokenStorage.loadApiKey()
+    val effectiveDriveToken = if (storedDriveToken.isNotEmpty()) {
+      storedDriveToken
+    } else if (parsed.googleDriveAccessToken.isNotBlank()) {
+      driveTokenStorage.saveApiKey(parsed.googleDriveAccessToken)
+      rewriteSettings = true
+      parsed.googleDriveAccessToken
+    } else {
+      ""
+    }
+    val normalized = normalizeSettings(
+      parsed.copy(
+        geminiApiKey = effectiveKey,
+        googleDriveAccessToken = effectiveDriveToken,
+      ),
+    )
+    if (rewriteSettings || parsed.geminiModel == "gemini-2.5-flash") {
+      val sanitized = normalized.copy(geminiApiKey = "", googleDriveAccessToken = "")
+      atomicWrite(settingsFile, json.encodeToString(sanitized))
+    }
+    return normalized
+  }
+
+  private fun normalizeSettings(raw: AppSettings): AppSettings {
+    val migratedModel = raw.geminiModel.trim().let { m ->
+      if (m.isEmpty() || m == "gemini-2.5-flash") DEFAULT_GEMINI_MODEL else m
+    }
+    val distinctColors = mutableListOf<Long>()
+    val seenRgb = mutableSetOf<Long>()
+    (raw.recentPenColors + DEFAULT_RECENT_PEN_COLORS).forEach { colorHex ->
+      val rgb = colorHex and 0xFFFFFFL
+      if (distinctColors.size < 5 && seenRgb.add(rgb)) {
+        distinctColors.add(0xFF000000L or rgb)
+      }
+    }
+    return raw.copy(
+      geminiModel = migratedModel,
+      recentPenColors = distinctColors,
+    )
   }
 
   private fun readDocumentLocked(notebookId: String): NotebookDocument? {

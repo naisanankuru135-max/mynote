@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.GraphicEq
@@ -704,6 +707,105 @@ fun AudioAndAiSheet(
   }
 }
 
+private val EXTENDED_COLOR_PALETTE = listOf(
+  0xFF1A1C1E, 0xFF546E7A, 0xFF78909C, 0xFFFFFFFF,
+  0xFF1565C0, 0xFF0288D1, 0xFF00ACC1, 0xFF40C4FF,
+  0xFF2E7D32, 0xFF00897B, 0xFF43A047, 0xFF69F0AE,
+  0xFFC62828, 0xFFD81B60, 0xFF8E24AA, 0xFF6A1B9A,
+  0xFFEF6C00, 0xFFF4511E, 0xFFFFAB40, 0xFFFFEB3B,
+  0xFFFF80AB, 0xFFB388FF, 0xFF795548, 0xFF000000,
+)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun ColorPickerSheet(
+  currentColorHex: Long,
+  onDismiss: () -> Unit,
+  onColorSelected: (Long) -> Unit,
+) {
+  var selectedHex by remember(currentColorHex) {
+    mutableStateOf(0xFF000000L or (currentColorHex and 0xFFFFFFL))
+  }
+  var hexText by remember(currentColorHex) {
+    mutableStateOf(String.format("#%06X", (currentColorHex and 0xFFFFFFL)))
+  }
+
+  ModalBottomSheet(onDismissRequest = onDismiss) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 20.dp, vertical = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+      Text("その他の色を選択", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+      FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        EXTENDED_COLOR_PALETTE.forEach { hex ->
+          val isSelected = (selectedHex and 0xFFFFFFL) == (hex and 0xFFFFFFL)
+          Box(
+            modifier = Modifier
+              .size(38.dp)
+              .clip(CircleShape)
+              .background(Color(hex))
+              .border(
+                width = if (isSelected) 3.dp else 1.dp,
+                color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.45f),
+                shape = CircleShape,
+              )
+              .clickable {
+                selectedHex = 0xFF000000L or (hex and 0xFFFFFFL)
+                hexText = String.format("#%06X", (hex and 0xFFFFFFL))
+              },
+          )
+        }
+      }
+
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        OutlinedTextField(
+          value = hexText,
+          onValueChange = { input ->
+            hexText = input.uppercase().take(7)
+            val cleaned = hexText.removePrefix("#")
+            if (cleaned.length == 6) {
+              cleaned.toLongOrNull(16)?.let { rgb ->
+                selectedHex = 0xFF000000L or rgb
+              }
+            }
+          },
+          label = { Text("HEX (#RRGGBB)") },
+          singleLine = true,
+          modifier = Modifier.weight(1f),
+        )
+        Box(
+          modifier = Modifier
+            .size(42.dp)
+            .clip(CircleShape)
+            .background(Color(selectedHex))
+            .border(1.5.dp, Color.Gray, CircleShape),
+        )
+      }
+
+      Button(
+        onClick = {
+          onColorSelected(selectedHex)
+          onDismiss()
+        },
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Text("この色を追加して使う")
+      }
+      Spacer(Modifier.height(12.dp))
+    }
+  }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExportSheet(
@@ -711,6 +813,8 @@ fun ExportSheet(
   onExportPdf: (includeBg: Boolean, includeTapes: Boolean, quality: Int) -> Unit,
   onExportPng: (includeBg: Boolean, includeTapes: Boolean) -> Unit,
   onExportBackup: () -> Unit,
+  onSharePdfToDrive: (includeBg: Boolean, includeTapes: Boolean, quality: Int) -> Unit,
+  onShareBackupToDrive: () -> Unit,
 ) {
   var includeBg by remember { mutableStateOf(true) }
   var includeTapes by remember { mutableStateOf(false) }
@@ -767,6 +871,32 @@ fun ExportSheet(
         modifier = Modifier.fillMaxWidth(),
       ) {
         Text("ノート丸ごとバックアップ (.mynote.zip)")
+      }
+      HorizontalDivider()
+      Text("Google Drive へ直接送信", style = MaterialTheme.typography.labelLarge)
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        FilledTonalButton(
+          onClick = {
+            onDismiss()
+            onSharePdfToDrive(includeBg, includeTapes, quality.roundToInt())
+          },
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("PDF送信")
+        }
+        FilledTonalButton(
+          onClick = {
+            onDismiss()
+            onShareBackupToDrive()
+          },
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("バックアップ送信")
+        }
       }
       Spacer(Modifier.height(16.dp))
     }

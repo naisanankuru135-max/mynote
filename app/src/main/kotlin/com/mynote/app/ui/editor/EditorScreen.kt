@@ -6,9 +6,9 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,11 +37,10 @@ import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddBox
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixNormal
-import androidx.compose.material.icons.filled.BorderColor
-import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.DarkMode
@@ -56,7 +56,6 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.ZoomIn
@@ -71,6 +70,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -99,6 +99,7 @@ import androidx.core.content.ContextCompat
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.mynote.app.data.GoogleDriveShareHelper
 import com.mynote.app.data.NotebookMode
 import com.mynote.app.data.NotebookRepository
 import com.mynote.app.data.PaperTemplate
@@ -131,12 +132,19 @@ fun EditorScreen(
   var viewportSize by remember { mutableStateOf(IntSize.Zero) }
   var hasInitializedCamera by remember(notebookId) { mutableStateOf(false) }
 
-  var showPenCustomizer by remember { mutableStateOf(false) }
+  var showBrushQuickPanel by remember { mutableStateOf(false) }
+  var showColorPickerSheet by remember { mutableStateOf(false) }
   var showLayerSheet by remember { mutableStateOf(false) }
   var showTemplateMenu by remember { mutableStateOf(false) }
   var showInsertSheet by remember { mutableStateOf(false) }
   var showAudioAiSheet by remember { mutableStateOf(false) }
   var showExportSheet by remember { mutableStateOf(false) }
+
+  LaunchedEffect(uiState.activeTool) {
+    if (uiState.activeTool != EditorTool.PEN) {
+      showBrushQuickPanel = false
+    }
+  }
 
   var pendingPdfExportOpts by remember { mutableStateOf(Triple(true, false, 82)) }
   var pendingPngExportOpts by remember { mutableStateOf(true to false) }
@@ -415,20 +423,10 @@ fun EditorScreen(
             onEnterReadingMode = viewModel::toggleReadingMode,
           )
 
-          ToolAndPenBoxBar(
+          EditorToolBar(
             activeTool = uiState.activeTool,
-            penBox = uiState.penBox,
-            selectedSlotIndex = uiState.selectedSlotIndex,
             activeLayerLocked = uiState.activeLayer?.isLocked == true,
             onSelectTool = viewModel::selectTool,
-            onClickPenSlot = { index ->
-              if (uiState.activeTool == EditorTool.PEN && uiState.selectedSlotIndex == index) {
-                showPenCustomizer = true
-              } else {
-                viewModel.selectPenSlot(index)
-              }
-            },
-            onOpenPenCustomizer = { showPenCustomizer = true },
           )
         }
       }
@@ -449,18 +447,55 @@ fun EditorScreen(
         }
       }
 
-      // 5. Floating Pomodoro Timer HUD (Bottom-Left)
-      if (uiState.pomodoro.isVisible && !uiState.isReadingMode) {
-        PomodoroTimerPill(
-          state = uiState.pomodoro,
-          onToggleRun = viewModel::toggleTimerRunning,
-          onReset = viewModel::resetTimer,
-          onHide = viewModel::toggleTimerVisible,
+      // 5. Bottom-Left Dock: Pomodoro Pill (when visible) + Minimal 5-Color Dock (hidden in Reading Mode)
+      if (!uiState.isReadingMode) {
+        Column(
           modifier = Modifier
             .align(Alignment.BottomStart)
             .navigationBarsPadding()
             .padding(16.dp),
-        )
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+          horizontalAlignment = Alignment.Start,
+        ) {
+          if (uiState.pomodoro.isVisible) {
+            PomodoroTimerPill(
+              state = uiState.pomodoro,
+              onToggleRun = viewModel::toggleTimerRunning,
+              onReset = viewModel::resetTimer,
+              onHide = viewModel::toggleTimerVisible,
+            )
+          }
+
+          AnimatedVisibility(visible = showBrushQuickPanel && uiState.activeTool == EditorTool.PEN) {
+            BrushQuickSettingsCard(
+              slot = uiState.currentSlot,
+              onUpdate = { tool, sizeDp, alpha ->
+                viewModel.updateSelectedPenSlot(toolType = tool, sizeDp = sizeDp, alpha = alpha)
+              },
+              onClose = { showBrushQuickPanel = false },
+            )
+          }
+
+          ColorPalettePill(
+            recentColors = uiState.settings.recentPenColors,
+            selectedColorHex = uiState.currentSlot.colorHex,
+            isPenToolActive = uiState.activeTool == EditorTool.PEN,
+            onColorClick = { clickedHex ->
+              val isSameActiveColor = uiState.activeTool == EditorTool.PEN &&
+                (uiState.currentSlot.colorHex and 0xFFFFFFL) == (clickedHex and 0xFFFFFFL)
+              if (isSameActiveColor) {
+                showBrushQuickPanel = !showBrushQuickPanel
+              } else {
+                viewModel.selectRecentColor(clickedHex)
+                showBrushQuickPanel = false
+              }
+            },
+            onOpenMoreColors = {
+              showBrushQuickPanel = false
+              showColorPickerSheet = true
+            },
+          )
+        }
       }
 
       // 6. Bottom-Right Zoom & Fit HUD
@@ -500,12 +535,12 @@ fun EditorScreen(
   }
 
   // Sheets & Dialogs
-  if (showPenCustomizer) {
-    PenCustomizerSheet(
-      slot = uiState.currentSlot,
-      onDismiss = { showPenCustomizer = false },
-      onUpdate = { tool, colorHex, sizeDp, alpha ->
-        viewModel.updateSelectedPenSlot(tool, colorHex, sizeDp, alpha)
+  if (showColorPickerSheet) {
+    ColorPickerSheet(
+      currentColorHex = uiState.currentSlot.colorHex,
+      onDismiss = { showColorPickerSheet = false },
+      onColorSelected = { chosenHex ->
+        viewModel.addAndSelectColor(chosenHex)
       },
     )
   }
@@ -583,6 +618,32 @@ fun EditorScreen(
       },
       onExportBackup = {
         backupCreateLauncher.launch("${meta.title}.mynote.zip")
+      },
+      onSharePdfToDrive = { bg, tapes, q ->
+        val tmpFile = GoogleDriveShareHelper.createTempExportFile(context, "${meta.title}.pdf")
+        viewModel.exportNotebookPdfToFile(tmpFile, bg, tapes, q) { ok ->
+          if (ok) {
+            GoogleDriveShareHelper.shareFileToGoogleDrive(
+              context = context,
+              file = tmpFile,
+              mimeType = "application/pdf",
+              title = "${meta.title}.pdf",
+            )
+          }
+        }
+      },
+      onShareBackupToDrive = {
+        val tmpFile = GoogleDriveShareHelper.createTempExportFile(context, "${meta.title}.mynote.zip")
+        viewModel.exportBackupZipToFile(tmpFile) { ok ->
+          if (ok) {
+            GoogleDriveShareHelper.shareFileToGoogleDrive(
+              context = context,
+              file = tmpFile,
+              mimeType = "application/zip",
+              title = "${meta.title}.mynote.zip",
+            )
+          }
+        }
       },
     )
   }
@@ -785,14 +846,10 @@ private fun EditorTopBar(
 }
 
 @Composable
-private fun ToolAndPenBoxBar(
+private fun EditorToolBar(
   activeTool: EditorTool,
-  penBox: List<PenSlot>,
-  selectedSlotIndex: Int,
   activeLayerLocked: Boolean,
   onSelectTool: (EditorTool) -> Unit,
-  onClickPenSlot: (Int) -> Unit,
-  onOpenPenCustomizer: () -> Unit,
 ) {
   Surface(
     shape = RoundedCornerShape(22.dp),
@@ -823,21 +880,130 @@ private fun ToolAndPenBoxBar(
           modifier = Modifier.padding(horizontal = 6.dp),
         )
       }
+    }
+  }
+}
 
-      Spacer(Modifier.width(4.dp))
+@Composable
+private fun ColorPalettePill(
+  recentColors: List<Long>,
+  selectedColorHex: Long,
+  isPenToolActive: Boolean,
+  onColorClick: (Long) -> Unit,
+  onOpenMoreColors: () -> Unit,
+) {
+  val palette = recentColors.take(5)
+  Surface(
+    shape = RoundedCornerShape(26.dp),
+    tonalElevation = 5.dp,
+    shadowElevation = 5.dp,
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      palette.forEach { hex ->
+        val selected = isPenToolActive && (selectedColorHex and 0xFFFFFFL) == (hex and 0xFFFFFFL)
+        Box(
+          contentAlignment = Alignment.Center,
+          modifier = Modifier
+            .size(32.dp)
+            .clip(CircleShape)
+            .then(
+              if (selected) {
+                Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
+              } else {
+                Modifier
+              },
+            )
+            .clickable { onColorClick(hex) }
+            .padding(3.dp),
+        ) {
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .clip(CircleShape)
+              .background(Color(hex))
+              .border(1.dp, Color.Gray.copy(alpha = 0.45f), CircleShape),
+          )
+        }
+      }
 
-      penBox.forEachIndexed { index, slot ->
-        val isSelected = activeTool == EditorTool.PEN && index == selectedSlotIndex
-        PenSlotChip(
-          slot = slot,
-          selected = isSelected,
-          onClick = { onClickPenSlot(index) },
+      Surface(
+        onClick = onOpenMoreColors,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        modifier = Modifier.size(30.dp),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector = Icons.Default.Add,
+            contentDescription = "その他の色を追加",
+            modifier = Modifier.size(18.dp),
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun BrushQuickSettingsCard(
+  slot: PenSlot,
+  onUpdate: (tool: PenToolType?, sizeDp: Float?, alpha: Float?) -> Unit,
+  onClose: () -> Unit,
+) {
+  Surface(
+    shape = RoundedCornerShape(18.dp),
+    tonalElevation = 6.dp,
+    shadowElevation = 6.dp,
+    modifier = Modifier.widthIn(min = 240.dp, max = 310.dp),
+  ) {
+    Column(
+      modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text(
+          text = "太さ: ${((slot.sizeDp * 10).roundToInt() / 10f)} dp",
+          style = MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.Bold,
         )
+        TextButton(onClick = onClose) {
+          Text("閉じる", style = MaterialTheme.typography.labelSmall)
+        }
       }
-
-      IconButton(onClick = onOpenPenCustomizer, modifier = Modifier.size(34.dp)) {
-        Icon(Icons.Default.Tune, contentDescription = "ペン設定を編集", modifier = Modifier.size(18.dp))
+      Slider(
+        value = slot.sizeDp,
+        onValueChange = { onUpdate(null, it, null) },
+        valueRange = 0.8f..32f,
+      )
+      Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        PenToolType.entries.forEach { type ->
+          FilterChip(
+            selected = slot.toolType == type,
+            onClick = { onUpdate(type, null, null) },
+            label = { Text(type.displayName, style = MaterialTheme.typography.labelSmall) },
+          )
+        }
       }
+      Text(
+        text = "不透明度: ${(slot.alpha * 100).roundToInt()}%",
+        style = MaterialTheme.typography.labelSmall,
+      )
+      Slider(
+        value = slot.alpha,
+        onValueChange = { onUpdate(null, null, it) },
+        valueRange = 0.1f..1f,
+      )
     }
   }
 }
@@ -855,55 +1021,6 @@ private fun ToolChip(
     leadingIcon = { Icon(icon, contentDescription = label, modifier = Modifier.size(16.dp)) },
     label = { Text(label, style = MaterialTheme.typography.labelMedium) },
   )
-}
-
-@Composable
-private fun PenSlotChip(
-  slot: PenSlot,
-  selected: Boolean,
-  onClick: () -> Unit,
-) {
-  val borderColor = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
-  val bgColor = if (selected) {
-    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-  } else {
-    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-  }
-  val inkColor = Color(slot.colorHex).copy(alpha = if (slot.toolType == PenToolType.HIGHLIGHTER) 0.75f else 1f)
-
-  Surface(
-    onClick = onClick,
-    shape = RoundedCornerShape(12.dp),
-    color = bgColor,
-    border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) borderColor else Color.Gray.copy(alpha = 0.25f)),
-  ) {
-    Row(
-      modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-      Box(
-        modifier = Modifier
-          .size(14.dp)
-          .clip(CircleShape)
-          .background(inkColor)
-          .border(1.dp, Color.Black.copy(alpha = 0.25f), CircleShape),
-      )
-      Icon(
-        imageVector = when (slot.toolType) {
-          PenToolType.HIGHLIGHTER -> Icons.Default.BorderColor
-          PenToolType.FOUNTAIN_PEN -> Icons.Default.Brush
-          else -> Icons.Default.Edit
-        },
-        contentDescription = slot.toolType.displayName,
-        modifier = Modifier.size(13.dp),
-      )
-      Text(
-        text = "${(slot.sizeDp * 10).roundToInt() / 10f}",
-        style = MaterialTheme.typography.labelSmall,
-      )
-    }
-  }
 }
 
 @Composable

@@ -200,4 +200,81 @@ class FileNotebookRepositoryTest {
     assertEquals(0xFFFF5722, reloaded[0].colorHex)
     assertEquals(4.5f, reloaded[0].sizeDp, 0.01f)
   }
+
+  @Test
+  fun folders_createMoveRenameAndDeletePreservingNotebooks() = runTest {
+    val repo = FileNotebookRepository(tempFolder.newFolder("mynote_folders"))
+    val nb1 = repo.createNotebook("数学I", NotebookMode.PAGED, PaperTemplate.GRID, 0xFF3949AB)
+    val nb2 = repo.createNotebook("線形代数", NotebookMode.PAGED, PaperTemplate.GRID, 0xFF00897B)
+
+    val folder = repo.createFolder("大学講義", 0xFF3949AB)
+    assertEquals(1, repo.folders.first().size)
+
+    repo.moveNotebooksToFolder(setOf(nb1.id, nb2.id), folder.id)
+    assertTrue(repo.notebooks.first().all { it.folderId == folder.id })
+
+    repo.renameFolder(folder.id, "理工学部ノート")
+    assertEquals("理工学部ノート", repo.folders.first().first().name)
+
+    // Deleting a folder must keep the notebooks cleanly ungrouped (folderId == null)
+    repo.deleteFolder(folder.id)
+    assertTrue(repo.folders.first().isEmpty())
+    val remaining = repo.notebooks.first()
+    assertEquals(2, remaining.size)
+    assertTrue(remaining.all { it.folderId == null })
+  }
+
+  @Test
+  fun exportAllNotebooksZip_and_importBackupOrBundleZip_roundTripsFolders() = runTest {
+    val srcRepo = FileNotebookRepository(tempFolder.newFolder("mynote_bundle_src"))
+    val folder = srcRepo.createFolder("資格勉強", 0xFF00897B)
+    val nb1 = srcRepo.createNotebook("統計検定", NotebookMode.PAGED, PaperTemplate.RULED, 0xFF3949AB, folder.id)
+    val nb2 = srcRepo.createNotebook("フリーメモ", NotebookMode.INFINITE, PaperTemplate.DOT, 0xFFD81B60)
+
+    val bundleBytes = ByteArrayOutputStream().use { out ->
+      srcRepo.exportAllNotebooksZip(out)
+      out.toByteArray()
+    }
+
+    val dstRepo = FileNotebookRepository(tempFolder.newFolder("mynote_bundle_dst"))
+    val imported = ByteArrayInputStream(bundleBytes).use { input ->
+      dstRepo.importBackupOrBundleZip(input)
+    }
+
+    assertEquals(2, imported.size)
+    val dstFolders = dstRepo.folders.first()
+    assertEquals(1, dstFolders.size)
+    assertEquals("資格勉強", dstFolders.first().name)
+    val restoredNb1 = dstRepo.notebooks.first().first { it.title == "統計検定" }
+    val restoredNb2 = dstRepo.notebooks.first().first { it.title == "フリーメモ" }
+    assertNotEquals(nb1.id, restoredNb1.id)
+    assertNotEquals(nb2.id, restoredNb2.id)
+    assertEquals(dstFolders.first().id, restoredNb1.folderId)
+    assertNull(restoredNb2.folderId)
+  }
+
+  @Test
+  fun settings_migratesLegacyModel_encryptsDriveToken_andPersistsRecentColors() = runTest {
+    val rootDir = tempFolder.newFolder("mynote_settings_v11")
+    val repo = FileNotebookRepository(rootDir)
+    val customColors = listOf(0xFFABCDEF, 0xFF112233, 0xFF445566, 0xFF778899, 0xFFAABBCC)
+
+    repo.saveSettings(
+      AppSettings(
+        geminiApiKey = "gem-key",
+        geminiModel = "gemini-2.5-flash",
+        recentPenColors = customColors,
+        googleDriveAccessToken = "ya29.drive-secret-token",
+      ),
+    )
+
+    val rawSettings = File(rootDir, "settings.json").readText()
+    assertFalse(rawSettings.contains("gem-key"))
+    assertFalse(rawSettings.contains("ya29.drive-secret-token"))
+
+    val loaded = repo.loadSettings()
+    assertEquals(DEFAULT_GEMINI_MODEL, loaded.geminiModel)
+    assertEquals("ya29.drive-secret-token", loaded.googleDriveAccessToken)
+    assertEquals(customColors, loaded.recentPenColors)
+  }
 }

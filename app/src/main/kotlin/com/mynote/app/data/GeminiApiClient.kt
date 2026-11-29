@@ -22,7 +22,7 @@ import java.net.URL
 object GeminiApiClient {
 
   private const val BASE_URL = "https://generativelanguage.googleapis.com"
-  private const val DEFAULT_MODEL = "gemini-2.5-flash"
+  private const val DEFAULT_MODEL = DEFAULT_GEMINI_MODEL
   private const val MAX_INLINE_AUDIO_BYTES = 12L * 1024L * 1024L // ~16MB after Base64 (< 20MB inline limit)
   private const val MAX_AUDIO_UPLOAD_BYTES = 500L * 1024L * 1024L
   private const val FILE_POLL_INTERVAL_MS = 1_500L
@@ -40,6 +40,49 @@ object GeminiApiClient {
       !name.contains('?') &&
       !name.contains('#') &&
       name.none(Char::isWhitespace)
+
+  suspend fun fetchAvailableModels(apiKey: String): Result<List<String>> = withContext(Dispatchers.IO) {
+    val cleanKey = apiKey.trim()
+    if (cleanKey.isBlank()) {
+      return@withContext Result.failure(IllegalStateException("Gemini APIキーが未設定です。"))
+    }
+    var conn: HttpURLConnection? = null
+    try {
+      conn = (URL("$BASE_URL/v1beta/models").openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 15_000
+        readTimeout = 20_000
+        setRequestProperty("x-goog-api-key", cleanKey)
+      }
+      val code = conn.responseCode
+      val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+      val responseText = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+      if (code !in 200..299) {
+        return@withContext Result.failure(RuntimeException("モデル一覧取得エラー: ${extractErrorMessage(responseText, code)}"))
+      }
+
+      val modelsArray = JSONObject(responseText).optJSONArray("models") ?: JSONArray()
+      val ids = mutableListOf<String>()
+      for (i in 0 until modelsArray.length()) {
+        val obj = modelsArray.optJSONObject(i) ?: continue
+        val rawName = obj.optString("name").removePrefix("models/").trim()
+        if (!rawName.contains("gemini", ignoreCase = true) || !isValidModelName(rawName)) continue
+        val methods = obj.optJSONArray("supportedGenerationMethods")
+        val supportsGenerate = if (methods == null) {
+          true
+        } else {
+          (0 until methods.length()).any { methods.optString(it) == "generateContent" }
+        }
+        if (supportsGenerate) ids.add(rawName)
+      }
+      val sorted = ids.distinct().sortedDescending()
+      Result.success(sorted)
+    } catch (e: Exception) {
+      Result.failure(e)
+    } finally {
+      conn?.disconnect()
+    }
+  }
 
   data class AudioAiResult(
     val transcript: String,

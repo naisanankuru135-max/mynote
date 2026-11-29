@@ -2,5 +2,6 @@
 <full-backup-content>
     <include domain="file" path="mynote" />
     <exclude domain="file" path="mynote/secrets.bin" />
+    <exclude domain="file" path="mynote/drive_token.bin" />
     <exclude domain="file" path="mynote/settings.json" />
 </full-backup-content>
