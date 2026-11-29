@@ -1,0 +1,72 @@
+package com.mynote.app.ui.editor
+
+import androidx.compose.ui.geometry.Offset
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CanvasTransformTest {
+
+  @Test
+  fun screenToWorldAndBack_isConsistentAcrossZoomAndPan() {
+    val camera = CanvasCamera(zoom = 2.5f, panX = 120f, panY = -45f)
+    val density = 3.0f
+    val originalWorld = Offset(42.5f, 88.25f)
+
+    val screen = camera.worldToScreenPoint(originalWorld, density)
+    val roundTripped = camera.screenToWorldPoint(screen, density)
+
+    assertEquals(originalWorld.x, roundTripped.x, 0.001f)
+    assertEquals(originalWorld.y, roundTripped.y, 0.001f)
+  }
+
+  @Test
+  fun screenToWorldComposeMatrix_invertsWorldToScreenComposeMatrix() {
+    val camera = CanvasCamera(zoom = 1.75f, panX = 80f, panY = 140f)
+    val density = 2.0f
+    val world = Offset(100f, 250f)
+
+    val worldToScreen = camera.worldToScreenComposeMatrix(density)
+    val screenToWorld = camera.screenToWorldComposeMatrix(density)
+
+    val screenPoint = worldToScreen.map(world)
+    val expectedScreen = camera.worldToScreenPoint(world, density)
+    assertEquals(expectedScreen.x, screenPoint.x, 0.01f)
+    assertEquals(expectedScreen.y, screenPoint.y, 0.01f)
+
+    val backToWorld = screenToWorld.map(screenPoint)
+    assertEquals(world.x, backToWorld.x, 0.01f)
+    assertEquals(world.y, backToWorld.y, 0.01f)
+  }
+
+  @Test
+  fun transformBy_keepsFocalCentroidFixedDuringZoom() {
+    val camera = CanvasCamera(zoom = 1.0f, panX = 50f, panY = 60f)
+    val density = 2.0f
+    val centroid = Offset(300f, 400f)
+
+    val worldAtCentroidBefore = camera.screenToWorldPoint(centroid, density)
+    val zoomedCamera = camera.transformBy(centroid = centroid, panDelta = Offset.Zero, zoomChange = 2.0f)
+    val worldAtCentroidAfter = zoomedCamera.screenToWorldPoint(centroid, density)
+
+    assertEquals(2.0f, zoomedCamera.zoom, 0.001f)
+    assertEquals(worldAtCentroidBefore.x, worldAtCentroidAfter.x, 0.01f)
+    assertEquals(worldAtCentroidBefore.y, worldAtCentroidAfter.y, 0.01f)
+  }
+
+  @Test
+  fun fitPageToViewport_centersPageWithinBounds() {
+    val camera = CanvasCamera.fitPageToViewport(
+      viewportWidthPx = 1600f,
+      viewportHeightPx = 1000f,
+      pageWidthDp = 794f,
+      pageHeightDp = 1123f,
+      density = 2.0f,
+      paddingPx = 40f,
+    )
+
+    assertTrue(camera.zoom in CanvasCamera.MIN_ZOOM..CanvasCamera.MAX_ZOOM)
+    assertTrue(camera.panX > 0f)
+    assertTrue(camera.panY >= 40f)
+  }
+}

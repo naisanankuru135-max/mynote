@@ -1,0 +1,464 @@
+package com.mynote.app.ui.editor
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.toRect
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Matrix
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.withSaveLayer
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputEventHandler
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.SuspendingPointerInputModifierNode
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.node.DelegatingNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.util.fastForEach
+import androidx.ink.authoring.compose.InProgressStrokes
+import androidx.ink.brush.Brush
+import androidx.ink.brush.StockBrushes
+import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
+import androidx.ink.strokes.Stroke
+import com.mynote.app.data.TimedStroke
+import kotlin.math.abs
+
+enum class EditorTool(val label: String) {
+  PEN("ペン"),
+  ERASER("消しゴム"),
+  LASSO("なげなわ"),
+  SHAPE("図形"),
+  TAPE("暗記テープ"),
+  VERTICAL_SPACE("縦スペース"),
+  LASER("レーザー"),
+  PAN("移動"),
+}
+
+data class LayerRenderData(
+  val id: String,
+  val isVisible: Boolean,
+  val opacity: Float,
+  val isLocked: Boolean,
+  val strokes: List<TimedStroke>,
+)
+
+/**
+ * Flicker-free multi-layer Ink drawing surface supporting:
+ * - Wet/dry stroke handoff without 1-frame flicker
+ * - Up to 20 layers with individual visibility and opacity
+ * - Highlighter [BlendMode.Multiply] compositing
+ * - Audio-to-Ink Sync progressive stroke highlight during audio playback
+ * - Pan/zoom transforms, geometry eraser, lasso, shape/tape drag, vertical space, laser pointer
+ */
+@Composable
+fun DrawingSurface(
+  layers: List<LayerRenderData>,
+  activeLayerId: String,
+  activeLayerLocked: Boolean,
+  canvasStrokeRenderer: CanvasStrokeRenderer,
+  currentBrush: Brush,
+  activeTool: EditorTool,
+  camera: CanvasCamera,
+  smartInversion: Boolean,
+  audioSyncWindowEndMs: Long?,
+  onCameraTransform: (centroid: Offset, panDelta: Offset, zoomChange: Float) -> Unit,
+  onStrokesFinished: (List<Stroke>) -> Unit,
+  onEraseStart: () -> Unit,
+  onEraseDrag: (screenX: Float, screenY: Float) -> Unit,
+  onEraseEnd: () -> Unit,
+  onLassoStart: (worldPos: Offset) -> Unit,
+  onLassoDrag: (worldPos: Offset) -> Unit,
+  onLassoEnd: () -> Unit,
+  onShapeStart: (worldPos: Offset) -> Unit,
+  onShapeDrag: (worldPos: Offset) -> Unit,
+  onShapeEnd: () -> Unit,
+  onTapeStart: (worldPos: Offset) -> Unit,
+  onTapeDrag: (worldPos: Offset) -> Unit,
+  onTapeEnd: () -> Unit,
+  onVerticalSpaceStart: (worldY: Float) -> Unit,
+  onVerticalSpaceDrag: (deltaYDp: Float) -> Unit,
+  onVerticalSpaceEnd: () -> Unit,
+  onLaserPoint: (worldPos: Offset) -> Unit,
+  onTwoFingerTap: () -> Unit,
+  onThreeFingerTap: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val density = LocalDensity.current.density
+
+  var pendingStrokes by remember(activeLayerId) { mutableStateOf<List<Stroke>>(emptyList()) }
+  val activeLayerRawStrokes = remember(layers, activeLayerId) {
+    layers.firstOrNull { it.id == activeLayerId }?.strokes?.map { it.stroke } ?: emptyList()
+  }
+
+  SideEffect {
+    if (pendingStrokes.isNotEmpty()) {
+      pendingStrokes = if (activeLayerRawStrokes.isEmpty()) {
+        emptyList()
+      } else {
+        pendingStrokes.filter { pending -> activeLayerRawStrokes.none { it === pending } }
+      }
+    }
+  }
+
+  val worldToScreenAndroidMatrix = remember(camera, density) {
+    camera.worldToScreenAndroidMatrix(density)
+  }
+  val screenToWorldComposeMatrix = remember(camera, density) {
+    camera.screenToWorldComposeMatrix(density)
+  }
+  val identityComposeMatrix = remember { Matrix() }
+
+  val multiplyPaint = remember { Paint().apply { blendMode = BlendMode.Multiply } }
+  val srcOverPaint = remember { Paint().apply { blendMode = BlendMode.SrcOver } }
+  val dimmedPaint = remember { Paint().apply { alpha = 0.22f } }
+
+  val currentBrushState by rememberUpdatedState(currentBrush)
+  val currentCamera by rememberUpdatedState(camera)
+  val currentOnCameraTransform by rememberUpdatedState(onCameraTransform)
+  val currentOnEraseStart by rememberUpdatedState(onEraseStart)
+  val currentOnEraseDrag by rememberUpdatedState(onEraseDrag)
+  val currentOnEraseEnd by rememberUpdatedState(onEraseEnd)
+  val currentOnLassoStart by rememberUpdatedState(onLassoStart)
+  val currentOnLassoDrag by rememberUpdatedState(onLassoDrag)
+  val currentOnLassoEnd by rememberUpdatedState(onLassoEnd)
+  val currentOnShapeStart by rememberUpdatedState(onShapeStart)
+  val currentOnShapeDrag by rememberUpdatedState(onShapeDrag)
+  val currentOnShapeEnd by rememberUpdatedState(onShapeEnd)
+  val currentOnTapeStart by rememberUpdatedState(onTapeStart)
+  val currentOnTapeDrag by rememberUpdatedState(onTapeDrag)
+  val currentOnTapeEnd by rememberUpdatedState(onTapeEnd)
+  val currentOnVerticalSpaceStart by rememberUpdatedState(onVerticalSpaceStart)
+  val currentOnVerticalSpaceDrag by rememberUpdatedState(onVerticalSpaceDrag)
+  val currentOnVerticalSpaceEnd by rememberUpdatedState(onVerticalSpaceEnd)
+  val currentOnLaserPoint by rememberUpdatedState(onLaserPoint)
+  val currentOnTwoFingerTap by rememberUpdatedState(onTwoFingerTap)
+  val currentOnThreeFingerTap by rememberUpdatedState(onThreeFingerTap)
+
+  Box(modifier = modifier.fillMaxSize()) {
+    // Layer 1: Dry ink across all visible layers (bottom-to-top)
+    Canvas(modifier = Modifier.fillMaxSize()) {
+      val nativeCanvas = drawContext.canvas.nativeCanvas
+      val bounds = drawContext.size.toRect()
+
+      layers.fastForEach { layer ->
+        if (!layer.isVisible) return@fastForEach
+        val baseList = layer.strokes
+        val combined: List<TimedStroke> = if (layer.id == activeLayerId && pendingStrokes.isNotEmpty()) {
+          baseList + pendingStrokes
+            .filter { pending -> baseList.none { it.stroke === pending } }
+            .map { TimedStroke(it) }
+        } else {
+          baseList
+        }
+        if (combined.isEmpty()) return@fastForEach
+
+        val layerPaint = Paint().apply { alpha = layer.opacity.coerceIn(0f, 1f) }
+        drawContext.canvas.withSaveLayer(bounds, layerPaint) {
+          combined.fastForEach { timed ->
+            val stroke = timed.stroke
+            val isFutureDuringSync = audioSyncWindowEndMs != null && timed.timestampMs > audioSyncWindowEndMs
+            val isHighlighter = stroke.brush.family == StockBrushes.highlighter()
+            val strokePaint = when {
+              isFutureDuringSync -> dimmedPaint
+              isHighlighter && !smartInversion -> multiplyPaint
+              else -> srcOverPaint
+            }
+
+            drawContext.canvas.withSaveLayer(bounds, strokePaint) {
+              nativeCanvas.save()
+              try {
+                canvasStrokeRenderer.draw(
+                  canvas = nativeCanvas,
+                  stroke = stroke,
+                  strokeToScreenTransform = worldToScreenAndroidMatrix,
+                )
+              } finally {
+                nativeCanvas.restore()
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Layer 2: Active tool input surface
+    when (activeTool) {
+      EditorTool.PAN -> {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+              detectTransformGestures { centroid, pan, zoom, _ ->
+                currentOnCameraTransform(centroid, pan, zoom)
+              }
+            },
+        )
+      }
+
+      EditorTool.ERASER -> if (!activeLayerLocked) {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+              detectDragGestures(
+                onDragStart = { currentOnEraseStart() },
+                onDragEnd = { currentOnEraseEnd() },
+                onDragCancel = { currentOnEraseEnd() },
+                onDrag = { change, _ ->
+                  currentOnEraseDrag(change.position.x, change.position.y)
+                  change.consume()
+                },
+              )
+            },
+        )
+      }
+
+      EditorTool.LASSO -> if (!activeLayerLocked) {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+              detectDragGestures(
+                onDragStart = { start ->
+                  currentOnLassoStart(currentCamera.screenToWorldPoint(start, density))
+                },
+                onDragEnd = { currentOnLassoEnd() },
+                onDragCancel = { currentOnLassoEnd() },
+                onDrag = { change, _ ->
+                  currentOnLassoDrag(currentCamera.screenToWorldPoint(change.position, density))
+                  change.consume()
+                },
+              )
+            },
+        )
+      }
+
+      EditorTool.SHAPE -> if (!activeLayerLocked) {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+              detectDragGestures(
+                onDragStart = { start ->
+                  currentOnShapeStart(currentCamera.screenToWorldPoint(start, density))
+                },
+                onDragEnd = { currentOnShapeEnd() },
+                onDragCancel = { currentOnShapeEnd() },
+                onDrag = { change, _ ->
+                  currentOnShapeDrag(currentCamera.screenToWorldPoint(change.position, density))
+                  change.consume()
+                },
+              )
+            },
+        )
+      }
+
+      EditorTool.TAPE -> {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+              detectDragGestures(
+                onDragStart = { start ->
+                  currentOnTapeStart(currentCamera.screenToWorldPoint(start, density))
+                },
+                onDragEnd = { currentOnTapeEnd() },
+                onDragCancel = { currentOnTapeEnd() },
+                onDrag = { change, _ ->
+                  currentOnTapeDrag(currentCamera.screenToWorldPoint(change.position, density))
+                  change.consume()
+                },
+              )
+            },
+        )
+      }
+
+      EditorTool.VERTICAL_SPACE -> if (!activeLayerLocked) {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+              detectDragGestures(
+                onDragStart = { start ->
+                  val world = currentCamera.screenToWorldPoint(start, density)
+                  currentOnVerticalSpaceStart(world.y)
+                },
+                onDragEnd = { currentOnVerticalSpaceEnd() },
+                onDragCancel = { currentOnVerticalSpaceEnd() },
+                onDrag = { change, dragAmount ->
+                  val scale = currentCamera.zoom * density
+                  currentOnVerticalSpaceDrag(dragAmount.y / scale)
+                  change.consume()
+                },
+              )
+            },
+        )
+      }
+
+      EditorTool.LASER -> {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+              detectDragGestures(
+                onDragStart = { start ->
+                  currentOnLaserPoint(currentCamera.screenToWorldPoint(start, density))
+                },
+                onDrag = { change, _ ->
+                  currentOnLaserPoint(currentCamera.screenToWorldPoint(change.position, density))
+                  change.consume()
+                },
+              )
+            },
+        )
+      }
+
+      EditorTool.PEN -> if (!activeLayerLocked) {
+        InProgressStrokes(
+          defaultBrush = currentBrushState,
+          nextBrush = { currentBrushState },
+          pointerEventToWorldTransform = screenToWorldComposeMatrix,
+          strokeToWorldTransform = identityComposeMatrix,
+          onStrokesFinished = { newStrokes ->
+            pendingStrokes = pendingStrokes + newStrokes
+            onStrokesFinished(newStrokes)
+          },
+        )
+
+        // Placed AFTER InProgressStrokes so multi-finger gestures & stylus eraser tips are observed first
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .pointerInputWithSiblingFallthrough {
+              awaitEachGesture {
+                var maxPointers = 0
+                var totalMovement = 0f
+                val startTime = System.currentTimeMillis()
+                var erasingWithStylus = false
+
+                while (true) {
+                  val event = awaitPointerEvent()
+                  val pressedChanges = event.changes.filter { it.pressed }
+                  val pressedCount = pressedChanges.size
+                  if (pressedCount > maxPointers) maxPointers = pressedCount
+
+                  val eraserTip = pressedChanges.firstOrNull { it.type == PointerType.Eraser }
+                  if (eraserTip != null) {
+                    if (!erasingWithStylus) {
+                      erasingWithStylus = true
+                      currentOnEraseStart()
+                    }
+                    currentOnEraseDrag(eraserTip.position.x, eraserTip.position.y)
+                    eraserTip.consume()
+                  } else if (erasingWithStylus && pressedCount == 0) {
+                    erasingWithStylus = false
+                    currentOnEraseEnd()
+                  }
+
+                  if (pressedCount >= 2) {
+                    val zoom = event.calculateZoom()
+                    val pan = event.calculatePan()
+                    val centroid = event.calculateCentroid(useCurrent = true)
+                    totalMovement += abs(pan.x) + abs(pan.y) + abs(1f - zoom) * 100f
+                    if (pan != Offset.Zero || zoom != 1f) {
+                      currentOnCameraTransform(centroid, pan, zoom)
+                    }
+                    event.changes.forEach { it.consume() }
+                  }
+
+                  if (event.changes.none { it.pressed }) {
+                    if (erasingWithStylus) {
+                      erasingWithStylus = false
+                      currentOnEraseEnd()
+                    }
+                    val elapsed = System.currentTimeMillis() - startTime
+                    if (elapsed < 350L && totalMovement < 25f) {
+                      if (maxPointers == 2) currentOnTwoFingerTap()
+                      else if (maxPointers >= 3) currentOnThreeFingerTap()
+                    }
+                    break
+                  }
+                }
+              }
+            },
+        )
+      }
+    }
+  }
+}
+
+/**
+ * Shares pointer events with sibling composables (such as [InProgressStrokes]) placed beneath
+ * this node in the parent [Box].
+ */
+internal fun Modifier.pointerInputWithSiblingFallthrough(
+  pointerInputEventHandler: PointerInputEventHandler,
+): Modifier = this then PointerInputSiblingFallthroughElement(pointerInputEventHandler)
+
+private class PointerInputSiblingFallthroughModifierNode(
+  pointerInputEventHandler: PointerInputEventHandler,
+) : PointerInputModifierNode, DelegatingNode() {
+
+  var pointerInputEventHandler: PointerInputEventHandler
+    get() = delegateNode.pointerInputEventHandler
+    set(value) {
+      delegateNode.pointerInputEventHandler = value
+    }
+
+  val delegateNode = delegate(
+    SuspendingPointerInputModifierNode(pointerInputEventHandler),
+  )
+
+  override fun onPointerEvent(
+    pointerEvent: PointerEvent,
+    pass: PointerEventPass,
+    bounds: IntSize,
+  ) {
+    delegateNode.onPointerEvent(pointerEvent, pass, bounds)
+  }
+
+  override fun onCancelPointerInput() {
+    delegateNode.onCancelPointerInput()
+  }
+
+  override fun sharePointerInputWithSiblings(): Boolean = true
+}
+
+private data class PointerInputSiblingFallthroughElement(
+  val pointerInputEventHandler: PointerInputEventHandler,
+) : ModifierNodeElement<PointerInputSiblingFallthroughModifierNode>() {
+
+  override fun create(): PointerInputSiblingFallthroughModifierNode =
+    PointerInputSiblingFallthroughModifierNode(pointerInputEventHandler)
+
+  override fun update(node: PointerInputSiblingFallthroughModifierNode) {
+    node.pointerInputEventHandler = pointerInputEventHandler
+  }
+
+  override fun InspectorInfo.inspectableProperties() {
+    name = "pointerInputWithSiblingFallthrough"
+    properties["pointerInputEventHandler"] = pointerInputEventHandler
+  }
+}
