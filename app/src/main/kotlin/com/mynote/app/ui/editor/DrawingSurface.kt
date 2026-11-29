@@ -179,8 +179,9 @@ fun DrawingSurface(
             val specialPaint = if (isFutureDuringSync) dimmedPaint else multiplyPaint
             drawContext.canvas.withSaveLayer(bounds, specialPaint) {
               nativeCanvas.withSave {
+                concat(worldToScreenAndroidMatrix)
                 canvasStrokeRenderer.draw(
-                  canvas = nativeCanvas,
+                  canvas = this,
                   stroke = stroke,
                   strokeToScreenTransform = worldToScreenAndroidMatrix,
                 )
@@ -189,8 +190,9 @@ fun DrawingSurface(
           } else {
             // Fast path: draw regular opaque/translucent strokes directly without saveLayer overhead
             nativeCanvas.withSave {
+              concat(worldToScreenAndroidMatrix)
               canvasStrokeRenderer.draw(
-                canvas = nativeCanvas,
+                canvas = this,
                 stroke = stroke,
                 strokeToScreenTransform = worldToScreenAndroidMatrix,
               )

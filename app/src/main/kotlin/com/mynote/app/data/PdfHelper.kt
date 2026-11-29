@@ -230,6 +230,7 @@ object PdfHelper {
             val hiSave = canvas.saveLayer(0f, 0f, wPx, hPx, multiplyPaint)
             try {
               canvas.withSave {
+                concat(strokeMatrix)
                 renderer.draw(canvas = this, stroke = item.stroke, strokeToScreenTransform = strokeMatrix)
               }
             } finally {
@@ -237,6 +238,7 @@ object PdfHelper {
             }
           } else {
             canvas.withSave {
+              concat(strokeMatrix)
               renderer.draw(canvas = this, stroke = item.stroke, strokeToScreenTransform = strokeMatrix)
             }
           }
