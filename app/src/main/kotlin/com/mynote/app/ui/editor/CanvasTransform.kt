@@ -93,6 +93,12 @@ data class CanvasCamera(
     panDelta: Offset,
     zoomChange: Float,
   ): CanvasCamera {
+    if (!zoomChange.isFinite() || zoomChange <= 0f ||
+      !centroid.x.isFinite() || !centroid.y.isFinite() ||
+      !panDelta.x.isFinite() || !panDelta.y.isFinite()
+    ) {
+      return this
+    }
     val nextZoom = (zoom * zoomChange).coerceIn(MIN_ZOOM, MAX_ZOOM)
     val effectiveRatio = nextZoom / zoom
     val nextPanX = centroid.x - (centroid.x - panX) * effectiveRatio + panDelta.x

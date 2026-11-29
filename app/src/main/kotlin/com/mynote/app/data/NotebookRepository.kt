@@ -167,9 +167,14 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     val targetPdf = File(notebookDir, "source.pdf")
     try {
       notebookDir.mkdirs()
-      context.contentResolver.openInputStream(pdfUri)?.use { input ->
+      val inputStream = context.contentResolver.openInputStream(pdfUri)
+      if (inputStream == null) {
+        notebookDir.deleteRecursively()
+        return@withContext null
+      }
+      inputStream.use { input ->
         targetPdf.outputStream().use { output -> input.copyTo(output) }
-      } ?: return@withContext null
+      }
 
       val pages = mutableListOf<PageMeta>()
       ParcelFileDescriptor.open(targetPdf, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
@@ -391,10 +396,15 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   override fun getPdfFile(notebookId: String): File =
     File(File(notebooksDir, notebookId), "source.pdf")
 
-  override fun getAudioFile(notebookId: String, fileName: String): File =
-    File(File(File(notebooksDir, notebookId), "audio"), fileName).also {
+  override fun getAudioFile(notebookId: String, fileName: String): File {
+    val safeName = File(fileName).name
+    require(safeName.isNotBlank() && safeName != "." && safeName != "..") {
+      "Invalid audio file name: $fileName"
+    }
+    return File(File(File(notebooksDir, notebookId), "audio"), safeName).also {
       it.parentFile?.mkdirs()
     }
+  }
 
   override suspend fun loadPenBox(): List<PenSlot> = withContext(Dispatchers.IO) {
     ioMutex.withLock {
@@ -461,13 +471,30 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         tempDir.mkdirs()
         val canonicalRoot = tempDir.canonicalPath + File.separator
         ZipInputStream(BufferedInputStream(inputStream)).use { zip ->
+          var entryCount = 0
+          var totalUncompressedBytes = 0L
+          val buffer = ByteArray(16 * 1024)
           var entry = zip.nextEntry
           while (entry != null) {
+            entryCount++
+            if (entryCount > MAX_ZIP_ENTRIES) {
+              throw IllegalStateException("Backup archive exceeds maximum entry count")
+            }
             if (!entry.isDirectory) {
               val dest = File(tempDir, entry.name)
               if (dest.canonicalPath.startsWith(canonicalRoot)) {
                 dest.parentFile?.mkdirs()
-                dest.outputStream().use { zip.copyTo(it) }
+                dest.outputStream().use { out ->
+                  while (true) {
+                    val read = zip.read(buffer)
+                    if (read <= 0) break
+                    totalUncompressedBytes += read
+                    if (totalUncompressedBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
+                      throw IllegalStateException("Backup archive exceeds uncompressed size limit")
+                    }
+                    out.write(buffer, 0, read)
+                  }
+                }
               }
             }
             zip.closeEntry()
@@ -591,6 +618,17 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   }
 
   companion object {
+    @Volatile private var sharedInstance: FileNotebookRepository? = null
+
+    fun getInstance(context: Context): FileNotebookRepository =
+      sharedInstance ?: synchronized(this) {
+        sharedInstance ?: FileNotebookRepository(context.applicationContext).also {
+          sharedInstance = it
+        }
+      }
+
+    internal const val MAX_ZIP_ENTRIES = 2_000
+    internal const val MAX_ZIP_UNCOMPRESSED_BYTES = 512L * 1024L * 1024L
     private const val PBKDF2_PREFIX = "pbkdf2"
     private const val PBKDF2_ITERATIONS = 100_000
     private const val PBKDF2_KEY_BITS = 256

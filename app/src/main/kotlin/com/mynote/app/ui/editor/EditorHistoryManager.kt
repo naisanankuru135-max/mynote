@@ -13,6 +13,7 @@ import com.mynote.app.data.TimedStroke
 data class PageUndoSnapshot(
   val pageId: String,
   val activeLayerId: String,
+  val layers: List<LayerMeta>,
   val layerStrokes: Map<String, List<TimedStroke>>,
   val pageObjects: PageObjects,
   val pageMargin: PageMargin,

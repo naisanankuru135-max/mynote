@@ -73,6 +73,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,15 +88,36 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mynote.app.data.AppSettings
 import com.mynote.app.data.COVER_COLOR_PRESETS
-import com.mynote.app.data.FileNotebookRepository
 import com.mynote.app.data.NotebookMeta
 import com.mynote.app.data.NotebookMode
 import com.mynote.app.data.NotebookRepository
 import com.mynote.app.data.PaperTemplate
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+
+private sealed interface PendingPinAction {
+  val notebook: NotebookMeta
+  val titlePrefix: String
+  val confirmLabel: String
+
+  data class Open(override val notebook: NotebookMeta) : PendingPinAction {
+    override val titlePrefix = "PINロック解除"
+    override val confirmLabel = "開く"
+  }
+
+  data class Unlock(override val notebook: NotebookMeta) : PendingPinAction {
+    override val titlePrefix = "ロック解除の確認"
+    override val confirmLabel = "ロック解除"
+  }
+
+  data class MoveToTrash(override val notebook: NotebookMeta) : PendingPinAction {
+    override val titlePrefix = "削除前のPIN確認"
+    override val confirmLabel = "ゴミ箱へ移動"
+  }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -114,7 +136,9 @@ fun NotebookListScreen(
   var showCreateDialog by remember { mutableStateOf(false) }
   var showSettingsDialog by remember { mutableStateOf(false) }
   var renameTarget by remember { mutableStateOf<NotebookMeta?>(null) }
-  var pinUnlockTarget by remember { mutableStateOf<NotebookMeta?>(null) }
+  var pendingPinAction by remember { mutableStateOf<PendingPinAction?>(null) }
+  var pendingPermanentDeleteTarget by remember { mutableStateOf<NotebookMeta?>(null) }
+  var showEmptyTrashConfirm by remember { mutableStateOf(false) }
 
   val pdfPickerLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.OpenDocument(),
@@ -215,7 +239,7 @@ fun NotebookListScreen(
           )
         }
         if (uiState.filter == NotebookFilter.TRASH && uiState.notebooks.isNotEmpty()) {
-          TextButton(onClick = viewModel::emptyTrash) {
+          TextButton(onClick = { showEmptyTrashConfirm = true }) {
             Text("ゴミ箱を空にする", color = MaterialTheme.colorScheme.error)
           }
         }
@@ -265,18 +289,36 @@ fun NotebookListScreen(
                 onClick = {
                   if (uiState.filter != NotebookFilter.TRASH) {
                     if (meta.isLocked && uiState.settings.pinHashSha256 != null) {
-                      pinUnlockTarget = meta
+                      pendingPinAction = PendingPinAction.Open(meta)
                     } else {
                       onOpenNotebook(meta.id)
                     }
                   }
                 },
                 onTogglePin = { viewModel.togglePin(meta.id) },
-                onToggleLock = { viewModel.toggleLock(meta.id) },
+                onToggleLock = {
+                  when {
+                    meta.isLocked && uiState.settings.pinHashSha256 != null -> {
+                      pendingPinAction = PendingPinAction.Unlock(meta)
+                    }
+                    !meta.isLocked && uiState.settings.pinHashSha256 == null -> {
+                      viewModel.reportStatus("先に右上の設定から4桁以上のPINを設定してください")
+                    }
+                    else -> {
+                      viewModel.toggleLock(meta.id)
+                    }
+                  }
+                },
                 onRename = { renameTarget = meta },
-                onMoveToTrash = { viewModel.moveToTrash(meta.id) },
+                onMoveToTrash = {
+                  if (meta.isLocked && uiState.settings.pinHashSha256 != null) {
+                    pendingPinAction = PendingPinAction.MoveToTrash(meta)
+                  } else {
+                    viewModel.moveToTrash(meta.id)
+                  }
+                },
                 onRestore = { viewModel.restoreFromTrash(meta.id) },
-                onDeletePermanently = { viewModel.deletePermanently(meta.id) },
+                onDeletePermanently = { pendingPermanentDeleteTarget = meta },
               )
             }
           }
@@ -299,9 +341,10 @@ fun NotebookListScreen(
     AppSettingsDialog(
       settings = uiState.settings,
       onDismiss = { showSettingsDialog = false },
-      onSave = { updated ->
+      onVerifyPin = viewModel::verifyPinAsync,
+      onSave = { updated, newPlainPin, clearPin ->
         showSettingsDialog = false
-        viewModel.saveSettings(updated)
+        viewModel.saveSettingsWithPin(updated, newPlainPin, clearPin)
       },
     )
   }
@@ -317,18 +360,65 @@ fun NotebookListScreen(
     )
   }
 
-  pinUnlockTarget?.let { target ->
+  pendingPinAction?.let { action ->
     PinUnlockDialog(
-      notebookTitle = target.title,
-      onDismiss = { pinUnlockTarget = null },
+      title = "${action.titlePrefix}: ${action.notebook.title}",
+      confirmLabel = action.confirmLabel,
+      onDismiss = { pendingPinAction = null },
       onVerify = { pin ->
-        if (viewModel.verifyPin(pin)) {
-          pinUnlockTarget = null
-          onOpenNotebook(target.id)
+        if (viewModel.verifyPinAsync(pin)) {
+          pendingPinAction = null
+          when (action) {
+            is PendingPinAction.Open -> onOpenNotebook(action.notebook.id)
+            is PendingPinAction.Unlock -> viewModel.toggleLock(action.notebook.id)
+            is PendingPinAction.MoveToTrash -> viewModel.moveToTrash(action.notebook.id)
+          }
           true
         } else {
           false
         }
+      },
+    )
+  }
+
+  pendingPermanentDeleteTarget?.let { target ->
+    AlertDialog(
+      onDismissRequest = { pendingPermanentDeleteTarget = null },
+      title = { Text("ノートを完全削除しますか？") },
+      text = { Text("「${target.title}」と関連ファイルは完全に削除され、元に戻せません。") },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            pendingPermanentDeleteTarget = null
+            viewModel.deletePermanently(target.id)
+          },
+        ) {
+          Text("完全削除", color = MaterialTheme.colorScheme.error)
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { pendingPermanentDeleteTarget = null }) { Text("キャンセル") }
+      },
+    )
+  }
+
+  if (showEmptyTrashConfirm) {
+    AlertDialog(
+      onDismissRequest = { showEmptyTrashConfirm = false },
+      title = { Text("ゴミ箱を空にしますか？") },
+      text = { Text("ゴミ箱内のすべてのノートが完全に削除され、元に戻せません。") },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            showEmptyTrashConfirm = false
+            viewModel.emptyTrash()
+          },
+        ) {
+          Text("空にする", color = MaterialTheme.colorScheme.error)
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showEmptyTrashConfirm = false }) { Text("キャンセル") }
       },
     )
   }
@@ -632,15 +722,22 @@ private fun CreateNotebookDialog(
 private fun AppSettingsDialog(
   settings: AppSettings,
   onDismiss: () -> Unit,
-  onSave: (AppSettings) -> Unit,
+  onVerifyPin: suspend (String) -> Boolean,
+  onSave: (updated: AppSettings, newPlainPin: String?, clearPin: Boolean) -> Unit,
 ) {
+  val scope = rememberCoroutineScope()
   var apiKey by remember(settings) { mutableStateOf(settings.geminiApiKey) }
   var model by remember(settings) { mutableStateOf(settings.geminiModel) }
+  var currentPin by remember { mutableStateOf("") }
   var newPin by remember { mutableStateOf("") }
   var clearPin by remember { mutableStateOf(false) }
+  var pinError by remember { mutableStateOf<String?>(null) }
+  var isSaving by remember { mutableStateOf(false) }
   var syncDark by remember(settings) { mutableStateOf(settings.syncSmartInversionWithOs) }
   var stylusOnly by remember(settings) { mutableStateOf(settings.stylusOnlyDrawing) }
   var laserMs by remember(settings) { mutableFloatStateOf(settings.laserDurationMs.toFloat()) }
+
+  val hasExistingPin = settings.pinHashSha256 != null
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -666,21 +763,53 @@ private fun AppSettingsDialog(
           modifier = Modifier.fillMaxWidth(),
         )
 
+        if (hasExistingPin) {
+          OutlinedTextField(
+            value = currentPin,
+            onValueChange = {
+              if (it.length <= 12 && it.all(Char::isDigit)) {
+                currentPin = it
+                pinError = null
+              }
+            },
+            label = { Text("現在のPIN（PIN変更・削除時に必須）") },
+            visualTransformation = PasswordVisualTransformation(),
+            singleLine = true,
+            isError = pinError != null,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+
         OutlinedTextField(
           value = newPin,
-          onValueChange = { if (it.length <= 12 && it.all(Char::isDigit)) newPin = it },
+          onValueChange = {
+            if (it.length <= 12 && it.all(Char::isDigit)) {
+              newPin = it
+              pinError = null
+            }
+          },
           label = {
-            Text(if (settings.pinHashSha256 != null) "PIN変更（4〜12桁・空欄で維持）" else "新規PIN設定（4〜12桁）")
+            Text(if (hasExistingPin) "PIN変更（4〜12桁・空欄で維持）" else "新規PIN設定（4〜12桁）")
           },
           visualTransformation = PasswordVisualTransformation(),
           singleLine = true,
+          isError = pinError != null,
           modifier = Modifier.fillMaxWidth(),
         )
-        if (settings.pinHashSha256 != null) {
+        if (hasExistingPin) {
           Row(verticalAlignment = Alignment.CenterVertically) {
             Text("設定済みPINを削除", modifier = Modifier.weight(1f))
-            Switch(checked = clearPin, onCheckedChange = { clearPin = it })
+            Switch(
+              checked = clearPin,
+              onCheckedChange = {
+                clearPin = it
+                pinError = null
+              },
+            )
           }
+        }
+        pinError?.let { err ->
+          Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -701,43 +830,62 @@ private fun AppSettingsDialog(
     },
     confirmButton = {
       TextButton(
+        enabled = !isSaving,
         onClick = {
-          val nextPinHash = when {
-            clearPin -> null
-            newPin.length >= 4 -> FileNotebookRepository.hashPin(newPin)
-            else -> settings.pinHashSha256
+          val wantsPinChange = clearPin || newPin.isNotEmpty()
+          if (!clearPin && newPin.isNotEmpty() && newPin.length < 4) {
+            pinError = "PINは4〜12桁で入力してください"
+            return@TextButton
           }
-          onSave(
-            settings.copy(
-              geminiApiKey = apiKey,
-              geminiModel = model.ifBlank { "gemini-2.5-flash" },
-              pinHashSha256 = nextPinHash,
-              syncSmartInversionWithOs = syncDark,
-              stylusOnlyDrawing = stylusOnly,
-              laserDurationMs = laserMs.toLong(),
-            ),
+          val baseUpdated = settings.copy(
+            geminiApiKey = apiKey,
+            geminiModel = model.ifBlank { "gemini-2.5-flash" },
+            syncSmartInversionWithOs = syncDark,
+            stylusOnlyDrawing = stylusOnly,
+            laserDurationMs = laserMs.toLong(),
           )
+          if (hasExistingPin && wantsPinChange) {
+            if (currentPin.isEmpty()) {
+              pinError = "現在のPINを入力してください"
+              return@TextButton
+            }
+            isSaving = true
+            scope.launch {
+              val ok = onVerifyPin(currentPin)
+              isSaving = false
+              if (ok) {
+                onSave(baseUpdated, newPin.takeIf { !clearPin && it.length >= 4 }, clearPin)
+              } else {
+                pinError = "現在のPINが一致しません"
+              }
+            }
+          } else {
+            onSave(baseUpdated, newPin.takeIf { !clearPin && it.length >= 4 }, false)
+          }
         },
       ) { Text("保存") }
     },
     dismissButton = {
-      TextButton(onClick = onDismiss) { Text("キャンセル") }
+      TextButton(enabled = !isSaving, onClick = onDismiss) { Text("キャンセル") }
     },
   )
 }
 
 @Composable
 private fun PinUnlockDialog(
-  notebookTitle: String,
+  title: String,
+  confirmLabel: String,
   onDismiss: () -> Unit,
-  onVerify: (String) -> Boolean,
+  onVerify: suspend (String) -> Boolean,
 ) {
+  val scope = rememberCoroutineScope()
   var pin by remember { mutableStateOf("") }
   var error by remember { mutableStateOf(false) }
+  var isVerifying by remember { mutableStateOf(false) }
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("PINロック解除: $notebookTitle") },
+    title = { Text(title) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(
@@ -760,10 +908,20 @@ private fun PinUnlockDialog(
       }
     },
     confirmButton = {
-      TextButton(onClick = { if (!onVerify(pin)) error = true }) { Text("開く") }
+      TextButton(
+        enabled = !isVerifying && pin.isNotEmpty(),
+        onClick = {
+          isVerifying = true
+          scope.launch {
+            val ok = onVerify(pin)
+            isVerifying = false
+            if (!ok) error = true
+          }
+        },
+      ) { Text(confirmLabel) }
     },
     dismissButton = {
-      TextButton(onClick = onDismiss) { Text("キャンセル") }
+      TextButton(enabled = !isVerifying, onClick = onDismiss) { Text("キャンセル") }
     },
   )
 }

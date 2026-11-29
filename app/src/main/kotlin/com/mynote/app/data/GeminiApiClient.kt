@@ -3,11 +3,13 @@ package com.mynote.app.data
 import android.graphics.Bitmap
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -20,8 +22,24 @@ import java.net.URL
 object GeminiApiClient {
 
   private const val BASE_URL = "https://generativelanguage.googleapis.com"
+  private const val DEFAULT_MODEL = "gemini-2.5-flash"
   private const val MAX_INLINE_AUDIO_BYTES = 12L * 1024L * 1024L // ~16MB after Base64 (< 20MB inline limit)
   private const val MAX_AUDIO_UPLOAD_BYTES = 500L * 1024L * 1024L
+  private const val FILE_POLL_INTERVAL_MS = 1_500L
+  private const val FILE_POLL_MAX_ATTEMPTS = 40
+  private val MODEL_NAME_REGEX = Regex("^[a-zA-Z0-9._-]+$")
+
+  internal fun isValidModelName(model: String): Boolean = MODEL_NAME_REGEX.matches(model)
+
+  internal fun isValidUploadUrl(url: String): Boolean = url.startsWith("https://")
+
+  internal fun isValidGeminiFileName(name: String): Boolean =
+    name.startsWith("files/") &&
+      name.length > "files/".length &&
+      !name.contains("..") &&
+      !name.contains('?') &&
+      !name.contains('#') &&
+      name.none(Char::isWhitespace)
 
   data class AudioAiResult(
     val transcript: String,
@@ -68,11 +86,13 @@ object GeminiApiClient {
         val uploaded = uploadFileResumable(cleanKey, audioFile, "audio/mp4")
           .getOrElse { return@withContext Result.failure(it) }
         uploadedFileName = uploaded.name
+        val activeFile = waitUntilFileActive(cleanKey, uploaded)
+          .getOrElse { return@withContext Result.failure(it) }
         JSONObject().put(
           "file_data",
           JSONObject()
             .put("mime_type", "audio/mp4")
-            .put("file_uri", uploaded.uri),
+            .put("file_uri", activeFile.uri),
         )
       }
 
@@ -81,7 +101,7 @@ object GeminiApiClient {
         put(audioPart)
       }
 
-      callGemini(cleanKey, model, parts).mapCatching { rawText ->
+      callGemini(cleanKey, model, parts, responseMimeType = "application/json").mapCatching { rawText ->
         val cleaned = rawText
           .removePrefix("```json")
           .removePrefix("```")
@@ -137,6 +157,7 @@ object GeminiApiClient {
   private data class UploadedGeminiFile(
     val name: String,
     val uri: String,
+    val state: String,
   )
 
   private fun uploadFileResumable(
@@ -169,7 +190,8 @@ object GeminiApiClient {
         return Result.failure(RuntimeException("音声アップロード開始エラー (HTTP $startCode): ${extractErrorMessage(err, startCode)}"))
       }
       val uploadUrl = startConn.getHeaderField("X-Goog-Upload-URL")
-        ?: return Result.failure(RuntimeException("アップロードURLの取得に失敗しました。"))
+        ?.takeIf { isValidUploadUrl(it) }
+        ?: return Result.failure(RuntimeException("アップロードURLの取得または検証に失敗しました。"))
 
       uploadConn = (URL(uploadUrl).openConnection() as HttpURLConnection).apply {
         requestMethod = "POST"
@@ -196,10 +218,11 @@ object GeminiApiClient {
         ?: return Result.failure(RuntimeException("アップロード応答の解析に失敗しました。"))
       val name = fileObj.optString("name")
       val uri = fileObj.optString("uri")
+      val state = fileObj.optString("state", "ACTIVE")
       if (uri.isBlank()) {
         Result.failure(RuntimeException("アップロードファイルURIが空でした。"))
       } else {
-        Result.success(UploadedGeminiFile(name = name, uri = uri))
+        Result.success(UploadedGeminiFile(name = name, uri = uri, state = state))
       }
     } catch (e: Exception) {
       Result.failure(e)
@@ -209,8 +232,54 @@ object GeminiApiClient {
     }
   }
 
+  private suspend fun waitUntilFileActive(
+    apiKey: String,
+    uploaded: UploadedGeminiFile,
+  ): Result<UploadedGeminiFile> {
+    if (uploaded.state == "ACTIVE") return Result.success(uploaded)
+    if (uploaded.state == "FAILED") {
+      return Result.failure(IOException("音声ファイルのGemini側処理に失敗しました。"))
+    }
+    if (!isValidGeminiFileName(uploaded.name)) {
+      return Result.failure(IOException("アップロードされたファイルIDが不正です。"))
+    }
+
+    for (attempt in 0 until FILE_POLL_MAX_ATTEMPTS) {
+      delay(FILE_POLL_INTERVAL_MS)
+      var conn: HttpURLConnection? = null
+      try {
+        conn = (URL("$BASE_URL/v1beta/${uploaded.name}").openConnection() as HttpURLConnection).apply {
+          requestMethod = "GET"
+          connectTimeout = 15_000
+          readTimeout = 15_000
+          setRequestProperty("x-goog-api-key", apiKey)
+        }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        if (code !in 200..299) {
+          return Result.failure(IOException("ファイル状態確認エラー: ${extractErrorMessage(text, code)}"))
+        }
+        val fileObj = JSONObject(text)
+        val state = fileObj.optString("state")
+        when (state) {
+          "ACTIVE" -> {
+            val freshUri = fileObj.optString("uri").ifBlank { uploaded.uri }
+            return Result.success(uploaded.copy(uri = freshUri, state = state))
+          }
+          "FAILED" -> return Result.failure(IOException("音声ファイルのGemini側処理に失敗しました。"))
+        }
+      } catch (e: Exception) {
+        if (attempt == FILE_POLL_MAX_ATTEMPTS - 1) return Result.failure(e)
+      } finally {
+        conn?.disconnect()
+      }
+    }
+    return Result.failure(IOException("音声ファイルの処理がタイムアウトしました。"))
+  }
+
   private fun deleteUploadedFileQuietly(apiKey: String, fileName: String) {
-    if (fileName.isBlank()) return
+    if (!isValidGeminiFileName(fileName)) return
     var conn: HttpURLConnection? = null
     try {
       conn = (URL("$BASE_URL/v1beta/$fileName").openConnection() as HttpURLConnection).apply {
@@ -230,15 +299,20 @@ object GeminiApiClient {
     apiKey: String,
     model: String,
     parts: JSONArray,
+    responseMimeType: String? = null,
   ): Result<String> {
     var conn: HttpURLConnection? = null
     return try {
-      val safeModel = model.ifBlank { "gemini-2.5-flash" }.trim()
+      val candidateModel = model.trim().ifBlank { DEFAULT_MODEL }
+      val safeModel = if (isValidModelName(candidateModel)) candidateModel else DEFAULT_MODEL
       val endpoint = "$BASE_URL/v1beta/models/$safeModel:generateContent"
       val body = JSONObject().put(
         "contents",
         JSONArray().put(JSONObject().put("parts", parts)),
       )
+      if (!responseMimeType.isNullOrBlank()) {
+        body.put("generationConfig", JSONObject().put("responseMimeType", responseMimeType))
+      }
 
       conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
         requestMethod = "POST"

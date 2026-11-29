@@ -151,7 +151,9 @@ private fun DrawScope.drawInfinitePattern(
 
   when (template) {
     PaperTemplate.RULED, PaperTemplate.CORNELL -> {
-      for (yIdx in startY..endY) {
+      var lineStep = 1
+      while ((endY - startY) / lineStep > 160) lineStep *= 2
+      for (yIdx in startY..endY step lineStep) {
         val sy = (yIdx * spacingDp) * scale + camera.panY
         drawLine(lineColor, Offset(0f, sy), Offset(size.width, sy), strokeWidth = strokeWidth)
       }
@@ -161,18 +163,23 @@ private fun DrawScope.drawInfinitePattern(
       }
     }
     PaperTemplate.GRID, PaperTemplate.DARK_GRID -> {
-      for (xIdx in startX..endX) {
+      var lineStep = 1
+      while (maxOf(endX - startX, endY - startY) / lineStep > 160) lineStep *= 2
+      for (xIdx in startX..endX step lineStep) {
         val sx = (xIdx * spacingDp) * scale + camera.panX
         drawLine(lineColor, Offset(sx, 0f), Offset(sx, size.height), strokeWidth = strokeWidth)
       }
-      for (yIdx in startY..endY) {
+      for (yIdx in startY..endY step lineStep) {
         val sy = (yIdx * spacingDp) * scale + camera.panY
         drawLine(lineColor, Offset(0f, sy), Offset(size.width, sy), strokeWidth = strokeWidth)
       }
     }
     PaperTemplate.DOT -> {
       val radius = (1.3f * scale).coerceIn(1.2f, 3.2f)
-      val step = if ((endX - startX) * (endY - startY) > 6000) 2 else 1
+      var step = 1
+      while (((endX - startX).toLong() / step + 1L) * ((endY - startY).toLong() / step + 1L) > 2500L) {
+        step *= 2
+      }
       for (xIdx in startX..endX step step) {
         val sx = (xIdx * spacingDp) * scale + camera.panX
         for (yIdx in startY..endY step step) {

@@ -53,7 +53,7 @@ object StrokeTransform {
       src.brush
     }
     return timedStroke.copy(
-      stroke = Stroke(brush = nextBrush, inputs = batch.toImmutable()),
+      stroke = Stroke(brush = nextBrush, inputs = batch),
     )
   }
 

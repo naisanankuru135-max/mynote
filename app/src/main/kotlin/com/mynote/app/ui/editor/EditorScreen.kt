@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddBox
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -53,7 +55,6 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PanTool
-import androidx.compose.material.icons.filled.Reply
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UnfoldMore
@@ -156,9 +157,12 @@ fun EditorScreen(
     ActivityResultContracts.CreateDocument("application/pdf"),
   ) { uri ->
     if (uri != null) {
-      context.contentResolver.openOutputStream(uri)?.let { out ->
+      val stream = context.contentResolver.openOutputStream(uri)
+      if (stream != null) {
         val (bg, tapes, q) = pendingPdfExportOpts
-        viewModel.exportNotebookPdf(out, bg, tapes, q) {}
+        viewModel.exportNotebookPdf(stream, bg, tapes, q) {}
+      } else {
+        viewModel.reportStatus("PDFの出力先を開けませんでした")
       }
     }
   }
@@ -167,9 +171,12 @@ fun EditorScreen(
     ActivityResultContracts.CreateDocument("image/png"),
   ) { uri ->
     if (uri != null) {
-      context.contentResolver.openOutputStream(uri)?.let { out ->
+      val stream = context.contentResolver.openOutputStream(uri)
+      if (stream != null) {
         val (bg, tapes) = pendingPngExportOpts
-        viewModel.exportCurrentPagePng(out, bg, tapes) {}
+        viewModel.exportCurrentPagePng(stream, bg, tapes) {}
+      } else {
+        viewModel.reportStatus("PNG画像の出力先を開けませんでした")
       }
     }
   }
@@ -178,8 +185,11 @@ fun EditorScreen(
     ActivityResultContracts.CreateDocument("application/zip"),
   ) { uri ->
     if (uri != null) {
-      context.contentResolver.openOutputStream(uri)?.let { out ->
-        viewModel.exportBackupZip(out) {}
+      val stream = context.contentResolver.openOutputStream(uri)
+      if (stream != null) {
+        viewModel.exportBackupZip(stream) {}
+      } else {
+        viewModel.reportStatus("バックアップの出力先を開けませんでした")
       }
     }
   }
@@ -243,22 +253,31 @@ fun EditorScreen(
     }
   }
 
-  // Calculate Audio-to-Ink Sync cutoff epoch if an audio clip on this page is playing
-  val activeAudioClip = uiState.audioClips.firstOrNull { it.id == uiState.audioState.activeClipId }
-  val audioSyncCutoffMs = if (activeAudioClip != null && activeAudioClip.pageIndex == uiState.currentPageIndex) {
-    activeAudioClip.startedAtMs + uiState.audioState.playbackPositionMs
-  } else null
+  val currentBrush = remember(uiState.currentSlot) { uiState.currentSlot.toBrush() }
+
+  // Calculate Audio-to-Ink Sync window & cutoff epoch if an audio clip on this page is active
+  val syncClip = uiState.audioClips
+    .firstOrNull { it.id == uiState.audioState.activeClipId }
+    ?.takeIf { it.pageIndex == uiState.currentPageIndex }
+  val audioSyncClipRange = syncClip?.let {
+    it.startedAtMs..(it.startedAtMs + it.durationMs + 5_000L)
+  }
+  val audioSyncCutoffMs = syncClip?.let {
+    it.startedAtMs + uiState.audioState.playbackPositionMs
+  }
 
   val viewportCenterWorld = remember(viewportSize, uiState.camera, density) {
     uiState.camera.screenToWorldPoint(Offset(viewportSize.width / 2f, viewportSize.height / 2f), density)
   }
 
   Scaffold(
+    contentWindowInsets = WindowInsets(0, 0, 0, 0),
     snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-  ) { _ ->
+  ) { innerPadding ->
     Box(
       modifier = modifier
         .fillMaxSize()
+        .padding(innerPadding)
         .onSizeChanged { viewportSize = it },
     ) {
       // 1. Vector Paper / PDF / Infinite Canvas Background
@@ -279,12 +298,13 @@ fun EditorScreen(
         activeLayerId = uiState.activeLayerId,
         activeLayerLocked = uiState.activeLayer?.isLocked == true,
         canvasStrokeRenderer = strokeRenderer,
-        currentBrush = uiState.currentBrush,
+        currentBrush = currentBrush,
         activeTool = uiState.activeTool,
         camera = uiState.camera,
         smartInversion = uiState.smartInversion,
         stylusOnlyDrawing = uiState.settings.stylusOnlyDrawing,
-        audioSyncWindowEndMs = audioSyncCutoffMs,
+        audioSyncClipRange = audioSyncClipRange,
+        audioSyncCutoffMs = audioSyncCutoffMs,
         onCameraTransform = viewModel::transformCamera,
         onStrokesFinished = viewModel::onStrokesFinished,
         onEraseStart = viewModel::startErase,
@@ -664,7 +684,7 @@ private fun EditorTopBar(
       if (canJumpBack) {
         IconButton(onClick = onJumpBack) {
           Icon(
-            Icons.Default.Reply,
+            Icons.AutoMirrored.Filled.Reply,
             contentDescription = "ジャンプ元へ戻る",
             tint = MaterialTheme.colorScheme.primary,
           )

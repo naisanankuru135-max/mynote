@@ -2,9 +2,6 @@ package com.mynote.app.ui.editor
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.calculateCentroid
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
@@ -37,6 +34,7 @@ import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.util.fastForEach
+import androidx.core.graphics.withSave
 import androidx.ink.authoring.compose.InProgressStrokes
 import androidx.ink.brush.Brush
 import androidx.ink.brush.StockBrushes
@@ -84,7 +82,8 @@ fun DrawingSurface(
   camera: CanvasCamera,
   smartInversion: Boolean,
   stylusOnlyDrawing: Boolean,
-  audioSyncWindowEndMs: Long?,
+  audioSyncClipRange: LongRange?,
+  audioSyncCutoffMs: Long?,
   onCameraTransform: (centroid: Offset, panDelta: Offset, zoomChange: Float) -> Unit,
   onStrokesFinished: (List<Stroke>) -> Unit,
   onEraseStart: () -> Unit,
@@ -168,7 +167,10 @@ fun DrawingSurface(
       fun drawLayerStrokes(combined: List<TimedStroke>) {
         combined.fastForEach { timed ->
           val stroke = timed.stroke
-          val isFutureDuringSync = audioSyncWindowEndMs != null && timed.timestampMs > audioSyncWindowEndMs
+          val isFutureDuringSync = audioSyncClipRange != null &&
+            audioSyncCutoffMs != null &&
+            timed.timestampMs in audioSyncClipRange &&
+            timed.timestampMs > audioSyncCutoffMs
           val needsMultiply = !isFutureDuringSync &&
             stroke.brush.family == StockBrushes.highlighter() &&
             !smartInversion
@@ -176,28 +178,22 @@ fun DrawingSurface(
           if (isFutureDuringSync || needsMultiply) {
             val specialPaint = if (isFutureDuringSync) dimmedPaint else multiplyPaint
             drawContext.canvas.withSaveLayer(bounds, specialPaint) {
-              nativeCanvas.save()
-              try {
+              nativeCanvas.withSave {
                 canvasStrokeRenderer.draw(
                   canvas = nativeCanvas,
                   stroke = stroke,
                   strokeToScreenTransform = worldToScreenAndroidMatrix,
                 )
-              } finally {
-                nativeCanvas.restore()
               }
             }
           } else {
             // Fast path: draw regular opaque/translucent strokes directly without saveLayer overhead
-            nativeCanvas.save()
-            try {
+            nativeCanvas.withSave {
               canvasStrokeRenderer.draw(
                 canvas = nativeCanvas,
                 stroke = stroke,
                 strokeToScreenTransform = worldToScreenAndroidMatrix,
               )
-            } finally {
-              nativeCanvas.restore()
             }
           }
         }
@@ -378,7 +374,8 @@ fun DrawingSurface(
             .fillMaxSize()
             .pointerInputWithSiblingFallthrough {
               awaitEachGesture {
-                var maxPointers = 0
+                var maxTouchPointers = 0
+                var hadNonTouchPointer = false
                 var totalMovement = 0f
                 val startTime = System.currentTimeMillis()
                 var erasingWithStylus = false
@@ -387,7 +384,16 @@ fun DrawingSurface(
                   val event = awaitPointerEvent(PointerEventPass.Initial)
                   val pressedChanges = event.changes.filter { it.pressed }
                   val pressedCount = pressedChanges.size
-                  if (pressedCount > maxPointers) maxPointers = pressedCount
+                  val touchChanges = pressedChanges.filter { it.type == PointerType.Touch }
+                  val stylusOrEraserActive = pressedChanges.any {
+                    it.type == PointerType.Stylus || it.type == PointerType.Eraser
+                  }
+                  if (pressedChanges.any { it.type != PointerType.Touch }) {
+                    hadNonTouchPointer = true
+                  }
+                  if (!stylusOrEraserActive && touchChanges.size > maxTouchPointers) {
+                    maxTouchPointers = touchChanges.size
+                  }
 
                   val eraserTip = pressedChanges.firstOrNull { it.type == PointerType.Eraser }
                   if (eraserTip != null) {
@@ -402,16 +408,36 @@ fun DrawingSurface(
                     currentOnEraseEnd()
                   }
 
-                  val allTouch = pressedCount > 0 && pressedChanges.all { it.type == PointerType.Touch }
-                  if (pressedCount >= 2 || (currentStylusOnly && allTouch)) {
-                    val zoom = if (pressedCount >= 2) event.calculateZoom() else 1f
-                    val pan = event.calculatePan()
-                    val centroid = event.calculateCentroid(useCurrent = true)
+                  // Require pure touch pointers (never stylus+palm) for camera pan/zoom
+                  val shouldPanOrZoom = !stylusOrEraserActive &&
+                    (touchChanges.size >= 2 || (currentStylusOnly && touchChanges.size == 1))
+                  if (shouldPanOrZoom) {
+                    val count = touchChanges.size.toFloat()
+                    var currSum = Offset.Zero
+                    var prevSum = Offset.Zero
+                    touchChanges.forEach { c ->
+                      currSum += c.position
+                      prevSum += c.previousPosition
+                    }
+                    val centroid = currSum / count
+                    val prevCentroid = prevSum / count
+                    val pan = centroid - prevCentroid
+                    val zoom = if (touchChanges.size >= 2) {
+                      var currDist = 0f
+                      var prevDist = 0f
+                      touchChanges.forEach { c ->
+                        currDist += (c.position - centroid).getDistance()
+                        prevDist += (c.previousPosition - prevCentroid).getDistance()
+                      }
+                      if (prevDist > 1f && currDist > 1f) currDist / prevDist else 1f
+                    } else {
+                      1f
+                    }
                     totalMovement += abs(pan.x) + abs(pan.y) + abs(1f - zoom) * 100f
                     if (pan != Offset.Zero || zoom != 1f) {
                       currentOnCameraTransform(centroid, pan, zoom)
                     }
-                    event.changes.forEach { it.consume() }
+                    touchChanges.forEach { it.consume() }
                   }
 
                   if (event.changes.none { it.pressed }) {
@@ -420,9 +446,9 @@ fun DrawingSurface(
                       currentOnEraseEnd()
                     }
                     val elapsed = System.currentTimeMillis() - startTime
-                    if (elapsed < 350L && totalMovement < 25f) {
-                      if (maxPointers == 2) currentOnTwoFingerTap()
-                      else if (maxPointers >= 3) currentOnThreeFingerTap()
+                    if (!hadNonTouchPointer && elapsed < 350L && totalMovement < 25f) {
+                      if (maxTouchPointers == 2) currentOnTwoFingerTap()
+                      else if (maxTouchPointers >= 3) currentOnThreeFingerTap()
                     }
                     break
                   }

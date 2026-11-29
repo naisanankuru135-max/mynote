@@ -13,7 +13,7 @@ import com.mynote.app.ui.home.NotebookListScreen
 @Composable
 fun MainNavigation() {
   val context = LocalContext.current.applicationContext
-  val repository = remember { FileNotebookRepository(context) }
+  val repository = remember(context) { FileNotebookRepository.getInstance(context) }
   val backStack = rememberNavBackStack(Main)
 
   NavDisplay(

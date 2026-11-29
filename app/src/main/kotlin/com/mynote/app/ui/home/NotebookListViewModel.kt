@@ -13,12 +13,14 @@ import com.mynote.app.data.NotebookMeta
 import com.mynote.app.data.NotebookMode
 import com.mynote.app.data.NotebookRepository
 import com.mynote.app.data.PaperTemplate
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class NotebookFilter(val label: String) {
   ALL("すべて"),
@@ -103,6 +105,10 @@ class NotebookListViewModel(
 
   fun clearStatusMessage() {
     statusMessage.value = null
+  }
+
+  fun reportStatus(message: String) {
+    statusMessage.value = message
   }
 
   fun onSearchQueryChange(query: String) {
@@ -194,6 +200,29 @@ class NotebookListViewModel(
       repository.saveSettings(updated)
       statusMessage.value = "設定を保存しました"
     }
+  }
+
+  fun saveSettingsWithPin(
+    updated: AppSettings,
+    newPlainPin: String? = null,
+    clearPin: Boolean = false,
+  ) {
+    viewModelScope.launch {
+      val nextPinHash = withContext(Dispatchers.Default) {
+        when {
+          clearPin -> null
+          !newPlainPin.isNullOrEmpty() && newPlainPin.length >= 4 -> FileNotebookRepository.hashPin(newPlainPin)
+          else -> updated.pinHashSha256
+        }
+      }
+      repository.saveSettings(updated.copy(pinHashSha256 = nextPinHash))
+      statusMessage.value = "設定を保存しました"
+    }
+  }
+
+  suspend fun verifyPinAsync(pin: String): Boolean = withContext(Dispatchers.Default) {
+    val savedHash = uiState.value.settings.pinHashSha256 ?: return@withContext true
+    FileNotebookRepository.verifyPin(pin, savedHash)
   }
 
   fun verifyPin(pin: String): Boolean {

@@ -18,11 +18,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragIndicator
-import androidx.compose.material.icons.filled.StickyNote2
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
@@ -207,6 +207,9 @@ fun CanvasObjectsOverlay(
       }
     }
 
+    val allowObjectEdit = !isReadingMode && activeTool != EditorTool.PEN && activeTool != EditorTool.ERASER
+    val allowStickyExpand = activeTool != EditorTool.PEN && activeTool != EditorTool.ERASER
+
     // 2. Tables with direct per-cell text editing
     objects.tables.forEach { table ->
       TableOverlayItem(
@@ -214,6 +217,7 @@ fun CanvasObjectsOverlay(
         camera = camera,
         density = density,
         interactive = !isReadingMode && (activeTool == EditorTool.PAN || activeTool == EditorTool.ERASER || activeTool == EditorTool.LASSO),
+        canEditCells = allowObjectEdit,
         isEraser = activeTool == EditorTool.ERASER,
         onMove = { dxDp, dyDp -> onMoveTable(table.id, dxDp, dyDp) },
         onMoveEnd = onMoveTableEnd,
@@ -228,7 +232,7 @@ fun CanvasObjectsOverlay(
         item = tb,
         camera = camera,
         density = density,
-        canEdit = !isReadingMode && activeTool != EditorTool.PEN,
+        canEdit = allowObjectEdit,
         onMove = { dxDp, dyDp -> onMoveTextBox(tb.id, dxDp, dyDp) },
         onMoveEnd = onMoveTextBoxEnd,
         onClick = { onEditTextBox(tb) },
@@ -241,6 +245,8 @@ fun CanvasObjectsOverlay(
         item = sn,
         camera = camera,
         density = density,
+        canDragAndEdit = allowObjectEdit,
+        canToggleExpand = allowStickyExpand,
         onMove = { dxDp, dyDp -> onMoveStickyNote(sn.id, dxDp, dyDp) },
         onMoveEnd = onMoveStickyNoteEnd,
         onToggleExpand = { onToggleStickyExpand(sn.id) },
@@ -464,6 +470,8 @@ private fun StickyNoteOverlayItem(
   item: StickyNoteItem,
   camera: CanvasCamera,
   density: Float,
+  canDragAndEdit: Boolean,
+  canToggleExpand: Boolean,
   onMove: (Float, Float) -> Unit,
   onMoveEnd: () -> Unit,
   onToggleExpand: () -> Unit,
@@ -482,24 +490,30 @@ private fun StickyNoteOverlayItem(
     modifier = Modifier
       .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
       .widthIn(min = 120.dp, max = if (item.isExpanded) 260.dp else 180.dp)
-      .pointerInput(item.id) {
-        detectDragGestures(
-          onDragEnd = { currentOnMoveEnd() },
-          onDragCancel = { currentOnMoveEnd() },
-          onDrag = { change, drag ->
-            change.consume()
-            currentOnMove(drag.x / currentScale, drag.y / currentScale)
-          },
-        )
-      },
+      .then(
+        if (canDragAndEdit) {
+          Modifier.pointerInput(item.id) {
+            detectDragGestures(
+              onDragEnd = { currentOnMoveEnd() },
+              onDragCancel = { currentOnMoveEnd() },
+              onDrag = { change, drag ->
+                change.consume()
+                currentOnMove(drag.x / currentScale, drag.y / currentScale)
+              },
+            )
+          }
+        } else {
+          Modifier
+        },
+      ),
   ) {
     Column(modifier = Modifier.padding(8.dp)) {
       Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier.clickable(onClick = onToggleExpand),
+        modifier = if (canToggleExpand) Modifier.clickable(onClick = onToggleExpand) else Modifier,
       ) {
-        Icon(Icons.Default.StickyNote2, contentDescription = null, tint = Color(0xFF5D4037), modifier = Modifier.size(16.dp))
+        Icon(Icons.AutoMirrored.Filled.StickyNote2, contentDescription = null, tint = Color(0xFF5D4037), modifier = Modifier.size(16.dp))
         Text(
           text = item.title,
           style = MaterialTheme.typography.labelMedium,
@@ -515,7 +529,7 @@ private fun StickyNoteOverlayItem(
           color = Color(0xFF212121),
           modifier = Modifier
             .padding(top = 6.dp)
-            .clickable(onClick = onEdit),
+            .then(if (canDragAndEdit) Modifier.clickable(onClick = onEdit) else Modifier),
         )
       }
     }
@@ -528,6 +542,7 @@ private fun TableOverlayItem(
   camera: CanvasCamera,
   density: Float,
   interactive: Boolean,
+  canEditCells: Boolean,
   isEraser: Boolean,
   onMove: (Float, Float) -> Unit,
   onMoveEnd: () -> Unit,
@@ -590,7 +605,7 @@ private fun TableOverlayItem(
                 .size(width = cellW, height = cellH)
                 .background(if (r == 0) Color(table.headerColorHex) else Color.White.copy(alpha = 0.85f))
                 .border(0.75.dp, Color(table.borderColorHex))
-                .clickable { onEditCell(r, c) }
+                .then(if (canEditCells) Modifier.clickable { onEditCell(r, c) } else Modifier)
                 .padding(horizontal = 6.dp, vertical = 2.dp),
             ) {
               Text(

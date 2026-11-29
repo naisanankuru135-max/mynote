@@ -6,21 +6,22 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
-import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.withSave
+import androidx.ink.brush.StockBrushes
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.OutputStream
 import kotlin.math.atan2
@@ -80,8 +81,13 @@ object PdfHelper {
     includeBackground: Boolean = true,
     includeTapes: Boolean = true,
   ): Bitmap = withContext(Dispatchers.IO) {
-    val widthPx = (page.totalWidthDp * scalePxPerDp).roundToInt().coerceIn(320, 2400)
-    val heightPx = (page.totalHeightDp * scalePxPerDp).roundToInt().coerceIn(320, 3400)
+    val effectiveScale = minOf(
+      scalePxPerDp,
+      2400f / page.totalWidthDp.coerceAtLeast(1f),
+      3400f / page.totalHeightDp.coerceAtLeast(1f),
+    ).coerceAtLeast(0.1f)
+    val widthPx = (page.totalWidthDp * effectiveScale).roundToInt().coerceIn(1, 2400)
+    val heightPx = (page.totalHeightDp * effectiveScale).roundToInt().coerceIn(1, 3400)
     val bitmap = createBitmap(widthPx, heightPx)
     val canvas = Canvas(bitmap)
     drawPageOntoCanvas(
@@ -90,7 +96,7 @@ object PdfHelper {
       notebookId = notebookId,
       meta = meta,
       page = page,
-      scalePxPerDp = scalePxPerDp,
+      scalePxPerDp = effectiveScale,
       includeBackground = includeBackground,
       includeTapes = includeTapes,
     )
@@ -139,15 +145,14 @@ object PdfHelper {
   ) = withContext(Dispatchers.IO) {
     val pdfDoc = PdfDocument()
     try {
-      val exportScale = 1.5f
+      val exportScale = (2.0f * (jpegQuality.coerceIn(40, 100) / 100f)).coerceIn(1.0f, 2.2f)
+      val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
       document.pages.forEachIndexed { index, page ->
         val pageWidthPt = page.totalWidthDp.roundToInt().coerceAtLeast(200)
         val pageHeightPt = page.totalHeightDp.roundToInt().coerceAtLeast(200)
         val pageInfo = PdfDocument.PageInfo.Builder(pageWidthPt, pageHeightPt, index + 1).create()
         val pdfPage = pdfDoc.startPage(pageInfo)
 
-        // Render into a controlled-resolution bitmap & JPEG-compress if PDF has a dense background
-        // to keep output file size compact, or draw directly for crisp vector lines.
         val pageBitmap = renderPageToBitmap(
           repository = repository,
           notebookId = document.meta.id,
@@ -158,20 +163,12 @@ object PdfHelper {
           includeTapes = includeTapes,
         )
         try {
-          val compressed = ByteArrayOutputStream().use { bos ->
-            pageBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(50, 98), bos)
-            bos.toByteArray()
-          }
-          val decoded = android.graphics.BitmapFactory.decodeByteArray(compressed, 0, compressed.size)
-          if (decoded != null) {
-            pdfPage.canvas.drawBitmap(
-              decoded,
-              null,
-              RectF(0f, 0f, pageWidthPt.toFloat(), pageHeightPt.toFloat()),
-              Paint(Paint.FILTER_BITMAP_FLAG),
-            )
-            decoded.recycle()
-          }
+          pdfPage.canvas.drawBitmap(
+            pageBitmap,
+            null,
+            RectF(0f, 0f, pageWidthPt.toFloat(), pageHeightPt.toFloat()),
+            bitmapPaint,
+          )
         } finally {
           pageBitmap.recycle()
         }
@@ -218,6 +215,7 @@ object PdfHelper {
 
     val renderer = CanvasStrokeRenderer.create()
     val strokeMatrix = Matrix().apply { setScale(scalePxPerDp, scalePxPerDp) }
+    val multiplyPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY) }
 
     for (layer in page.layers) {
       if (!layer.isVisible) continue
@@ -227,8 +225,20 @@ object PdfHelper {
       val saveCount = canvas.saveLayerAlpha(0f, 0f, wPx, hPx, layerAlpha)
       try {
         for (item in strokes) {
-          canvas.withSave {
-            renderer.draw(canvas = this, stroke = item.stroke, strokeToScreenTransform = strokeMatrix)
+          val useMultiply = item.stroke.brush.family == StockBrushes.highlighter() && !isDarkBg
+          if (useMultiply) {
+            val hiSave = canvas.saveLayer(0f, 0f, wPx, hPx, multiplyPaint)
+            try {
+              canvas.withSave {
+                renderer.draw(canvas = this, stroke = item.stroke, strokeToScreenTransform = strokeMatrix)
+              }
+            } finally {
+              canvas.restoreToCount(hiSave)
+            }
+          } else {
+            canvas.withSave {
+              renderer.draw(canvas = this, stroke = item.stroke, strokeToScreenTransform = strokeMatrix)
+            }
           }
         }
       } finally {
@@ -369,6 +379,7 @@ object PdfHelper {
           val txt = tbl.cells.getOrNull(r * tbl.cols + c).orEmpty()
           if (txt.isNotEmpty()) {
             canvas.withSave {
+              clipRect(rect)
               translate(rect.left + 6f * scale, rect.top + 6f * scale)
               val layout = StaticLayout.Builder.obtain(txt, 0, txt.length, cellTextPaint, (cw - 12f * scale).roundToInt().coerceAtLeast(10)).build()
               layout.draw(this)
@@ -404,7 +415,28 @@ object PdfHelper {
 
     // Sticky Notes
     for (sn in objects.stickyNotes) {
-      val rect = RectF(sn.x * scale, sn.y * scale, (sn.x + 150f) * scale, (sn.y + 42f) * scale)
+      val cardWidthPx = (if (sn.isExpanded) 220f else 150f) * scale
+      val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(30, 30, 30)
+        textSize = 12f * scale
+        isFakeBoldText = true
+      }
+      val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(33, 33, 33)
+        textSize = 11f * scale
+      }
+      val bodyTextWidth = (cardWidthPx - 20f * scale).roundToInt().coerceAtLeast(40)
+      val bodyLayout = if (sn.isExpanded && sn.body.isNotBlank()) {
+        StaticLayout.Builder.obtain(sn.body, 0, sn.body.length, bodyPaint, bodyTextWidth).build()
+      } else {
+        null
+      }
+      val cardHeightPx = if (bodyLayout != null) {
+        maxOf(64f * scale, 36f * scale + bodyLayout.height + 12f * scale)
+      } else {
+        42f * scale
+      }
+      val rect = RectF(sn.x * scale, sn.y * scale, sn.x * scale + cardWidthPx, sn.y * scale + cardHeightPx)
       val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = sn.colorHex.toInt() }
       val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -413,12 +445,14 @@ object PdfHelper {
       }
       canvas.drawRoundRect(rect, 8f * scale, 8f * scale, bg)
       canvas.drawRoundRect(rect, 8f * scale, 8f * scale, border)
-      val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(30, 30, 30)
-        textSize = 12f * scale
-        isFakeBoldText = true
+      canvas.withSave {
+        clipRect(rect)
+        drawText(sn.title.take(24), rect.left + 10f * scale, rect.top + 22f * scale, titlePaint)
+        if (bodyLayout != null) {
+          translate(rect.left + 10f * scale, rect.top + 32f * scale)
+          bodyLayout.draw(this)
+        }
       }
-      canvas.drawText(sn.title.take(18), rect.left + 10f * scale, rect.top + 25f * scale, tp)
     }
 
     // Memorization Tapes

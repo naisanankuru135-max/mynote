@@ -147,6 +147,45 @@ class FileNotebookRepositoryTest {
   }
 
   @Test
+  fun importBackupZip_rejectsTooManyEntriesZipBomb() = runTest {
+    val rootDir = tempFolder.newFolder("mynote_zipbomb")
+    val repo = FileNotebookRepository(rootDir)
+    val bombZip = ByteArrayOutputStream().use { bos ->
+      ZipOutputStream(bos).use { zos ->
+        for (i in 0..FileNotebookRepository.MAX_ZIP_ENTRIES) {
+          zos.putNextEntry(ZipEntry("pages/p_$i.json"))
+          zos.write("{}".toByteArray())
+          zos.closeEntry()
+        }
+      }
+      bos.toByteArray()
+    }
+    val result = repo.importBackupZip(ByteArrayInputStream(bombZip))
+    assertNull(result)
+    assertTrue(repo.notebooks.first().isEmpty())
+  }
+
+  @Test
+  fun getAudioFile_sanitizesPathTraversal() = runTest {
+    val rootDir = tempFolder.newFolder("mynote_audio_san")
+    val repo = FileNotebookRepository(rootDir)
+    val meta = repo.createNotebook("Audio Test", NotebookMode.PAGED, PaperTemplate.BLANK, 0xFF3949AB)
+
+    val audioFile = repo.getAudioFile(meta.id, "../../evil.m4a")
+    assertEquals("evil.m4a", audioFile.name)
+    assertEquals("audio", audioFile.parentFile?.name)
+    assertFalse(File(rootDir, "evil.m4a").exists())
+
+    val invalidRejected = try {
+      repo.getAudioFile(meta.id, "..")
+      false
+    } catch (_: IllegalArgumentException) {
+      true
+    }
+    assertTrue(invalidRejected)
+  }
+
+  @Test
   fun saveAndLoadPenBox_persistsCustomizations() = runTest {
     val repo = FileNotebookRepository(tempFolder.newFolder("mynote_penbox"))
     val defaults = repo.loadPenBox()

@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.Matrix as AndroidMatrix
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.ink.brush.Brush
 import androidx.ink.geometry.AffineTransform
 import androidx.ink.geometry.Intersection.intersects
 import androidx.ink.geometry.MutableParallelogram
@@ -43,8 +42,13 @@ import com.mynote.app.data.TapeItem
 import com.mynote.app.data.TextBoxItem
 import com.mynote.app.data.TimedStroke
 import com.mynote.app.data.defaultPenBox
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -110,7 +114,6 @@ data class EditorUiState(
 ) {
   val currentPage: PageMeta? get() = pages.getOrNull(currentPageIndex)
   val currentSlot: PenSlot get() = penBox.getOrElse(selectedSlotIndex) { penBox.first() }
-  val currentBrush: Brush get() = currentSlot.toBrush()
   val activeLayer: LayerMeta? get() = currentPage?.layers?.firstOrNull { it.id == activeLayerId }
 }
 
@@ -139,10 +142,29 @@ class EditorViewModel(
   private var tapeStartWorld: Offset? = null
   private var laserTickerJob: Job? = null
   private var timerJob: Job? = null
+  private var pageLoadJob: Job? = null
+  private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val persistenceQueue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
 
   init {
+    startPersistenceWorker()
     loadNotebook()
     observeAudio()
+  }
+
+  private fun startPersistenceWorker() {
+    persistenceScope.launch {
+      try {
+        for (task in persistenceQueue) {
+          try {
+            task()
+          } catch (_: Exception) {
+          }
+        }
+      } finally {
+        persistenceScope.cancel()
+      }
+    }
   }
 
   private fun observeAudio() {
@@ -216,6 +238,7 @@ class EditorViewModel(
       PageUndoSnapshot(
         pageId = page.id,
         activeLayerId = activeLayerId,
+        layers = page.layers,
         layerStrokes = layerStrokes,
         pageObjects = pageObjects,
         pageMargin = page.margin,
@@ -230,6 +253,7 @@ class EditorViewModel(
     val snapshot = PageUndoSnapshot(
       pageId = page.id,
       activeLayerId = state.activeLayerId,
+      layers = page.layers,
       layerStrokes = state.layerStrokes,
       pageObjects = state.pageObjects,
       pageMargin = page.margin,
@@ -252,6 +276,10 @@ class EditorViewModel(
 
   fun clearStatusMessage() {
     _uiState.update { it.copy(statusMessage = null) }
+  }
+
+  fun reportStatus(message: String) {
+    _uiState.update { it.copy(statusMessage = message) }
   }
 
   fun selectTool(tool: EditorTool) {
@@ -293,7 +321,7 @@ class EditorViewModel(
     )
     val updatedBox = state.penBox.toMutableList().apply { set(index, updatedSlot) }
     _uiState.update { it.copy(penBox = updatedBox) }
-    viewModelScope.launch { repository.savePenBox(updatedBox) }
+    persistenceQueue.trySend { repository.savePenBox(updatedBox) }
   }
 
   fun transformCamera(centroid: Offset, panDelta: Offset, zoomChange: Float) {
@@ -414,16 +442,25 @@ class EditorViewModel(
       val prevStrokes = state.layerStrokes
       val prevObjects = state.pageObjects
       val prevMargin = currentPage.margin
-      val updatedPages = if (prevMargin != snapshot.pageMargin) {
-        state.pages.toMutableList().apply { set(pageIdx, currentPage.copy(margin = snapshot.pageMargin)) }
+      val prevLayers = currentPage.layers
+      val docChanged = prevMargin != snapshot.pageMargin || prevLayers != snapshot.layers
+      val updatedPages = if (docChanged) {
+        state.pages.toMutableList().apply {
+          set(pageIdx, currentPage.copy(margin = snapshot.pageMargin, layers = snapshot.layers))
+        }
       } else {
         state.pages
+      }
+      val safeActiveLayerId = if (snapshot.layers.any { it.id == snapshot.activeLayerId }) {
+        snapshot.activeLayerId
+      } else {
+        snapshot.layers.firstOrNull()?.id.orEmpty()
       }
 
       _uiState.update {
         it.copy(
           pages = updatedPages,
-          activeLayerId = snapshot.activeLayerId,
+          activeLayerId = safeActiveLayerId,
           layerStrokes = snapshot.layerStrokes,
           pageObjects = snapshot.pageObjects,
         )
@@ -438,7 +475,7 @@ class EditorViewModel(
       if (prevObjects != snapshot.pageObjects) {
         persistObjects(snapshot.pageId, snapshot.pageObjects)
       }
-      if (prevMargin != snapshot.pageMargin) {
+      if (docChanged) {
         persistDocument()
       }
     }
@@ -1151,26 +1188,29 @@ class EditorViewModel(
     historyManager.lastDeletedLayer = null
     val updatedPage = page.copy(layers = page.layers + backup.layer)
     val updatedPages = state.pages.toMutableList().apply { set(pageIndex, updatedPage) }
-    val updatedStrokes = if (state.currentPageIndex == pageIndex) {
-      state.layerStrokes + (backup.layer.id to backup.strokes)
-    } else {
-      state.layerStrokes
-    }
 
-    _uiState.update {
-      it.copy(
-        pages = updatedPages,
-        currentPageIndex = pageIndex,
-        activeLayerId = backup.layer.id,
-        layerStrokes = updatedStrokes,
-        canRestoreLayer = false,
-      )
-    }
     if (state.currentPageIndex == pageIndex) {
+      val updatedStrokes = state.layerStrokes + (backup.layer.id to backup.strokes)
+      _uiState.update {
+        it.copy(
+          pages = updatedPages,
+          activeLayerId = backup.layer.id,
+          layerStrokes = updatedStrokes,
+          canRestoreLayer = false,
+        )
+      }
       resetPageHistory(updatedPage, backup.layer.id, updatedStrokes, state.pageObjects)
+      persistLayer(backup.pageId, backup.layer.id, backup.strokes)
+    } else {
+      _uiState.update {
+        it.copy(
+          pages = updatedPages,
+          canRestoreLayer = false,
+        )
+      }
+      persistLayer(backup.pageId, backup.layer.id, backup.strokes)
+      selectPage(pageIndex, preferredActiveLayerId = backup.layer.id)
     }
-    persistDocument()
-    persistLayer(backup.pageId, backup.layer.id, backup.strokes)
   }
 
   private fun updateLayerMeta(layerId: String, transform: (LayerMeta) -> LayerMeta) {
@@ -1193,6 +1233,15 @@ class EditorViewModel(
     )
     val insertIndex = (state.currentPageIndex + 1).coerceAtMost(state.pages.size)
     val updatedPages = state.pages.toMutableList().apply { add(insertIndex, newPage) }
+    val shiftedBookmarks = state.bookmarks.map { bm ->
+      if (bm.pageIndex >= insertIndex) bm.copy(pageIndex = bm.pageIndex + 1) else bm
+    }
+    val shiftedClips = state.audioClips.map { clip ->
+      if (clip.pageIndex >= insertIndex) clip.copy(pageIndex = clip.pageIndex + 1) else clip
+    }
+    val shiftedJumpBack = state.jumpBackStack.map { origin ->
+      if (origin.pageIndex >= insertIndex) origin.copy(pageIndex = origin.pageIndex + 1) else origin
+    }
     val layerId = newPage.layers.first().id
     val emptyStrokes = mapOf(layerId to emptyList<TimedStroke>())
     val emptyObjects = PageObjects()
@@ -1200,6 +1249,9 @@ class EditorViewModel(
     _uiState.update {
       it.copy(
         pages = updatedPages,
+        bookmarks = shiftedBookmarks,
+        audioClips = shiftedClips,
+        jumpBackStack = shiftedJumpBack,
         currentPageIndex = insertIndex,
         activeLayerId = layerId,
         layerStrokes = emptyStrokes,
@@ -1212,26 +1264,41 @@ class EditorViewModel(
     persistDocument()
   }
 
-  fun selectPage(index: Int, targetCamera: CanvasCamera? = null) {
+  fun selectPage(
+    index: Int,
+    targetCamera: CanvasCamera? = null,
+    preferredActiveLayerId: String? = null,
+  ) {
     val state = _uiState.value
     val meta = state.meta ?: return
     if (index !in state.pages.indices) return
     if (index == state.currentPageIndex) {
+      pageLoadJob?.cancel()
       if (targetCamera != null) {
         _uiState.update { it.copy(camera = targetCamera) }
       }
       return
     }
     val targetPage = state.pages[index]
-    viewModelScope.launch {
+    pageLoadJob?.cancel()
+    pageLoadJob = viewModelScope.launch {
+      // Wait for any queued writes (e.g., layer restoration or recent edits) before reading from disk
+      val drained = CompletableDeferred<Unit>()
+      if (!persistenceQueue.trySend { drained.complete(Unit) }.isSuccess) {
+        drained.complete(Unit)
+      }
+      drained.await()
+
       val loadedStrokes = loadPageStrokes(targetPage)
       val loadedObjects = repository.loadPageObjects(notebookId, targetPage.id)
       val pdfBmp = loadPdfBitmapIfNeeded(meta, targetPage)
-      val firstLayerId = targetPage.layers.firstOrNull()?.id.orEmpty()
+      val resolvedLayerId = preferredActiveLayerId
+        ?.takeIf { id -> targetPage.layers.any { it.id == id } }
+        ?: targetPage.layers.firstOrNull()?.id.orEmpty()
       _uiState.update {
         it.copy(
           currentPageIndex = index,
-          activeLayerId = firstLayerId,
+          activeLayerId = resolvedLayerId,
           layerStrokes = loadedStrokes,
           pageObjects = loadedObjects,
           pdfBitmap = pdfBmp,
@@ -1239,7 +1306,7 @@ class EditorViewModel(
         )
       }
       clearLassoSelection()
-      resetPageHistory(targetPage, firstLayerId, loadedStrokes, loadedObjects)
+      resetPageHistory(targetPage, resolvedLayerId, loadedStrokes, loadedObjects)
     }
   }
 
@@ -1293,7 +1360,11 @@ class EditorViewModel(
   fun toggleAudioRecording() {
     val state = _uiState.value
     if (state.audioState.isRecording) {
-      val finished = audioSyncManager.stopRecording() ?: return
+      val finished = audioSyncManager.stopRecording()
+      if (finished == null) {
+        _uiState.update { it.copy(statusMessage = "録音が短すぎるか保存できませんでした") }
+        return
+      }
       val clip = AudioClipMeta(
         title = "録音 ${state.audioClips.size + 1} (P.${state.currentPageIndex + 1})",
         fileName = finished.file.name,
@@ -1419,8 +1490,16 @@ class EditorViewModel(
 
   fun exportCurrentPagePng(outputStream: OutputStream, includeBg: Boolean, includeTapes: Boolean, onDone: (Boolean) -> Unit) {
     val state = _uiState.value
-    val meta = state.meta ?: return onDone(false)
-    val page = state.currentPage ?: return onDone(false)
+    val meta = state.meta ?: run {
+      _uiState.update { it.copy(statusMessage = "PNGの書き出しに失敗しました") }
+      onDone(false)
+      return
+    }
+    val page = state.currentPage ?: run {
+      _uiState.update { it.copy(statusMessage = "PNGの書き出しに失敗しました") }
+      onDone(false)
+      return
+    }
     viewModelScope.launch {
       try {
         outputStream.use {
@@ -1428,7 +1507,8 @@ class EditorViewModel(
         }
         _uiState.update { it.copy(statusMessage = "PNG画像を書き出しました") }
         onDone(true)
-      } catch (_: Exception) {
+      } catch (e: Exception) {
+        _uiState.update { it.copy(statusMessage = "PNG書き出し失敗: ${e.message ?: "エラー"}") }
         onDone(false)
       }
     }
@@ -1442,7 +1522,11 @@ class EditorViewModel(
     onDone: (Boolean) -> Unit,
   ) {
     val state = _uiState.value
-    val meta = state.meta ?: return onDone(false)
+    val meta = state.meta ?: run {
+      _uiState.update { it.copy(statusMessage = "PDFの書き出しに失敗しました") }
+      onDone(false)
+      return
+    }
     val doc = NotebookDocument(meta, state.pages, state.bookmarks, state.audioClips)
     viewModelScope.launch {
       try {
@@ -1451,7 +1535,8 @@ class EditorViewModel(
         }
         _uiState.update { it.copy(statusMessage = "PDFを書き出しました") }
         onDone(true)
-      } catch (_: Exception) {
+      } catch (e: Exception) {
+        _uiState.update { it.copy(statusMessage = "PDF書き出し失敗: ${e.message ?: "エラー"}") }
         onDone(false)
       }
     }
@@ -1463,46 +1548,58 @@ class EditorViewModel(
         outputStream.use { repository.exportBackupZip(notebookId, it) }
         _uiState.update { it.copy(statusMessage = "バックアップ(.mynote)を書き出しました") }
         onDone(true)
-      } catch (_: Exception) {
+      } catch (e: Exception) {
+        _uiState.update { it.copy(statusMessage = "バックアップ書き出し失敗: ${e.message ?: "エラー"}") }
         onDone(false)
       }
     }
   }
 
+  private fun snapshotCurrentDocument(): NotebookDocument? {
+    val state = _uiState.value
+    val meta = state.meta ?: return null
+    return NotebookDocument(
+      meta = meta,
+      pages = state.pages,
+      bookmarks = state.bookmarks,
+      audioClips = state.audioClips,
+    )
+  }
+
   private fun persistLayer(pageId: String, layerId: String, strokes: List<TimedStroke>) {
-    viewModelScope.launch {
+    val docSnapshot = snapshotCurrentDocument()
+    persistenceQueue.trySend {
       repository.saveLayerStrokes(notebookId, pageId, layerId, strokes)
-      persistDocument()
+      if (docSnapshot != null) {
+        repository.saveNotebookDocument(docSnapshot)
+      }
     }
   }
 
   private fun persistObjects(pageId: String, objects: PageObjects) {
-    viewModelScope.launch {
+    val docSnapshot = snapshotCurrentDocument()
+    persistenceQueue.trySend {
       repository.savePageObjects(notebookId, pageId, objects)
-      persistDocument()
+      if (docSnapshot != null) {
+        repository.saveNotebookDocument(docSnapshot)
+      }
     }
   }
 
   private fun persistDocument() {
-    val state = _uiState.value
-    val meta = state.meta ?: return
-    viewModelScope.launch {
-      repository.saveNotebookDocument(
-        NotebookDocument(
-          meta = meta,
-          pages = state.pages,
-          bookmarks = state.bookmarks,
-          audioClips = state.audioClips,
-        ),
-      )
+    val docSnapshot = snapshotCurrentDocument() ?: return
+    persistenceQueue.trySend {
+      repository.saveNotebookDocument(docSnapshot)
     }
   }
 
   override fun onCleared() {
     super.onCleared()
     audioSyncManager.release()
+    pageLoadJob?.cancel()
     timerJob?.cancel()
     laserTickerJob?.cancel()
+    persistenceQueue.close()
   }
 
   class Factory(

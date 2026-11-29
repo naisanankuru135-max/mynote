@@ -88,4 +88,15 @@ class CanvasTransformTest {
     assertEquals(400f, screen.y, 0.01f)
     assertEquals(2.0f, centered.zoom, 0.001f)
   }
+
+  @Test
+  fun transformBy_ignoresNonFiniteOrNonPositiveInputs() {
+    val initial = CanvasCamera(zoom = 1.5f, panX = 30f, panY = -20f)
+    assertEquals(initial, initial.transformBy(Offset(100f, 100f), Offset(5f, 5f), Float.NaN))
+    assertEquals(initial, initial.transformBy(Offset(100f, 100f), Offset(5f, 5f), Float.POSITIVE_INFINITY))
+    assertEquals(initial, initial.transformBy(Offset(100f, 100f), Offset(5f, 5f), 0f))
+    assertEquals(initial, initial.transformBy(Offset(100f, 100f), Offset(5f, 5f), -1f))
+    assertEquals(initial, initial.transformBy(Offset(Float.NaN, 100f), Offset.Zero, 1.2f))
+    assertEquals(initial, initial.transformBy(Offset(100f, 100f), Offset(Float.POSITIVE_INFINITY, 0f), 1.2f))
+  }
 }
