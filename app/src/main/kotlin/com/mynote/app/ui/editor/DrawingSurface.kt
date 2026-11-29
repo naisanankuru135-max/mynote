@@ -17,15 +17,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.withSaveLayer
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerInputEventHandler
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.SuspendingPointerInputModifierNode
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.node.DelegatingNode
 import androidx.compose.ui.node.ModifierNodeElement
@@ -38,8 +42,11 @@ import androidx.core.graphics.withSave
 import androidx.ink.authoring.compose.InProgressStrokes
 import androidx.ink.brush.Brush
 import androidx.ink.brush.StockBrushes
+import androidx.ink.geometry.Intersection.intersects
+import androidx.ink.geometry.MutableVec
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.ink.strokes.Stroke
+import com.mynote.app.data.FingerTouchMode
 import com.mynote.app.data.TimedStroke
 import kotlin.math.abs
 
@@ -63,13 +70,12 @@ data class LayerRenderData(
 )
 
 /**
- * Flicker-free multi-layer Ink drawing surface supporting:
- * - Wet/dry stroke handoff without 1-frame flicker
- * - Up to 20 layers with individual visibility and opacity
- * - Highlighter [BlendMode.Multiply] compositing (only allocating offscreen layers when needed)
- * - Optional stylus-only drawing mode (finger touch pans the canvas while stylus writes)
- * - Audio-to-Ink Sync progressive stroke highlight during audio playback
- * - Pan/zoom transforms, geometry eraser, lasso, shape/tape drag, vertical space, laser pointer
+ * Multi-layer Ink drawing surface supporting:
+ * - Flicker-free wet/dry handoff
+ * - Finger touch modes (Draw / Pan / Lasso / Disabled) + stylus side-button eraser & hover nib cursor
+ * - Zoom lock flag (allows panning while preventing accidental pinch scaling)
+ * - Cross-page Audio-to-Ink sync dimming + reverse tap-on-stroke audio seek
+ * - Straightedge ruler overlay guide when drawing
  */
 @Composable
 fun DrawingSurface(
@@ -105,10 +111,16 @@ fun DrawingSurface(
   onTwoFingerTap: () -> Unit,
   onThreeFingerTap: () -> Unit,
   modifier: Modifier = Modifier,
+  fingerTouchMode: FingerTouchMode = FingerTouchMode.DRAW,
+  isZoomLocked: Boolean = false,
+  isAudioSyncTapSeekActive: Boolean = false,
+  onTapStrokeForAudioSeek: (Long) -> Unit = {},
 ) {
   val density = LocalDensity.current.density
 
   var pendingStrokes by remember(activeLayerId) { mutableStateOf<List<Stroke>>(emptyList()) }
+  var hoverScreenPos by remember { mutableStateOf<Offset?>(null) }
+
   val activeLayerRawStrokes = remember(layers, activeLayerId) {
     layers.firstOrNull { it.id == activeLayerId }?.strokes?.map { it.stroke } ?: emptyList()
   }
@@ -138,6 +150,11 @@ fun DrawingSurface(
   val currentBrushState by rememberUpdatedState(currentBrush)
   val currentCamera by rememberUpdatedState(camera)
   val currentStylusOnly by rememberUpdatedState(stylusOnlyDrawing)
+  val currentFingerMode by rememberUpdatedState(fingerTouchMode)
+  val currentZoomLocked by rememberUpdatedState(isZoomLocked)
+  val currentTapSeekActive by rememberUpdatedState(isAudioSyncTapSeekActive)
+  val currentLayers by rememberUpdatedState(layers)
+  val currentOnTapSeek by rememberUpdatedState(onTapStrokeForAudioSeek)
   val currentOnCameraTransform by rememberUpdatedState(onCameraTransform)
   val currentOnEraseStart by rememberUpdatedState(onEraseStart)
   val currentOnEraseDrag by rememberUpdatedState(onEraseDrag)
@@ -159,7 +176,7 @@ fun DrawingSurface(
   val currentOnThreeFingerTap by rememberUpdatedState(onThreeFingerTap)
 
   Box(modifier = modifier.fillMaxSize()) {
-    // Layer 1: Dry ink across all visible layers (bottom-to-top)
+    // Layer 1: Dry ink across all visible layers (bottom-to-top) + Stylus Hover Cursor
     Canvas(modifier = Modifier.fillMaxSize()) {
       val nativeCanvas = drawContext.canvas.nativeCanvas
       val bounds = drawContext.size.toRect()
@@ -188,7 +205,6 @@ fun DrawingSurface(
               }
             }
           } else {
-            // Fast path: draw regular opaque/translucent strokes directly without saveLayer overhead
             nativeCanvas.withSave {
               concat(worldToScreenAndroidMatrix)
               canvasStrokeRenderer.draw(
@@ -223,6 +239,17 @@ fun DrawingSurface(
           drawLayerStrokes(combined)
         }
       }
+
+      // Stylus hover cursor nib preview (Spec Item 23)
+      hoverScreenPos?.let { hp ->
+        val radiusPx = ((currentBrushState.size * currentCamera.zoom * density) / 2f).coerceIn(3f, 36f)
+        drawCircle(
+          color = Color(0xFF0F766E).copy(alpha = 0.6f),
+          radius = radiusPx,
+          center = hp,
+          style = ComposeStroke(width = 1.5f * density),
+        )
+      }
     }
 
     // Layer 2: Active tool input surface
@@ -233,7 +260,43 @@ fun DrawingSurface(
             .fillMaxSize()
             .pointerInput(Unit) {
               detectTransformGestures { centroid, pan, zoom, _ ->
-                currentOnCameraTransform(centroid, pan, zoom)
+                val effZoom = if (currentZoomLocked) 1f else zoom
+                currentOnCameraTransform(centroid, pan, effZoom)
+              }
+            }
+            .pointerInput(isAudioSyncTapSeekActive) {
+              if (isAudioSyncTapSeekActive) {
+                awaitEachGesture {
+                  var startPos = Offset.Zero
+                  var startTime = 0L
+                  var moved = 0f
+                  while (true) {
+                    val ev = awaitPointerEvent()
+                    val down = ev.changes.firstOrNull { it.pressed }
+                    if (down != null) {
+                      if (startTime == 0L) {
+                        startTime = System.currentTimeMillis()
+                        startPos = down.position
+                      }
+                      moved += (down.position - down.previousPosition).getDistance()
+                    }
+                    if (ev.changes.none { it.pressed }) {
+                      if (moved < 18f && System.currentTimeMillis() - startTime < 350L) {
+                        val world = currentCamera.screenToWorldPoint(startPos, density)
+                        val pt = MutableVec(world.x, world.y)
+                        val hit = currentLayers
+                          .asReversed()
+                          .filter { it.isVisible }
+                          .flatMap { it.strokes }
+                          .firstOrNull { timed -> timed.stroke.shape.intersects(pt, androidx.ink.geometry.AffineTransform.IDENTITY) }
+                        if (hit != null) {
+                          currentOnTapSeek(hit.timestampMs)
+                        }
+                      }
+                      break
+                    }
+                  }
+                }
               }
             },
         )
@@ -369,11 +432,27 @@ fun DrawingSurface(
           },
         )
 
-        // Placed AFTER InProgressStrokes so multi-finger gestures, stylus-only finger pan,
-        // and stylus eraser tips are observed in PointerEventPass.Initial first.
         Box(
           modifier = Modifier
             .fillMaxSize()
+            .pointerInput(Unit) {
+              awaitPointerEventScope {
+                while (true) {
+                  val ev = awaitPointerEvent(PointerEventPass.Initial)
+                  val hoverStylus = ev.changes.firstOrNull {
+                    !it.pressed && it.type == PointerType.Stylus
+                  }
+                  when (ev.type) {
+                    PointerEventType.Move, PointerEventType.Enter -> {
+                      if (hoverStylus != null) hoverScreenPos = hoverStylus.position
+                    }
+                    PointerEventType.Exit -> hoverScreenPos = null
+                    PointerEventType.Press -> hoverScreenPos = null
+                    else -> Unit
+                  }
+                }
+              }
+            }
             .pointerInputWithSiblingFallthrough {
               awaitEachGesture {
                 var maxTouchPointers = 0
@@ -381,6 +460,7 @@ fun DrawingSurface(
                 var totalMovement = 0f
                 val startTime = System.currentTimeMillis()
                 var erasingWithStylus = false
+                var lassoingWithFinger = false
 
                 while (true) {
                   val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -397,7 +477,10 @@ fun DrawingSurface(
                     maxTouchPointers = touchChanges.size
                   }
 
-                  val eraserTip = pressedChanges.firstOrNull { it.type == PointerType.Eraser }
+                  val eraserTip = pressedChanges.firstOrNull {
+                    it.type == PointerType.Eraser ||
+                      (it.type == PointerType.Stylus && event.buttons.isSecondaryPressed)
+                  }
                   if (eraserTip != null) {
                     if (!erasingWithStylus) {
                       erasingWithStylus = true
@@ -410,9 +493,33 @@ fun DrawingSurface(
                     currentOnEraseEnd()
                   }
 
-                  // Require pure touch pointers (never stylus+palm) for camera pan/zoom
-                  val shouldPanOrZoom = !stylusOrEraserActive &&
-                    (touchChanges.size >= 2 || (currentStylusOnly && touchChanges.size == 1))
+                  val effectiveFingerMode = if (currentStylusOnly && currentFingerMode == FingerTouchMode.DRAW) {
+                    FingerTouchMode.PAN
+                  } else {
+                    currentFingerMode
+                  }
+
+                  if (!stylusOrEraserActive && touchChanges.size == 1 && effectiveFingerMode == FingerTouchMode.LASSO) {
+                    val tc = touchChanges.first()
+                    val wp = currentCamera.screenToWorldPoint(tc.position, density)
+                    if (!lassoingWithFinger) {
+                      lassoingWithFinger = true
+                      currentOnLassoStart(wp)
+                    } else {
+                      currentOnLassoDrag(wp)
+                    }
+                    tc.consume()
+                  } else if (lassoingWithFinger && pressedCount == 0) {
+                    lassoingWithFinger = false
+                    currentOnLassoEnd()
+                  }
+
+                  if (!stylusOrEraserActive && touchChanges.size == 1 && effectiveFingerMode == FingerTouchMode.NONE) {
+                    touchChanges.forEach { it.consume() }
+                  }
+
+                  val shouldPanOrZoom = !stylusOrEraserActive && !lassoingWithFinger &&
+                    (touchChanges.size >= 2 || (effectiveFingerMode == FingerTouchMode.PAN && touchChanges.size == 1))
                   if (shouldPanOrZoom) {
                     val count = touchChanges.size.toFloat()
                     var currSum = Offset.Zero
@@ -424,7 +531,7 @@ fun DrawingSurface(
                     val centroid = currSum / count
                     val prevCentroid = prevSum / count
                     val pan = centroid - prevCentroid
-                    val zoom = if (touchChanges.size >= 2) {
+                    val rawZoom = if (touchChanges.size >= 2 && !currentZoomLocked) {
                       var currDist = 0f
                       var prevDist = 0f
                       touchChanges.forEach { c ->
@@ -435,9 +542,9 @@ fun DrawingSurface(
                     } else {
                       1f
                     }
-                    totalMovement += abs(pan.x) + abs(pan.y) + abs(1f - zoom) * 100f
-                    if (pan != Offset.Zero || zoom != 1f) {
-                      currentOnCameraTransform(centroid, pan, zoom)
+                    totalMovement += abs(pan.x) + abs(pan.y) + abs(1f - rawZoom) * 100f
+                    if (pan != Offset.Zero || rawZoom != 1f) {
+                      currentOnCameraTransform(centroid, pan, rawZoom)
                     }
                     touchChanges.forEach { it.consume() }
                   }
@@ -447,10 +554,32 @@ fun DrawingSurface(
                       erasingWithStylus = false
                       currentOnEraseEnd()
                     }
+                    if (lassoingWithFinger) {
+                      lassoingWithFinger = false
+                      currentOnLassoEnd()
+                    }
                     val elapsed = System.currentTimeMillis() - startTime
                     if (!hadNonTouchPointer && elapsed < 350L && totalMovement < 25f) {
                       if (maxTouchPointers == 2) currentOnTwoFingerTap()
                       else if (maxTouchPointers >= 3) currentOnThreeFingerTap()
+                    } else if (!hadNonTouchPointer && currentTapSeekActive && maxTouchPointers == 1 &&
+                      elapsed < 320L && totalMovement < 18f
+                    ) {
+                      val lastPos = event.changes.firstOrNull()?.position
+                      if (lastPos != null) {
+                        val world = currentCamera.screenToWorldPoint(lastPos, density)
+                        val pt = MutableVec(world.x, world.y)
+                        val hit = currentLayers
+                          .asReversed()
+                          .filter { it.isVisible }
+                          .flatMap { it.strokes }
+                          .firstOrNull { timed ->
+                            timed.stroke.shape.intersects(pt, androidx.ink.geometry.AffineTransform.IDENTITY)
+                          }
+                        if (hit != null) {
+                          currentOnTapSeek(hit.timestampMs)
+                        }
+                      }
                     }
                     break
                   }
@@ -463,10 +592,6 @@ fun DrawingSurface(
   }
 }
 
-/**
- * Shares pointer events with sibling composables (such as [InProgressStrokes]) placed beneath
- * this node in the parent [Box].
- */
 internal fun Modifier.pointerInputWithSiblingFallthrough(
   pointerInputEventHandler: PointerInputEventHandler,
 ): Modifier = this then PointerInputSiblingFallthroughElement(pointerInputEventHandler)

@@ -1,8 +1,14 @@
 package com.mynote.app.ui.home
 
+import android.app.Activity
+import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,8 +39,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
+import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.automirrored.filled.LibraryBooks
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AllInclusive
+import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
@@ -50,6 +62,7 @@ import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
@@ -60,6 +73,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -100,23 +114,39 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.mynote.app.data.AppSettings
+import com.mynote.app.data.AppThemePreset
 import com.mynote.app.data.COVER_COLOR_PRESETS
+import com.mynote.app.data.CoverStyle
 import com.mynote.app.data.DriveBackupFile
 import com.mynote.app.data.NotebookFolder
 import com.mynote.app.data.NotebookMeta
 import com.mynote.app.data.NotebookMode
 import com.mynote.app.data.NotebookRepository
+import com.mynote.app.data.NotebookSortOrder
+import com.mynote.app.data.PAPER_BG_COLOR_PRESETS
+import com.mynote.app.data.PaperOrientation
+import com.mynote.app.data.PaperSize
 import com.mynote.app.data.PaperTemplate
+import com.mynote.app.data.PaperTexture
 import com.mynote.app.data.RECOMMENDED_GEMINI_MODELS
+import com.mynote.app.data.RECOMMENDED_IMAGE_GEN_MODELS
+import java.io.File
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -159,9 +189,15 @@ fun NotebookListScreen(
   val snackbarHostState = remember { SnackbarHostState() }
 
   var showCreateDialog by remember { mutableStateOf(false) }
+  var showQuickCreateSheet by remember { mutableStateOf(false) }
   var showCreateFolderDialog by remember { mutableStateOf(false) }
   var showSettingsDialog by remember { mutableStateOf(false) }
   var showGoogleDriveSheet by remember { mutableStateOf(false) }
+  var showStudyDashboard by remember { mutableStateOf(false) }
+  var showBundleBuilder by remember { mutableStateOf(false) }
+  var showSortMenu by remember { mutableStateOf(false) }
+  var dismissBackupBanner by remember { mutableStateOf(false) }
+  var editTagsTarget by remember { mutableStateOf<NotebookMeta?>(null) }
   var renameTarget by remember { mutableStateOf<NotebookMeta?>(null) }
   var renameFolderTarget by remember { mutableStateOf<NotebookFolder?>(null) }
   var deleteFolderTarget by remember { mutableStateOf<NotebookFolder?>(null) }
@@ -170,12 +206,56 @@ fun NotebookListScreen(
   var pendingPinAction by remember { mutableStateOf<PendingPinAction?>(null) }
   var pendingPermanentDeleteTarget by remember { mutableStateOf<NotebookMeta?>(null) }
   var showEmptyTrashConfirm by remember { mutableStateOf(false) }
+  var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
   val pdfPickerLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.OpenDocument(),
   ) { uri ->
     if (uri != null) {
       viewModel.importPdf(context, uri, onOpenNotebook)
+    }
+  }
+
+  val cameraCaptureLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.TakePicture(),
+  ) { ok ->
+    val uri = pendingCameraUri
+    pendingCameraUri = null
+    if (ok && uri != null) {
+      viewModel.importImageAsNotebook(context, uri, onOpenNotebook)
+    }
+  }
+
+  val scannerLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.StartIntentSenderForResult(),
+  ) { result ->
+    if (result.resultCode == Activity.RESULT_OK) {
+      val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
+      val pdfUri = scanResult?.pdf?.uri
+      if (pdfUri != null) {
+        viewModel.importPdf(context, pdfUri, onOpenNotebook)
+      } else {
+        val imgUri = scanResult?.pages?.firstOrNull()?.imageUri
+        if (imgUri != null) {
+          viewModel.importImageAsNotebook(context, imgUri, onOpenNotebook)
+        }
+      }
+    }
+  }
+
+  val safTreeBackupLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenDocumentTree(),
+  ) { uri ->
+    if (uri != null) {
+      viewModel.configureAutoBackupFolder(context, uri)
+    }
+  }
+
+  val customFontPickerLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) {
+      viewModel.importCustomFont(context, uri)
     }
   }
 
@@ -198,6 +278,39 @@ fun NotebookListScreen(
         viewModel.reportStatus("出力先を開けませんでした")
       }
     }
+  }
+
+  fun launchDocumentScanner() {
+    val activity = context as? Activity
+    if (activity == null) {
+      viewModel.reportStatus("スキャナを起動できませんでした")
+      return
+    }
+    val options = GmsDocumentScannerOptions.Builder()
+      .setGalleryImportAllowed(true)
+      .setPageLimit(12)
+      .setResultFormats(
+        GmsDocumentScannerOptions.RESULT_FORMAT_PDF,
+        GmsDocumentScannerOptions.RESULT_FORMAT_JPEG,
+      )
+      .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+      .build()
+    GmsDocumentScanning.getClient(options)
+      .getStartScanIntent(activity)
+      .addOnSuccessListener { sender ->
+        scannerLauncher.launch(IntentSenderRequest.Builder(sender).build())
+      }
+      .addOnFailureListener { e ->
+        viewModel.reportStatus("スキャナ起動エラー: ${e.message ?: "Google Play Services を確認してください"}")
+      }
+  }
+
+  fun launchCameraCapture() {
+    val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+    val photoFile = File(exportDir, "cam_${System.currentTimeMillis()}.jpg")
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
+    pendingCameraUri = uri
+    cameraCaptureLauncher.launch(uri)
   }
 
   LaunchedEffect(uiState.statusMessage) {
@@ -234,6 +347,33 @@ fun NotebookListScreen(
         },
         actions = {
           if (uiState.filter != NotebookFilter.TRASH) {
+            Box {
+              IconButton(onClick = { showSortMenu = true }) {
+                Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "並び替え")
+              }
+              DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                NotebookSortOrder.entries.forEach { order ->
+                  DropdownMenuItem(
+                    text = {
+                      Text(
+                        text = order.displayName,
+                        fontWeight = if (uiState.sortOrder == order) FontWeight.Bold else FontWeight.Normal,
+                      )
+                    },
+                    onClick = {
+                      showSortMenu = false
+                      viewModel.setSortOrder(order)
+                    },
+                  )
+                }
+              }
+            }
+            IconButton(onClick = viewModel::toggleListView) {
+              Icon(
+                imageVector = if (uiState.isListView) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
+                contentDescription = "表示切替",
+              )
+            }
             IconButton(onClick = viewModel::toggleSelectionMode) {
               Icon(
                 imageVector = Icons.Default.Checklist,
@@ -245,6 +385,15 @@ fun NotebookListScreen(
                 },
               )
             }
+          }
+          IconButton(onClick = {
+            viewModel.refreshStatsAndFonts()
+            showStudyDashboard = true
+          }) {
+            Icon(Icons.Default.Analytics, contentDescription = "学習統計")
+          }
+          IconButton(onClick = { showBundleBuilder = true }) {
+            Icon(Icons.AutoMirrored.Filled.LibraryBooks, contentDescription = "複数PDF・まとめノート")
           }
           IconButton(onClick = { showGoogleDriveSheet = true }) {
             Icon(Icons.Default.CloudSync, contentDescription = "Google Drive 連携")
@@ -260,11 +409,19 @@ fun NotebookListScreen(
     },
     floatingActionButton = {
       if (uiState.filter != NotebookFilter.TRASH && !uiState.isSelectionMode) {
-        ExtendedFloatingActionButton(
-          onClick = { showCreateDialog = true },
-          icon = { Icon(Icons.Default.Add, contentDescription = null) },
-          text = { Text("新規ノート") },
-        )
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          FilledTonalButton(onClick = { showQuickCreateSheet = true }) {
+            Text("クイック")
+          }
+          ExtendedFloatingActionButton(
+            onClick = { showCreateDialog = true },
+            icon = { Icon(Icons.Default.Add, contentDescription = null) },
+            text = { Text("新規ノート") },
+          )
+        }
       }
     },
   ) { innerPadding ->
@@ -317,44 +474,118 @@ fun NotebookListScreen(
           }
         }
 
-        // Folder Bar / Breadcrumb Row
+        if (uiState.showBackupWarningBanner && !dismissBackupBanner && uiState.filter != NotebookFilter.TRASH) {
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(18.dp))
+              Text(
+                text = "バックアップ未実行（14日以上）",
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.weight(1f),
+              )
+              TextButton(onClick = { showGoogleDriveSheet = true }) { Text("今すぐ保護") }
+              IconButton(onClick = { dismissBackupBanner = true }, modifier = Modifier.size(24.dp)) {
+                Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(16.dp))
+              }
+            }
+          }
+        }
+
+        // Tag Quick Filter Bar
+        if (uiState.allTags.isNotEmpty() && uiState.filter != NotebookFilter.TRASH) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(
+              Icons.AutoMirrored.Filled.Label,
+              contentDescription = null,
+              modifier = Modifier.size(15.dp),
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            uiState.allTags.forEach { tag ->
+              FilterChip(
+                selected = uiState.selectedTag == tag,
+                onClick = { viewModel.selectTag(tag) },
+                label = { Text("#$tag", style = MaterialTheme.typography.labelSmall) },
+              )
+            }
+          }
+        }
+
+        // Folder Bar / Breadcrumb Row (supports nested folders)
         if (uiState.filter != NotebookFilter.TRASH) {
           if (activeFolder != null) {
-            Surface(
-              shape = RoundedCornerShape(14.dp),
-              color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
-              modifier = Modifier.fillMaxWidth(),
-            ) {
-              Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            val childFolders = uiState.folders.filter { it.parentId == activeFolder.id }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                modifier = Modifier.fillMaxWidth(),
               ) {
-                TextButton(onClick = { viewModel.selectFolder(null) }) {
-                  Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
-                  Spacer(Modifier.width(4.dp))
-                  Text("すべて")
+                Row(
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  TextButton(onClick = { viewModel.selectFolder(activeFolder.parentId) }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (activeFolder.parentId != null) "上の階層" else "すべて")
+                  }
+                  Icon(
+                    imageVector = Icons.Default.FolderOpen,
+                    contentDescription = null,
+                    tint = Color(activeFolder.colorHex),
+                    modifier = Modifier.size(18.dp),
+                  )
+                  Spacer(Modifier.width(6.dp))
+                  Text(
+                    text = activeFolder.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                  )
+                  TextButton(onClick = { showCreateFolderDialog = true }) {
+                    Text("+子フォルダ", style = MaterialTheme.typography.labelSmall)
+                  }
+                  TextButton(onClick = { renameFolderTarget = activeFolder }) {
+                    Text("名前変更", style = MaterialTheme.typography.labelSmall)
+                  }
                 }
-                Icon(
-                  imageVector = Icons.Default.FolderOpen,
-                  contentDescription = null,
-                  tint = Color(activeFolder.colorHex),
-                  modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                  text = activeFolder.name,
-                  style = MaterialTheme.typography.titleSmall,
-                  fontWeight = FontWeight.Bold,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                  modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = { renameFolderTarget = activeFolder }) {
-                  Text("名前変更", style = MaterialTheme.typography.labelSmall)
+              }
+              if (childFolders.isNotEmpty()) {
+                Row(
+                  modifier = Modifier.horizontalScroll(rememberScrollState()),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  childFolders.forEach { child ->
+                    val count = uiState.folderNotebookCounts[child.id] ?: 0
+                    FolderPillChip(
+                      folder = child,
+                      count = count,
+                      onClick = { viewModel.selectFolder(child.id) },
+                      onRename = { renameFolderTarget = child },
+                      onDelete = { deleteFolderTarget = child },
+                    )
+                  }
                 }
               }
             }
           } else {
+            val topFolders = uiState.folders.filter { it.parentId == null || it.parentId !in folderMap }
             Row(
               modifier = Modifier
                 .fillMaxWidth()
@@ -362,7 +593,7 @@ fun NotebookListScreen(
               horizontalArrangement = Arrangement.spacedBy(8.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              uiState.folders.forEach { folder ->
+              topFolders.forEach { folder ->
                 val count = uiState.folderNotebookCounts[folder.id] ?: 0
                 FolderPillChip(
                   folder = folder,
@@ -382,6 +613,36 @@ fun NotebookListScreen(
                 Text("フォルダ作成", style = MaterialTheme.typography.labelMedium)
               }
             }
+          }
+        }
+
+        // Double-tap Quick-Note strip (Spec Item 16)
+        if (uiState.filter != NotebookFilter.TRASH && !uiState.isSelectionMode) {
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+            modifier = Modifier
+              .fillMaxWidth()
+              .combinedClickable(
+                onClick = {},
+                onDoubleClick = {
+                  viewModel.createNotebook(
+                    title = "クイックノート",
+                    mode = NotebookMode.PAGED,
+                    template = PaperTemplate.GRID,
+                    coverColorHex = COVER_COLOR_PRESETS[1],
+                    onCreated = onOpenNotebook,
+                  )
+                },
+                onLongClick = { showQuickCreateSheet = true },
+              ),
+          ) {
+            Text(
+              text = "ダブルタップで即クイックノート ／ 長押しで各種作成・スキャン",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            )
           }
         }
 
@@ -418,7 +679,7 @@ fun NotebookListScreen(
           }
           else -> {
             LazyVerticalGrid(
-              columns = GridCells.Adaptive(minSize = 185.dp),
+              columns = if (uiState.isListView) GridCells.Fixed(1) else GridCells.Adaptive(minSize = 185.dp),
               contentPadding = PaddingValues(bottom = 104.dp),
               horizontalArrangement = Arrangement.spacedBy(12.dp),
               verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -429,9 +690,11 @@ fun NotebookListScreen(
                 NotebookCard(
                   meta = meta,
                   folderName = folderName,
+                  coverImageFile = meta.coverImageFileName?.let { repository.getMediaFile(meta.id, it) },
                   inTrash = uiState.filter == NotebookFilter.TRASH,
                   isSelectionMode = uiState.isSelectionMode,
                   isSelected = isSelected,
+                  compactRow = uiState.isListView,
                   onClick = {
                     if (uiState.filter != NotebookFilter.TRASH) {
                       if (uiState.isSelectionMode) {
@@ -463,6 +726,7 @@ fun NotebookListScreen(
                     }
                   },
                   onMoveToFolder = { singleMoveNotebookTarget = meta },
+                  onEditTags = { editTagsTarget = meta },
                   onShareToDrive = { viewModel.shareSingleNotebookToDrive(context, meta) },
                   onRename = { renameTarget = meta },
                   onMoveToTrash = {
@@ -523,10 +787,81 @@ fun NotebookListScreen(
 
   if (showCreateDialog) {
     CreateNotebookDialog(
+      hasApiKey = uiState.settings.geminiApiKey.isNotBlank(),
+      isGeneratingCover = uiState.isGeneratingCover,
+      onGenerateAiCover = viewModel::generateAiCoverPreview,
       onDismiss = { showCreateDialog = false },
-      onCreate = { title, mode, template, colorHex ->
+      onCreate = { req ->
         showCreateDialog = false
-        viewModel.createNotebook(title, mode, template, colorHex, onOpenNotebook)
+        viewModel.createNotebook(
+          title = req.title,
+          mode = req.mode,
+          template = req.template,
+          coverColorHex = req.coverColorHex,
+          paperSize = req.paperSize,
+          paperOrientation = req.paperOrientation,
+          paperBackgroundColorHex = req.paperBackgroundColorHex,
+          paperTexture = req.paperTexture,
+          coverStyle = req.coverStyle,
+          tags = req.tags,
+          coverPhotoUri = req.coverPhotoUri,
+          aiGeneratedCoverBytes = req.aiGeneratedCoverBytes,
+          context = context,
+          onCreated = onOpenNotebook,
+        )
+      },
+    )
+  }
+
+  if (showQuickCreateSheet) {
+    QuickCreateTileSheet(
+      onDismiss = { showQuickCreateSheet = false },
+      onQuickCanvas = {
+        viewModel.createNotebook(
+          title = "クイックキャンバス",
+          mode = NotebookMode.PAGED,
+          template = PaperTemplate.GRID,
+          coverColorHex = COVER_COLOR_PRESETS[0],
+          onCreated = onOpenNotebook,
+        )
+      },
+      onQuickText = { showCreateDialog = true },
+      onQuickAudio = { viewModel.createAudioNoteAndOpen(onOpenNotebook) },
+      onImportPdf = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
+      onDocumentScan = { launchDocumentScanner() },
+      onTakePhoto = { launchCameraCapture() },
+      onCreateFolder = { showCreateFolderDialog = true },
+    )
+  }
+
+  if (showStudyDashboard) {
+    StudyDashboardSheet(
+      stats = uiState.studyStats,
+      notebookCount = uiState.allActiveNotebooks.size,
+      onDismiss = { showStudyDashboard = false },
+    )
+  }
+
+  if (showBundleBuilder) {
+    StudyBundleBuilderDialog(
+      notebooks = uiState.allActiveNotebooks,
+      loadDocument = viewModel::loadNotebookDocForBundle,
+      onDismiss = { showBundleBuilder = false },
+      onCreateBundle = { title, selections ->
+        showBundleBuilder = false
+        viewModel.createCombinedStudyNotebook(title, selections, onOpenNotebook)
+      },
+    )
+  }
+
+  editTagsTarget?.let { target ->
+    EditTagsDialog(
+      notebookTitle = target.title,
+      initialTags = target.tags,
+      onDismiss = { editTagsTarget = null },
+      onSave = { csv ->
+        editTagsTarget = null
+        viewModel.updateNotebookTags(target.id, csv)
       },
     )
   }
@@ -628,9 +963,18 @@ fun NotebookListScreen(
       onImportPdfFromPicker = {
         pdfPickerLauncher.launch(arrayOf("application/pdf"))
       },
+      onSetupSafAutoBackup = {
+        safTreeBackupLauncher.launch(null)
+      },
       onSyncApiNow = { viewModel.syncAllToGoogleDriveApi(context) },
       onRefreshApiFiles = viewModel::refreshGoogleDriveFiles,
       onRestoreApiFile = { file -> viewModel.restoreFromGoogleDriveApi(context, file) },
+      onImportDriveDoc = { file ->
+        viewModel.importGoogleDocOrPdfFromDrive(context, file) { importedId ->
+          showGoogleDriveSheet = false
+          onOpenNotebook(importedId)
+        }
+      },
       onOpenSettings = {
         showGoogleDriveSheet = false
         showSettingsDialog = true
@@ -642,8 +986,10 @@ fun NotebookListScreen(
     AppSettingsDialog(
       settings = uiState.settings,
       availableModels = uiState.availableModels,
+      customFonts = uiState.customFonts,
       isFetchingModels = uiState.isFetchingModels,
       onFetchModels = viewModel::fetchGeminiModels,
+      onImportFont = { customFontPickerLauncher.launch(arrayOf("font/*", "application/octet-stream", "*/*")) },
       onDismiss = { showSettingsDialog = false },
       onVerifyPin = viewModel::verifyPinAsync,
       onSave = { updated, newPlainPin, clearPin ->
@@ -844,14 +1190,17 @@ private fun EmptyNotebookShelf(
 private fun NotebookCard(
   meta: NotebookMeta,
   folderName: String?,
+  coverImageFile: File?,
   inTrash: Boolean,
   isSelectionMode: Boolean,
   isSelected: Boolean,
+  compactRow: Boolean,
   onClick: () -> Unit,
   onLongClick: () -> Unit,
   onTogglePin: () -> Unit,
   onToggleLock: () -> Unit,
   onMoveToFolder: () -> Unit,
+  onEditTags: () -> Unit,
   onShareToDrive: () -> Unit,
   onRename: () -> Unit,
   onMoveToTrash: () -> Unit,
@@ -861,6 +1210,11 @@ private fun NotebookCard(
   var menuExpanded by remember { mutableStateOf(false) }
   val dateLabel = remember(meta.updatedAtMs) {
     SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()).format(Date(meta.updatedAtMs))
+  }
+  val coverBmp = remember(coverImageFile?.absolutePath, coverImageFile?.lastModified()) {
+    coverImageFile?.takeIf { it.exists() }?.let { f ->
+      runCatching { BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() }.getOrNull()
+    }
   }
 
   ElevatedCard(
@@ -884,21 +1238,54 @@ private fun NotebookCard(
       Box(
         modifier = Modifier
           .fillMaxWidth()
-          .height(92.dp)
-          .background(Color(meta.coverColorHex))
-          .padding(12.dp),
+          .height(if (compactRow) 62.dp else 96.dp)
+          .background(
+            if (meta.coverStyle == CoverStyle.CRAFT) Color(0xFFC8A97E) else Color(meta.coverColorHex),
+          ),
       ) {
+        if (coverBmp != null) {
+          Image(
+            bitmap = coverBmp,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+          )
+        } else if (meta.coverStyle == CoverStyle.SPINE_BAND) {
+          Box(
+            modifier = Modifier
+              .align(Alignment.CenterStart)
+              .size(width = 16.dp, height = if (compactRow) 62.dp else 96.dp)
+              .background(Color.Black.copy(alpha = 0.24f)),
+          )
+        } else if (meta.coverStyle == CoverStyle.MINIMAL_GRID) {
+          Canvas(modifier = Modifier.fillMaxSize()) {
+            val step = 16.dp.toPx()
+            var x = step
+            while (x < size.width) {
+              drawLine(Color.White.copy(alpha = 0.14f), Offset(x, 0f), Offset(x, size.height))
+              x += step
+            }
+            var y = step
+            while (y < size.height) {
+              drawLine(Color.White.copy(alpha = 0.14f), Offset(0f, y), Offset(size.width, y))
+              y += step
+            }
+          }
+        }
+
         Row(
-          modifier = Modifier.fillMaxWidth(),
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(10.dp),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.Top,
         ) {
           Surface(
-            color = Color.Black.copy(alpha = 0.28f),
+            color = Color.Black.copy(alpha = 0.34f),
             shape = RoundedCornerShape(8.dp),
           ) {
             Text(
-              text = if (meta.hasPdf) "PDF" else meta.mode.displayName,
+              text = if (meta.hasPdf) "PDF" else "${meta.mode.displayName}・${meta.paperSize.displayName}",
               style = MaterialTheme.typography.labelSmall,
               color = Color.White,
               modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -951,6 +1338,14 @@ private fun NotebookCard(
                     onClick = {
                       menuExpanded = false
                       onMoveToFolder()
+                    },
+                  )
+                  DropdownMenuItem(
+                    text = { Text("タグを編集") },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.Label, contentDescription = null) },
+                    onClick = {
+                      menuExpanded = false
+                      onEditTags()
                     },
                   )
                   DropdownMenuItem(
@@ -1053,24 +1448,34 @@ private fun NotebookCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
-        if (folderName != null) {
+        if (folderName != null || meta.tags.isNotEmpty()) {
           Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
           ) {
-            Icon(
-              Icons.Default.Folder,
-              contentDescription = null,
-              modifier = Modifier.size(13.dp),
-              tint = MaterialTheme.colorScheme.primary,
-            )
-            Text(
-              text = folderName,
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.primary,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
+            if (folderName != null) {
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Icon(
+                  Icons.Default.Folder,
+                  contentDescription = null,
+                  modifier = Modifier.size(13.dp),
+                  tint = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                  text = folderName,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              }
+            }
+            meta.tags.take(3).forEach { tag ->
+              Text(
+                text = "#$tag",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.secondary,
+              )
+            }
           }
         }
       }
@@ -1246,9 +1651,11 @@ private fun GoogleDriveSheet(
   onSaveBundleSaf: () -> Unit,
   onImportFromPicker: () -> Unit,
   onImportPdfFromPicker: () -> Unit,
+  onSetupSafAutoBackup: () -> Unit,
   onSyncApiNow: () -> Unit,
   onRefreshApiFiles: () -> Unit,
   onRestoreApiFile: (DriveBackupFile) -> Unit,
+  onImportDriveDoc: (DriveBackupFile) -> Unit,
   onOpenSettings: () -> Unit,
 ) {
   ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -1259,7 +1666,7 @@ private fun GoogleDriveSheet(
         .padding(horizontal = 20.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Text("Google Drive 連携", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      Text("Google Drive ＆ 自動バックアップ連携", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
       Text("かんたん連携（設定不要・すぐ使えます）", style = MaterialTheme.typography.labelLarge)
       Button(
@@ -1304,6 +1711,21 @@ private fun GoogleDriveSheet(
         Text("Google Drive / 端末から PDF を読み込む")
       }
 
+      OutlinedButton(
+        onClick = onSetupSafAutoBackup,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(
+          if (uiState.settings.autoBackupTreeUri.isNotBlank()) {
+            "SAF自動バックアップ先を変更（設定済み）"
+          } else {
+            "SAF 自動保存フォルダを設定"
+          },
+        )
+      }
+
       HorizontalDivider()
 
       Row(
@@ -1311,7 +1733,7 @@ private fun GoogleDriveSheet(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        Text("Drive API 自動フォルダ同期", style = MaterialTheme.typography.labelLarge)
+        Text("Drive API 直接クラウド同期 & 資料取込", style = MaterialTheme.typography.labelLarge)
         if (uiState.settings.googleDriveAccessToken.isNotBlank()) {
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Icon(Icons.Default.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
@@ -1322,7 +1744,7 @@ private fun GoogleDriveSheet(
 
       if (uiState.settings.googleDriveAccessToken.isBlank()) {
         Text(
-          text = "OAuth2 アクセストークン（drive.file スコープ）を設定すると、アプリ内から直接「MyNote_Backups」フォルダへ同期・一覧復元できます。",
+          text = "OAuth2 アクセストークン（drive.file / drive.readonly スコープ）を設定すると、「MyNote_Backups」同期と Googleドキュメント・スライドのPDF変換取込が使えます。",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1352,10 +1774,11 @@ private fun GoogleDriveSheet(
           }
         }
         if (uiState.driveFiles.isNotEmpty()) {
+          Text("クラウド上のバックアップ", style = MaterialTheme.typography.labelMedium)
           LazyColumn(
             modifier = Modifier
               .fillMaxWidth()
-              .heightIn(max = 200.dp),
+              .heightIn(max = 160.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
             items(uiState.driveFiles, key = { it.id }) { file ->
@@ -1383,6 +1806,41 @@ private fun GoogleDriveSheet(
             }
           }
         }
+        if (uiState.driveDocsToImport.isNotEmpty()) {
+          Text("Googleドキュメント / スライド / PDF 取込", style = MaterialTheme.typography.labelMedium)
+          LazyColumn(
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(max = 160.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            items(uiState.driveDocsToImport, key = { "doc_${it.id}" }) { docFile ->
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+              ) {
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Text(
+                    text = docFile.name,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                  )
+                  TextButton(
+                    enabled = !uiState.isDriveBusy,
+                    onClick = { onImportDriveDoc(docFile) },
+                  ) { Text("PDF取込") }
+                }
+              }
+            }
+          }
+        }
       }
 
       Spacer(Modifier.height(12.dp))
@@ -1390,25 +1848,70 @@ private fun GoogleDriveSheet(
   }
 }
 
+private data class CreateNotebookRequest(
+  val title: String,
+  val mode: NotebookMode,
+  val template: PaperTemplate,
+  val coverColorHex: Long,
+  val paperSize: PaperSize,
+  val paperOrientation: PaperOrientation,
+  val paperBackgroundColorHex: Long,
+  val paperTexture: PaperTexture,
+  val coverStyle: CoverStyle,
+  val tags: List<String>,
+  val coverPhotoUri: Uri?,
+  val aiGeneratedCoverBytes: ByteArray?,
+)
+
 @Composable
 private fun CreateNotebookDialog(
+  hasApiKey: Boolean,
+  isGeneratingCover: Boolean,
+  onGenerateAiCover: (String, (ByteArray) -> Unit) -> Unit,
   onDismiss: () -> Unit,
-  onCreate: (String, NotebookMode, PaperTemplate, Long) -> Unit,
+  onCreate: (CreateNotebookRequest) -> Unit,
 ) {
   var title by remember { mutableStateOf("新しいノート") }
+  var tagsCsv by remember { mutableStateOf("") }
   var mode by remember { mutableStateOf(NotebookMode.PAGED) }
   var template by remember { mutableStateOf(PaperTemplate.GRID) }
+  var paperSize by remember { mutableStateOf(PaperSize.A4) }
+  var orientation by remember { mutableStateOf(PaperOrientation.PORTRAIT) }
+  var paperBgColor by remember { mutableLongStateOf(PAPER_BG_COLOR_PRESETS.first()) }
+  var paperTexture by remember { mutableStateOf(PaperTexture.PLAIN) }
+  var coverStyle by remember { mutableStateOf(CoverStyle.SPINE_BAND) }
   var coverColor by remember { mutableLongStateOf(COVER_COLOR_PRESETS.first()) }
+  var coverPhotoUri by remember { mutableStateOf<Uri?>(null) }
+  var aiCoverBytes by remember { mutableStateOf<ByteArray?>(null) }
+  var aiCoverPrompt by remember { mutableStateOf("") }
+
+  val photoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    if (uri != null) {
+      coverPhotoUri = uri
+      aiCoverBytes = null
+      coverStyle = CoverStyle.PHOTO
+    }
+  }
 
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text("新規ノート作成") },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+      Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
         OutlinedTextField(
           value = title,
           onValueChange = { title = it },
           label = { Text("ノートタイトル") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+          value = tagsCsv,
+          onValueChange = { tagsCsv = it },
+          label = { Text("タグ（任意・カンマ区切り）") },
           singleLine = true,
           modifier = Modifier.fillMaxWidth(),
         )
@@ -1424,10 +1927,31 @@ private fun CreateNotebookDialog(
           }
         }
 
+        Text("用紙サイズ・向き", style = MaterialTheme.typography.labelLarge)
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          PaperSize.entries.forEach { sz ->
+            FilterChip(
+              selected = paperSize == sz,
+              onClick = { paperSize = sz },
+              label = { Text(sz.displayName) },
+            )
+          }
+          PaperOrientation.entries.forEach { ori ->
+            FilterChip(
+              selected = orientation == ori,
+              onClick = { orientation = ori },
+              label = { Text(ori.displayName) },
+            )
+          }
+        }
+
         Text("用紙テンプレート", style = MaterialTheme.typography.labelLarge)
         Row(
           modifier = Modifier.horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           PaperTemplate.entries.forEach { t ->
             FilterChip(
@@ -1438,7 +1962,49 @@ private fun CreateNotebookDialog(
           }
         }
 
-        Text("表紙カラー", style = MaterialTheme.typography.labelLarge)
+        Text("用紙の質感・背景色", style = MaterialTheme.typography.labelLarge)
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          PaperTexture.entries.forEach { tex ->
+            FilterChip(
+              selected = paperTexture == tex,
+              onClick = { paperTexture = tex },
+              label = { Text(tex.displayName) },
+            )
+          }
+        }
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          PAPER_BG_COLOR_PRESETS.forEach { bg ->
+            val sel = paperBgColor == bg
+            Box(
+              modifier = Modifier
+                .size(26.dp)
+                .clip(CircleShape)
+                .background(Color(bg))
+                .border(if (sel) 2.5.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else Color.Gray, CircleShape)
+                .clickable { paperBgColor = bg },
+            )
+          }
+        }
+
+        Text("表紙デザイン＆カラー", style = MaterialTheme.typography.labelLarge)
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          CoverStyle.entries.forEach { st ->
+            FilterChip(
+              selected = coverStyle == st,
+              onClick = { coverStyle = st },
+              label = { Text(st.displayName) },
+            )
+          }
+        }
         Row(
           modifier = Modifier.horizontalScroll(rememberScrollState()),
           horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1447,7 +2013,7 @@ private fun CreateNotebookDialog(
             val selected = coverColor == hex
             Box(
               modifier = Modifier
-                .size(30.dp)
+                .size(28.dp)
                 .clip(CircleShape)
                 .background(Color(hex))
                 .border(
@@ -1459,10 +2025,78 @@ private fun CreateNotebookDialog(
             )
           }
         }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedButton(onClick = { photoLauncher.launch(arrayOf("image/*")) }) {
+            Text(if (coverPhotoUri != null) "写真変更済み" else "写真を表紙に")
+          }
+          if (hasApiKey) {
+            OutlinedButton(
+              enabled = !isGeneratingCover,
+              onClick = {
+                val p = aiCoverPrompt.ifBlank { title }
+                onGenerateAiCover(p) { bytes ->
+                  aiCoverBytes = bytes
+                  coverPhotoUri = null
+                  coverStyle = CoverStyle.PHOTO
+                }
+              },
+            ) {
+              Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text(if (isGeneratingCover) "生成中..." else "AI表紙生成")
+            }
+          }
+        }
+        if (hasApiKey) {
+          OutlinedTextField(
+            value = aiCoverPrompt,
+            onValueChange = { aiCoverPrompt = it },
+            label = { Text("AI表紙プロンプト（任意）") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+        aiCoverBytes?.let { bytes ->
+          val preview = remember(bytes) {
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+          }
+          if (preview != null) {
+            Image(
+              bitmap = preview,
+              contentDescription = "AI生成表紙",
+              contentScale = ContentScale.Crop,
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(80.dp)
+                .clip(RoundedCornerShape(10.dp)),
+            )
+          }
+        }
       }
     },
     confirmButton = {
-      TextButton(onClick = { onCreate(title, mode, template, coverColor) }) {
+      val parsedTags = tagsCsv.split(",", "、", " ").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+      TextButton(
+        onClick = {
+          onCreate(
+            CreateNotebookRequest(
+              title = title,
+              mode = mode,
+              template = template,
+              coverColorHex = coverColor,
+              paperSize = paperSize,
+              paperOrientation = orientation,
+              paperBackgroundColorHex = paperBgColor,
+              paperTexture = paperTexture,
+              coverStyle = coverStyle,
+              tags = parsedTags,
+              coverPhotoUri = coverPhotoUri,
+              aiGeneratedCoverBytes = aiCoverBytes,
+            ),
+          )
+        },
+      ) {
         Text("作成して開く")
       }
     },
@@ -1476,8 +2110,10 @@ private fun CreateNotebookDialog(
 private fun AppSettingsDialog(
   settings: AppSettings,
   availableModels: List<String>,
+  customFonts: List<String>,
   isFetchingModels: Boolean,
   onFetchModels: (String) -> Unit,
+  onImportFont: () -> Unit,
   onDismiss: () -> Unit,
   onVerifyPin: suspend (String) -> Boolean,
   onSave: (updated: AppSettings, newPlainPin: String?, clearPin: Boolean) -> Unit,
@@ -1485,6 +2121,8 @@ private fun AppSettingsDialog(
   val scope = rememberCoroutineScope()
   var apiKey by remember(settings) { mutableStateOf(settings.geminiApiKey) }
   var model by remember(settings) { mutableStateOf(settings.geminiModel) }
+  var imageGenModel by remember(settings) { mutableStateOf(settings.imageGenModel) }
+  var themePreset by remember(settings) { mutableStateOf(settings.themePreset) }
   var driveToken by remember(settings) { mutableStateOf(settings.googleDriveAccessToken) }
   var currentPin by remember { mutableStateOf("") }
   var newPin by remember { mutableStateOf("") }
@@ -1493,6 +2131,9 @@ private fun AppSettingsDialog(
   var isSaving by remember { mutableStateOf(false) }
   var syncDark by remember(settings) { mutableStateOf(settings.syncSmartInversionWithOs) }
   var stylusOnly by remember(settings) { mutableStateOf(settings.stylusOnlyDrawing) }
+  var holdToShape by remember(settings) { mutableStateOf(settings.holdToShapeEnabled) }
+  var autoStraighten by remember(settings) { mutableStateOf(settings.autoStraightenHighlighter) }
+  var scratchOut by remember(settings) { mutableStateOf(settings.scratchOutToErase) }
   var laserMs by remember(settings) { mutableFloatStateOf(settings.laserDurationMs.toFloat()) }
 
   val hasExistingPin = settings.pinHashSha256 != null
@@ -1508,6 +2149,21 @@ private fun AppSettingsDialog(
         modifier = Modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
+        Text("アプリ着せ替えテーマ", style = MaterialTheme.typography.labelLarge)
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          AppThemePreset.entries.forEach { preset ->
+            FilterChip(
+              selected = themePreset == preset,
+              onClick = { themePreset = preset },
+              label = { Text(preset.displayName, style = MaterialTheme.typography.labelSmall) },
+            )
+          }
+        }
+
+        HorizontalDivider()
         OutlinedTextField(
           value = apiKey,
           onValueChange = { apiKey = it.trim() },
@@ -1516,7 +2172,7 @@ private fun AppSettingsDialog(
           singleLine = true,
           modifier = Modifier.fillMaxWidth(),
         )
-        Text("Gemini モデル選択（最新推奨 + API取得）", style = MaterialTheme.typography.labelLarge)
+        Text("Gemini モデル選択（テキスト・Vision・音声）", style = MaterialTheme.typography.labelLarge)
         Row(
           modifier = Modifier.horizontalScroll(rememberScrollState()),
           horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1548,6 +2204,20 @@ private fun AppSettingsDialog(
           Text("APIから利用可能な最新モデルを取得")
         }
 
+        Text("Nano Banana 画像生成モデル", style = MaterialTheme.typography.labelLarge)
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          RECOMMENDED_IMAGE_GEN_MODELS.forEach { candidate ->
+            FilterChip(
+              selected = imageGenModel == candidate,
+              onClick = { imageGenModel = candidate },
+              label = { Text(candidate, style = MaterialTheme.typography.labelSmall) },
+            )
+          }
+        }
+
         HorizontalDivider()
         OutlinedTextField(
           value = driveToken,
@@ -1557,6 +2227,10 @@ private fun AppSettingsDialog(
           singleLine = true,
           modifier = Modifier.fillMaxWidth(),
         )
+
+        OutlinedButton(onClick = onImportFont, modifier = Modifier.fillMaxWidth()) {
+          Text("カスタムフォント読込 (.ttf/.otf) — ${customFonts.size}件")
+        }
 
         if (hasExistingPin) {
           OutlinedTextField(
@@ -1611,10 +2285,21 @@ private fun AppSettingsDialog(
           Text("スマート反転をOSダークモードに連動", modifier = Modifier.weight(1f))
           Switch(checked = syncDark, onCheckedChange = { syncDark = it })
         }
-
         Row(verticalAlignment = Alignment.CenterVertically) {
           Text("スタイラスのみで描画（指は移動専用）", modifier = Modifier.weight(1f))
           Switch(checked = stylusOnly, onCheckedChange = { stylusOnly = it })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text("長押し自動図形認識 (Hold-to-Shape)", modifier = Modifier.weight(1f))
+          Switch(checked = holdToShape, onCheckedChange = { holdToShape = it })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text("蛍光ペン水平・垂直自動補正", modifier = Modifier.weight(1f))
+          Switch(checked = autoStraighten, onCheckedChange = { autoStraighten = it })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text("スクラッチアウト（塗りつぶし消去）", modifier = Modifier.weight(1f))
+          Switch(checked = scratchOut, onCheckedChange = { scratchOut = it })
         }
 
         Column {
@@ -1635,9 +2320,14 @@ private fun AppSettingsDialog(
           val baseUpdated = settings.copy(
             geminiApiKey = apiKey,
             geminiModel = model.ifBlank { RECOMMENDED_GEMINI_MODELS.first() },
+            imageGenModel = imageGenModel.ifBlank { RECOMMENDED_IMAGE_GEN_MODELS.first() },
+            themePreset = themePreset,
             googleDriveAccessToken = driveToken,
             syncSmartInversionWithOs = syncDark,
             stylusOnlyDrawing = stylusOnly,
+            holdToShapeEnabled = holdToShape,
+            autoStraightenHighlighter = autoStraighten,
+            scratchOutToErase = scratchOut,
             laserDurationMs = laserMs.toLong(),
           )
           if (hasExistingPin && wantsPinChange) {

@@ -1,6 +1,7 @@
 package com.mynote.app.ui.home
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
@@ -8,16 +9,25 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.mynote.app.data.AppSettings
 import com.mynote.app.data.COVER_COLOR_PRESETS
+import com.mynote.app.data.CoverStyle
+import com.mynote.app.data.DailyStudyMetric
 import com.mynote.app.data.DriveBackupFile
 import com.mynote.app.data.FileNotebookRepository
 import com.mynote.app.data.GeminiApiClient
 import com.mynote.app.data.GoogleDriveClient
 import com.mynote.app.data.GoogleDriveShareHelper
+import com.mynote.app.data.ImageItem
+import com.mynote.app.data.NotebookDocument
 import com.mynote.app.data.NotebookFolder
 import com.mynote.app.data.NotebookMeta
 import com.mynote.app.data.NotebookMode
 import com.mynote.app.data.NotebookRepository
+import com.mynote.app.data.NotebookSortOrder
+import com.mynote.app.data.PageObjects
+import com.mynote.app.data.PaperOrientation
+import com.mynote.app.data.PaperSize
 import com.mynote.app.data.PaperTemplate
+import com.mynote.app.data.PaperTexture
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -32,10 +42,13 @@ import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 enum class NotebookFilter(val label: String) {
   ALL("すべて"),
   PINNED("ピン留め"),
+  UNFILED("未分類"),
+  UNTAGGED("タグなし"),
   PAGED("ページ形式"),
   INFINITE("無限キャンバス"),
   PDF("PDF"),
@@ -44,35 +57,57 @@ enum class NotebookFilter(val label: String) {
 
 data class NotebookListUiState(
   val notebooks: List<NotebookMeta> = emptyList(),
+  val allActiveNotebooks: List<NotebookMeta> = emptyList(),
   val folders: List<NotebookFolder> = emptyList(),
   val folderNotebookCounts: Map<String, Int> = emptyMap(),
   val selectedFolderId: String? = null,
+  val allTags: List<String> = emptyList(),
+  val selectedTag: String? = null,
+  val sortOrder: NotebookSortOrder = NotebookSortOrder.UPDATED_DESC,
+  val isListView: Boolean = false,
   val isSelectionMode: Boolean = false,
   val selectedNotebookIds: Set<String> = emptySet(),
   val searchQuery: String = "",
   val filter: NotebookFilter = NotebookFilter.ALL,
   val settings: AppSettings = AppSettings(),
   val driveFiles: List<DriveBackupFile> = emptyList(),
+  val driveDocsToImport: List<DriveBackupFile> = emptyList(),
   val isDriveBusy: Boolean = false,
   val availableModels: List<String> = emptyList(),
   val isFetchingModels: Boolean = false,
+  val isGeneratingCover: Boolean = false,
+  val studyStats: List<DailyStudyMetric> = emptyList(),
+  val customFonts: List<String> = emptyList(),
   val isLoading: Boolean = true,
   val statusMessage: String? = null,
-)
+) {
+  val showBackupWarningBanner: Boolean
+    get() = allActiveNotebooks.size >= 3 &&
+      settings.lastBackupAtMs > 0L &&
+      (System.currentTimeMillis() - settings.lastBackupAtMs) > 14L * 24L * 60L * 60L * 1000L ||
+      (allActiveNotebooks.size >= 3 && settings.lastBackupAtMs == 0L)
+}
 
 private data class HomeFilterState(
   val query: String = "",
   val filter: NotebookFilter = NotebookFilter.ALL,
   val selectedFolderId: String? = null,
+  val selectedTag: String? = null,
+  val sortOrder: NotebookSortOrder = NotebookSortOrder.UPDATED_DESC,
+  val isListView: Boolean = false,
   val isSelectionMode: Boolean = false,
   val selectedNotebookIds: Set<String> = emptySet(),
 )
 
 private data class HomeRemoteState(
   val driveFiles: List<DriveBackupFile> = emptyList(),
+  val driveDocsToImport: List<DriveBackupFile> = emptyList(),
   val isDriveBusy: Boolean = false,
   val availableModels: List<String> = emptyList(),
   val isFetchingModels: Boolean = false,
+  val isGeneratingCover: Boolean = false,
+  val studyStats: List<DailyStudyMetric> = emptyList(),
+  val customFonts: List<String> = emptyList(),
   val isReady: Boolean = false,
   val statusMessage: String? = null,
 )
@@ -105,39 +140,67 @@ class NotebookListViewModel(
     val validFolderIds = folders.map { it.id }.toSet()
     val effectiveFolderId = fs.selectedFolderId?.takeIf { it in validFolderIds }
     val folderCounts = active.mapNotNull { it.folderId }.groupingBy { it }.eachCount()
+    val allTags = active.flatMap { it.tags }.distinct().sorted()
+    val effectiveTag = fs.selectedTag?.takeIf { it in allTags }
 
     val source = if (fs.filter == NotebookFilter.TRASH) trashed else active
     val filtered = source.filter { meta ->
       val matchesFolder = fs.filter == NotebookFilter.TRASH ||
         effectiveFolderId == null ||
         meta.folderId == effectiveFolderId
+      val matchesTag = effectiveTag == null || meta.tags.any {
+        it == effectiveTag || it.startsWith("$effectiveTag/")
+      }
       val matchesQuery = fs.query.isBlank() ||
         meta.title.contains(fs.query, ignoreCase = true) ||
         meta.tags.any { it.contains(fs.query, ignoreCase = true) }
       val matchesFilter = when (fs.filter) {
         NotebookFilter.ALL, NotebookFilter.TRASH -> true
         NotebookFilter.PINNED -> meta.isPinned
+        NotebookFilter.UNFILED -> meta.folderId == null
+        NotebookFilter.UNTAGGED -> meta.tags.isEmpty()
         NotebookFilter.PAGED -> meta.mode == NotebookMode.PAGED && !meta.hasPdf
         NotebookFilter.INFINITE -> meta.mode == NotebookMode.INFINITE
         NotebookFilter.PDF -> meta.hasPdf
       }
-      matchesFolder && matchesQuery && matchesFilter
+      matchesFolder && matchesTag && matchesQuery && matchesFilter
+    }.let { list ->
+      when (fs.sortOrder) {
+        NotebookSortOrder.UPDATED_DESC -> list.sortedWith(
+          compareByDescending<NotebookMeta> { it.isPinned }.thenByDescending { it.updatedAtMs },
+        )
+        NotebookSortOrder.CREATED_DESC -> list.sortedWith(
+          compareByDescending<NotebookMeta> { it.isPinned }.thenByDescending { it.createdAtMs },
+        )
+        NotebookSortOrder.TITLE_ASC -> list.sortedWith(
+          compareByDescending<NotebookMeta> { it.isPinned }.thenBy { it.title.lowercase(Locale.getDefault()) },
+        )
+      }
     }
 
     NotebookListUiState(
       notebooks = filtered,
+      allActiveNotebooks = active,
       folders = folders,
       folderNotebookCounts = folderCounts,
       selectedFolderId = effectiveFolderId,
+      allTags = allTags,
+      selectedTag = effectiveTag,
+      sortOrder = fs.sortOrder,
+      isListView = fs.isListView,
       isSelectionMode = fs.isSelectionMode,
       selectedNotebookIds = fs.selectedNotebookIds,
       searchQuery = fs.query,
       filter = fs.filter,
       settings = settings,
       driveFiles = rs.driveFiles,
+      driveDocsToImport = rs.driveDocsToImport,
       isDriveBusy = rs.isDriveBusy,
       availableModels = rs.availableModels,
       isFetchingModels = rs.isFetchingModels,
+      isGeneratingCover = rs.isGeneratingCover,
+      studyStats = rs.studyStats,
+      customFonts = rs.customFonts,
       isLoading = !rs.isReady,
       statusMessage = rs.statusMessage,
     )
@@ -150,7 +213,18 @@ class NotebookListViewModel(
   init {
     viewModelScope.launch {
       repository.refreshNotebooks()
-      remoteState.update { it.copy(isReady = true) }
+      repository.createQuickStartSampleNotebookIfNeeded()
+      val stats = repository.loadStudyStats()
+      val fonts = repository.getFontDir().listFiles()?.map { it.name }?.sorted().orEmpty()
+      remoteState.update { it.copy(isReady = true, studyStats = stats, customFonts = fonts) }
+    }
+  }
+
+  fun refreshStatsAndFonts() {
+    viewModelScope.launch {
+      val stats = repository.loadStudyStats()
+      val fonts = repository.getFontDir().listFiles()?.map { it.name }?.sorted().orEmpty()
+      remoteState.update { it.copy(studyStats = stats, customFonts = fonts) }
     }
   }
 
@@ -170,22 +244,40 @@ class NotebookListViewModel(
     filterState.update {
       it.copy(
         filter = filter,
-        selectedFolderId = if (filter == NotebookFilter.TRASH) null else it.selectedFolderId,
+        selectedFolderId = if (filter == NotebookFilter.TRASH || filter == NotebookFilter.UNFILED) null else it.selectedFolderId,
         isSelectionMode = if (filter == NotebookFilter.TRASH) false else it.isSelectionMode,
         selectedNotebookIds = if (filter == NotebookFilter.TRASH) emptySet() else it.selectedNotebookIds,
       )
     }
   }
 
-  // --- Folders & Multi-select Grouping ---
+  fun selectTag(tag: String?) {
+    filterState.update { st ->
+      st.copy(selectedTag = if (st.selectedTag == tag) null else tag)
+    }
+  }
+
+  fun setSortOrder(order: NotebookSortOrder) {
+    filterState.update { it.copy(sortOrder = order) }
+  }
+
+  fun toggleListView() {
+    filterState.update { it.copy(isListView = !it.isListView) }
+  }
+
+  // --- Folders (including Subfolders) & Multi-select Grouping ---
 
   fun selectFolder(folderId: String?) {
     filterState.update { it.copy(selectedFolderId = folderId) }
   }
 
-  fun createFolder(name: String, colorHex: Long = COVER_COLOR_PRESETS.first()) {
+  fun createFolder(
+    name: String,
+    colorHex: Long = COVER_COLOR_PRESETS.first(),
+    parentId: String? = uiState.value.selectedFolderId,
+  ) {
     viewModelScope.launch {
-      val created = repository.createFolder(name, colorHex)
+      val created = repository.createFolder(name, colorHex, parentId)
       reportStatus("フォルダ「${created.name}」を作成しました")
     }
   }
@@ -262,8 +354,9 @@ class NotebookListViewModel(
 
   fun createFolderAndMoveSelected(folderName: String, colorHex: Long = COVER_COLOR_PRESETS.first()) {
     val ids = uiState.value.selectedNotebookIds
+    val parent = uiState.value.selectedFolderId
     viewModelScope.launch {
-      val folder = repository.createFolder(folderName, colorHex)
+      val folder = repository.createFolder(folderName, colorHex, parent)
       if (ids.isNotEmpty()) {
         repository.moveNotebooksToFolder(ids, folder.id)
       }
@@ -275,19 +368,87 @@ class NotebookListViewModel(
     }
   }
 
-  // --- Notebooks ---
+  // --- Notebooks, Quick Create, Tags, Cover Design, Study Bundle ---
 
   fun createNotebook(
     title: String,
     mode: NotebookMode,
     template: PaperTemplate,
     coverColorHex: Long = COVER_COLOR_PRESETS.first(),
+    paperSize: PaperSize = PaperSize.A4,
+    paperOrientation: PaperOrientation = PaperOrientation.PORTRAIT,
+    paperBackgroundColorHex: Long = 0xFFFFFEFBL,
+    paperTexture: PaperTexture = PaperTexture.PLAIN,
+    coverStyle: CoverStyle = CoverStyle.SPINE_BAND,
+    tags: List<String> = emptyList(),
+    coverPhotoUri: Uri? = null,
+    aiGeneratedCoverBytes: ByteArray? = null,
+    context: Context? = null,
     onCreated: (String) -> Unit,
   ) {
     val targetFolderId = uiState.value.selectedFolderId
     viewModelScope.launch {
-      val created = repository.createNotebook(title, mode, template, coverColorHex, targetFolderId)
+      val created = repository.createNotebook(
+        title = title,
+        mode = mode,
+        template = template,
+        coverColorHex = coverColorHex,
+        folderId = targetFolderId,
+        paperSize = paperSize,
+        paperOrientation = paperOrientation,
+        paperBackgroundColorHex = paperBackgroundColorHex,
+        paperTexture = paperTexture,
+        coverStyle = if (coverPhotoUri != null || aiGeneratedCoverBytes != null) CoverStyle.PHOTO else coverStyle,
+        tags = tags,
+      )
+      if (aiGeneratedCoverBytes != null && aiGeneratedCoverBytes.isNotEmpty()) {
+        val coverName = "cover_${UUID.randomUUID()}.jpg"
+        withContext(Dispatchers.IO) {
+          repository.getMediaFile(created.id, coverName).writeBytes(aiGeneratedCoverBytes)
+        }
+        repository.updateNotebookCover(created.id, coverColorHex, CoverStyle.PHOTO, coverName)
+      } else if (coverPhotoUri != null && context != null) {
+        val coverName = "cover_${UUID.randomUUID()}.jpg"
+        val copied = withContext(Dispatchers.IO) {
+          val dest = repository.getMediaFile(created.id, coverName)
+          context.contentResolver.openInputStream(coverPhotoUri)?.use { inp ->
+            dest.outputStream().use { out -> inp.copyTo(out) }
+          }
+          dest.exists() && dest.length() > 0L
+        }
+        if (copied) {
+          repository.updateNotebookCover(created.id, coverColorHex, CoverStyle.PHOTO, coverName)
+        }
+      }
       onCreated(created.id)
+    }
+  }
+
+  fun generateAiCoverPreview(prompt: String, onGenerated: (ByteArray) -> Unit) {
+    val settings = uiState.value.settings
+    viewModelScope.launch {
+      remoteState.update { it.copy(isGeneratingCover = true) }
+      GeminiApiClient.generateImage(
+        apiKey = settings.geminiApiKey,
+        model = settings.imageGenModel,
+        prompt = "ノートアプリの表紙イラスト・デザインを文字なし・美しい構成で生成してください: $prompt",
+      ).onSuccess { bytes ->
+        remoteState.update { it.copy(isGeneratingCover = false) }
+        onGenerated(bytes)
+      }.onFailure { err ->
+        remoteState.update { it.copy(isGeneratingCover = false, statusMessage = err.message) }
+      }
+    }
+  }
+
+  fun updateNotebookTags(notebookId: String, rawTagsCsv: String) {
+    val tags = rawTagsCsv.split(",", "、", " ")
+      .map { it.trim() }
+      .filter { it.isNotEmpty() }
+      .distinct()
+    viewModelScope.launch {
+      repository.updateNotebookTags(notebookId, tags)
+      reportStatus("タグを更新しました")
     }
   }
 
@@ -301,6 +462,73 @@ class NotebookListViewModel(
         onImported(imported.id)
       } else {
         reportStatus("PDFの読み込みに失敗しました")
+      }
+    }
+  }
+
+  fun importImageAsNotebook(context: Context, uri: Uri, onCreated: (String) -> Unit) {
+    val targetFolderId = uiState.value.selectedFolderId
+    viewModelScope.launch {
+      val title = resolveFileName(context, uri).substringBeforeLast('.').ifBlank { "スキャン/画像ノート" }
+      val created = repository.createNotebook(
+        title = title,
+        mode = NotebookMode.PAGED,
+        template = PaperTemplate.BLANK,
+        coverColorHex = COVER_COLOR_PRESETS[2],
+        folderId = targetFolderId,
+      )
+      val firstPageId = created.pageIds.firstOrNull()
+      if (firstPageId != null) {
+        val fileName = "img_${UUID.randomUUID()}.jpg"
+        val dest = withContext(Dispatchers.IO) {
+          val target = repository.getMediaFile(created.id, fileName)
+          context.contentResolver.openInputStream(uri)?.use { inp ->
+            target.outputStream().use { out -> inp.copyTo(out) }
+          }
+          target
+        }
+        if (dest.exists() && dest.length() > 0L) {
+          repository.savePageObjects(
+            created.id,
+            firstPageId,
+            PageObjects(images = listOf(ImageItem(fileName = fileName, x = 40f, y = 40f, widthDp = 700f, heightDp = 960f))),
+          )
+        }
+      }
+      onCreated(created.id)
+    }
+  }
+
+  fun createAudioNoteAndOpen(onCreated: (String) -> Unit) {
+    val targetFolderId = uiState.value.selectedFolderId
+    viewModelScope.launch {
+      val created = repository.createNotebook(
+        title = "音声・講義ノート",
+        mode = NotebookMode.PAGED,
+        template = PaperTemplate.RULED,
+        coverColorHex = COVER_COLOR_PRESETS[3],
+        folderId = targetFolderId,
+        tags = listOf("録音"),
+      )
+      onCreated(created.id)
+    }
+  }
+
+  suspend fun loadNotebookDocForBundle(notebookId: String): NotebookDocument? =
+    repository.loadNotebookDocument(notebookId)
+
+  fun createCombinedStudyNotebook(
+    title: String,
+    selections: List<Pair<String, List<Int>>>,
+    onCreated: (String) -> Unit,
+  ) {
+    viewModelScope.launch {
+      val created = repository.buildCombinedStudyNotebook(title, selections)
+      if (created != null) {
+        reportStatus("まとめノート「${created.title}」を作成しました")
+        onCreated(created.id)
+      } else {
+        reportStatus("まとめノートの作成に失敗しました")
       }
     }
   }
@@ -324,10 +552,47 @@ class NotebookListViewModel(
     viewModelScope.launch {
       try {
         outputStream.use { repository.exportAllNotebooksZip(it) }
+        val current = repository.loadSettings()
+        repository.saveSettings(current.copy(lastBackupAtMs = System.currentTimeMillis()))
         reportStatus("全ノート＋フォルダのバックアップを保存しました")
       } catch (e: Exception) {
         reportStatus("バックアップ保存失敗: ${e.message ?: "エラー"}")
       }
+    }
+  }
+
+  fun configureAutoBackupFolder(context: Context, treeUri: Uri) {
+    viewModelScope.launch {
+      runCatching {
+        context.contentResolver.takePersistableUriPermission(
+          treeUri,
+          Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+        )
+      }
+      val current = repository.loadSettings()
+      repository.saveSettings(current.copy(autoBackupTreeUri = treeUri.toString()))
+      val ok = repository.runSafAutoBackupIfConfigured(context, force = true)
+      reportStatus(if (ok) "自動SAFバックアップを設定し、初回保存しました" else "自動SAFバックアップ先を保存しました")
+    }
+  }
+
+  fun importCustomFont(context: Context, uri: Uri) {
+    viewModelScope.launch {
+      val rawName = resolveFileName(context, uri)
+      val ext = rawName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+      if (ext != "ttf" && ext != "otf") {
+        reportStatus(".ttf または .otf フォントファイルを選択してください")
+        return@launch
+      }
+      val safeName = File(rawName).name.ifBlank { "custom_font.$ext" }
+      val dest = File(repository.getFontDir(), safeName)
+      withContext(Dispatchers.IO) {
+        context.contentResolver.openInputStream(uri)?.use { inp ->
+          dest.outputStream().use { out -> inp.copyTo(out) }
+        }
+      }
+      refreshStatsAndFonts()
+      reportStatus("カスタムフォント「$safeName」を追加しました")
     }
   }
 
@@ -342,6 +607,8 @@ class NotebookListViewModel(
             tmp.outputStream().use { repository.exportAllNotebooksZip(it) }
           }
         }
+        val current = repository.loadSettings()
+        repository.saveSettings(current.copy(lastBackupAtMs = System.currentTimeMillis()))
         GoogleDriveShareHelper.shareFileToGoogleDrive(
           context = context,
           file = file,
@@ -380,7 +647,7 @@ class NotebookListViewModel(
     }
   }
 
-  // --- Google Drive API v3 Direct Cloud Sync ---
+  // --- Google Drive API v3 Direct Cloud Sync & Docs/Slides Import ---
 
   fun refreshGoogleDriveFiles() {
     val token = uiState.value.settings.googleDriveAccessToken
@@ -397,6 +664,49 @@ class NotebookListViewModel(
         .onFailure { err ->
           remoteState.update { it.copy(isDriveBusy = false, statusMessage = err.message) }
         }
+      GoogleDriveClient.listImportableDocuments(token)
+        .onSuccess { docs ->
+          remoteState.update { it.copy(driveDocsToImport = docs) }
+        }
+    }
+  }
+
+  fun importGoogleDocOrPdfFromDrive(context: Context, driveFile: DriveBackupFile, onImported: (String) -> Unit) {
+    val token = uiState.value.settings.googleDriveAccessToken
+    if (token.isBlank()) {
+      reportStatus("Google Drive アクセストークンが未設定です")
+      return
+    }
+    viewModelScope.launch {
+      remoteState.update { it.copy(isDriveBusy = true) }
+      var tmpPdf: File? = null
+      try {
+        val target = GoogleDriveShareHelper.createTempExportFile(context, "doc_${driveFile.id}.pdf")
+        tmpPdf = target
+        GoogleDriveClient.exportOrDownloadAsPdf(token, driveFile, target)
+          .onSuccess { file ->
+            val cleanTitle = driveFile.name.removeSuffix(".pdf").ifBlank { "Googleドライブ資料" }
+            val imported = repository.importPdfFileNotebook(
+              pdfFile = file,
+              title = cleanTitle,
+              folderId = uiState.value.selectedFolderId,
+            )
+            if (imported != null) {
+              reportStatus("「${imported.title}」をPDFとして取り込みました")
+              onImported(imported.id)
+            } else {
+              reportStatus("PDF変換に失敗しました")
+            }
+          }
+          .onFailure { err ->
+            reportStatus(err.message ?: "Google Drive 資料取得エラー")
+          }
+      } catch (e: Exception) {
+        reportStatus("取込エラー: ${e.message ?: "エラー"}")
+      } finally {
+        tmpPdf?.delete()
+        remoteState.update { it.copy(isDriveBusy = false) }
+      }
     }
   }
 
@@ -419,6 +729,8 @@ class NotebookListViewModel(
         }
         GoogleDriveClient.uploadBackupFile(token, fileName, tempZip)
           .onSuccess { uploaded ->
+            val current = repository.loadSettings()
+            repository.saveSettings(current.copy(lastBackupAtMs = System.currentTimeMillis()))
             reportStatus("Google Drive「MyNote_Backups」へ同期完了: ${uploaded.name}")
             refreshGoogleDriveFiles()
           }
@@ -526,13 +838,6 @@ class NotebookListViewModel(
     }
   }
 
-  fun saveSettings(updated: AppSettings) {
-    viewModelScope.launch {
-      repository.saveSettings(updated)
-      reportStatus("設定を保存しました")
-    }
-  }
-
   fun saveSettingsWithPin(
     updated: AppSettings,
     newPlainPin: String? = null,
@@ -554,11 +859,6 @@ class NotebookListViewModel(
   suspend fun verifyPinAsync(pin: String): Boolean = withContext(Dispatchers.Default) {
     val savedHash = uiState.value.settings.pinHashSha256 ?: return@withContext true
     FileNotebookRepository.verifyPin(pin, savedHash)
-  }
-
-  fun verifyPin(pin: String): Boolean {
-    val savedHash = uiState.value.settings.pinHashSha256 ?: return true
-    return FileNotebookRepository.verifyPin(pin, savedHash)
   }
 
   private fun resolveFileName(context: Context, uri: Uri): String {

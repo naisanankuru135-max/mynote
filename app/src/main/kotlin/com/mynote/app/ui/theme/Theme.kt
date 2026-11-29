@@ -1,65 +1,106 @@
-/*
- * Copyright 2026 The Android Open Source Project
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- *     https://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- */
-
 package com.mynote.app.ui.theme
 
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
+import com.mynote.app.data.AppThemePreset
 
-private val DarkColorScheme = darkColorScheme(
+private fun lightSchemeFor(preset: AppThemePreset): ColorScheme = when (preset) {
+  AppThemePreset.TEAL -> lightColorScheme(
+    primary = Color(0xFF0F766E),
+    primaryContainer = Color(0xFFCCFBF1),
+    onPrimaryContainer = Color(0xFF134E4A),
+    secondary = Color(0xFF475569),
+    secondaryContainer = Color(0xFFE2E8F0),
+    tertiary = Color(0xFFB45309),
+  )
+  AppThemePreset.INDIGO -> lightColorScheme(
+    primary = primaryLight,
+    primaryContainer = Color(0xFFD1E4FF),
+    onPrimaryContainer = Color(0xFF001D36),
+    secondary = secondaryLight,
+    tertiary = tertiaryLight,
+  )
+  AppThemePreset.WARM_CREAM -> lightColorScheme(
+    primary = Color(0xFF8D5524),
+    primaryContainer = Color(0xFFFFE5CC),
+    onPrimaryContainer = Color(0xFF4E2A0B),
+    secondary = Color(0xFF7D6B5D),
+    background = Color(0xFFFDF8F2),
+    surface = Color(0xFFFDF8F2),
+  )
+  AppThemePreset.SAKURA -> lightColorScheme(
+    primary = Color(0xFFC2185B),
+    primaryContainer = Color(0xFFFCE4EC),
+    onPrimaryContainer = Color(0xFF6A0B33),
+    secondary = Color(0xFF7B5263),
+    tertiary = Color(0xFF8E24AA),
+  )
+  AppThemePreset.FOREST -> lightColorScheme(
+    primary = Color(0xFF2E7D32),
+    primaryContainer = Color(0xFFC8E6C9),
+    onPrimaryContainer = Color(0xFF1B5E20),
+    secondary = Color(0xFF4F6F52),
+    tertiary = Color(0xFF558B2F),
+  )
+  AppThemePreset.MONOCHROME -> lightColorScheme(
+    primary = Color(0xFF1F2937),
+    primaryContainer = Color(0xFFE5E7EB),
+    onPrimaryContainer = Color(0xFF111827),
+    secondary = Color(0xFF4B5563),
+    tertiary = Color(0xFF6B7280),
+  )
+}
+
+private fun darkSchemeFor(preset: AppThemePreset): ColorScheme = when (preset) {
+  AppThemePreset.TEAL -> darkColorScheme(
+    primary = Color(0xFF5EEAD4),
+    primaryContainer = Color(0xFF115E59),
+    secondary = Color(0xFF94A3B8),
+    tertiary = Color(0xFFFBBF24),
+  )
+  AppThemePreset.INDIGO -> darkColorScheme(
     primary = primaryDark,
     primaryContainer = primaryContainerDark,
     secondary = secondaryDark,
-    tertiary = tertiaryDark
-)
-
-private val LightColorScheme = lightColorScheme(
-    primary = primaryLight,
-    primaryContainer = primaryContainerLight,
-    secondary = secondaryLight,
-    tertiary = tertiaryLight
-)
+    tertiary = tertiaryDark,
+  )
+  AppThemePreset.WARM_CREAM -> darkColorScheme(
+    primary = Color(0xFFE6B17E),
+    primaryContainer = Color(0xFF5D3A1A),
+    secondary = Color(0xFFC8B6A6),
+  )
+  AppThemePreset.SAKURA -> darkColorScheme(
+    primary = Color(0xFFF48FB1),
+    primaryContainer = Color(0xFF880E4F),
+    secondary = Color(0xFFCE93D8),
+  )
+  AppThemePreset.FOREST -> darkColorScheme(
+    primary = Color(0xFF81C784),
+    primaryContainer = Color(0xFF1B5E20),
+    secondary = Color(0xFFA5D6A7),
+  )
+  AppThemePreset.MONOCHROME -> darkColorScheme(
+    primary = Color(0xFFE5E7EB),
+    primaryContainer = Color(0xFF374151),
+    secondary = Color(0xFF9CA3AF),
+  )
+}
 
 @Composable
 fun MyNoteTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    // Dynamic color is available on Android 12+
-    dynamicColor: Boolean = false,
-    content: @Composable () -> Unit
+  darkTheme: Boolean = isSystemInDarkTheme(),
+  themePreset: AppThemePreset = AppThemePreset.TEAL,
+  content: @Composable () -> Unit,
 ) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
-    }
-
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        content = content
-    )
+  val colorScheme = if (darkTheme) darkSchemeFor(themePreset) else lightSchemeFor(themePreset)
+  MaterialTheme(
+    colorScheme = colorScheme,
+    typography = Typography,
+    content = content,
+  )
 }
-

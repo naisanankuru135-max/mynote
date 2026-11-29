@@ -11,8 +11,8 @@ android {
     applicationId = "com.mynote.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 4
-    versionName = "1.1.0"
+    versionCode = 5
+    versionName = "2.0.0"
   }
 
   buildTypes {
@@ -98,4 +98,8 @@ dependencies {
   implementation(libs.androidx.navigation3.ui)
   implementation(libs.androidx.navigation3.runtime)
   implementation(libs.androidx.lifecycle.viewmodel.navigation3)
+
+  // ML Kit Digital Ink Recognition & Document Scanner
+  implementation(libs.mlkit.digital.ink.recognition)
+  implementation(libs.play.services.mlkit.document.scanner)
 }

@@ -31,7 +31,90 @@ enum class PaperTemplate(
   GRID("方眼 (5mm)"),
   DOT("ドット方眼"),
   CORNELL("コーネル式"),
+  TWO_COLUMN("2カラム比較"),
+  PLANNER("プランナー"),
   DARK_GRID("ダーク方眼", isDark = true),
+}
+
+@Serializable
+enum class PaperSize(
+  val displayName: String,
+  val widthDp: Float,
+  val heightDp: Float,
+) {
+  A4("A4", 794f, 1123f),
+  B5("B5", 686f, 970f),
+  A5("A5", 559f, 794f),
+  LETTER("レター", 816f, 1056f),
+}
+
+@Serializable
+enum class PaperOrientation(val displayName: String) {
+  PORTRAIT("縦"),
+  LANDSCAPE("横"),
+}
+
+@Serializable
+enum class PaperTexture(val displayName: String) {
+  PLAIN("標準"),
+  CREAM("クリーム紙"),
+  CRAFT("クラフト紙"),
+  CHALKBOARD("黒板"),
+  PAPER_GRAIN("紙目質感"),
+}
+
+@Serializable
+enum class CoverStyle(val displayName: String) {
+  SOLID("単色"),
+  SPINE_BAND("背表紙バンド"),
+  CRAFT("クラフト調"),
+  MINIMAL_GRID("ミニマル方眼"),
+  PHOTO("写真表紙"),
+}
+
+@Serializable
+enum class AppThemePreset(val displayName: String) {
+  TEAL("ディープティール"),
+  INDIGO("クラシック藍"),
+  WARM_CREAM("ウォームクリーム"),
+  SAKURA("サクラピンク"),
+  FOREST("フォレスト"),
+  MONOCHROME("モノクローム"),
+}
+
+@Serializable
+enum class FingerTouchMode(val displayName: String) {
+  DRAW("描画"),
+  PAN("パン・スクロール"),
+  LASSO("なげなわ選択"),
+  NONE("無効"),
+}
+
+@Serializable
+enum class EraserMode(val displayName: String) {
+  STROKE_ALL("ストローク全体"),
+  HIGHLIGHTER_ONLY("蛍光ペンのみ"),
+  PARTIAL_SEGMENT("部分消し"),
+}
+
+@Serializable
+enum class ToolbarPosition(val displayName: String) {
+  TOP("上部"),
+  BOTTOM("下部"),
+}
+
+@Serializable
+enum class PageLayoutMode(val displayName: String) {
+  SINGLE("単ページ"),
+  TWO_PAGE_SPREAD("見開き2ページ"),
+  VERTICAL_CONTINUOUS("縦スクロール"),
+}
+
+@Serializable
+enum class NotebookSortOrder(val displayName: String) {
+  UPDATED_DESC("更新日順"),
+  CREATED_DESC("作成日順"),
+  TITLE_ASC("タイトル順"),
 }
 
 /**
@@ -77,6 +160,13 @@ data class PenSlot(
   }
 }
 
+@Serializable
+data class PenCaseProfile(
+  val id: String = UUID.randomUUID().toString(),
+  val name: String,
+  val slots: List<PenSlot> = defaultPenBox(),
+)
+
 /**
  * Metadata for a single layer inside a page (up to 20 layers per page).
  */
@@ -91,7 +181,7 @@ data class LayerMeta(
 
 /**
  * Per-page margin adjustment in dp. Positive values expand writing margins around a PDF/page;
- * negative values trim/crop inner PDF margins (addressing StarNote's missing trim feature).
+ * negative values trim/crop inner PDF margins.
  */
 @Serializable
 data class PageMargin(
@@ -113,9 +203,22 @@ data class PageMeta(
   val rotationDegrees: Int = 0,
   val margin: PageMargin = PageMargin(),
   val layers: List<LayerMeta> = listOf(LayerMeta(name = "レイヤー 1")),
+  val templateOverride: PaperTemplate? = null,
+  val backgroundColorHex: Long? = null,
+  val paperTexture: PaperTexture? = null,
+  val customSvgTemplate: String? = null,
+  val pdfSourceFileName: String? = null,
+  val recognizedHandwritingText: String = "",
+  val isCoverPage: Boolean = false,
 ) {
-  val totalWidthDp: Float get() = (widthDp + margin.leftDp + margin.rightDp).coerceAtLeast(160f)
-  val totalHeightDp: Float get() = (heightDp + margin.topDp + margin.bottomDp).coerceAtLeast(160f)
+  val effectiveWidthDp: Float
+    get() = if ((rotationDegrees % 180) != 0) heightDp else widthDp
+
+  val effectiveHeightDp: Float
+    get() = if ((rotationDegrees % 180) != 0) widthDp else heightDp
+
+  val totalWidthDp: Float get() = (effectiveWidthDp + margin.leftDp + margin.rightDp).coerceAtLeast(160f)
+  val totalHeightDp: Float get() = (effectiveHeightDp + margin.topDp + margin.bottomDp).coerceAtLeast(160f)
 
   companion object {
     const val DEFAULT_PAGE_WIDTH_DP = 794f
@@ -130,7 +233,19 @@ enum class ShapeType(val displayName: String) {
   RECTANGLE("四角形"),
   CIRCLE("円・楕円"),
   ARROW("矢印"),
+  TRIANGLE("三角形"),
+  DIAMOND("ひし形"),
+  CALLOUT("吹き出し"),
+  BRACKET("カッコ"),
+  COORDINATE_AXES("X-Y座標軸"),
+  POLYGON("自由多角形"),
 }
+
+@Serializable
+data class NormalizedPoint(
+  val x: Float,
+  val y: Float,
+)
 
 /**
  * Vector shape item placed on a page with customizable stroke & fill opacity.
@@ -147,6 +262,24 @@ data class ShapeItem(
   val strokeWidthDp: Float = 3f,
   val fillColorHex: Long = 0xFF42A5F5,
   val fillAlpha: Float = 0.15f,
+  val points: List<NormalizedPoint> = emptyList(),
+)
+
+/**
+ * Image or SVG vector graphic placed on a page (supports photos, scans, AI illustrations, & SVGs).
+ */
+@Serializable
+data class ImageItem(
+  val id: String = UUID.randomUUID().toString(),
+  val fileName: String,
+  val isSvg: Boolean = false,
+  val x: Float,
+  val y: Float,
+  val widthDp: Float = 240f,
+  val heightDp: Float = 180f,
+  val rotationDegrees: Float = 0f,
+  val opacity: Float = 1f,
+  val caption: String = "",
 )
 
 /**
@@ -177,6 +310,7 @@ data class TextBoxItem(
   val fontSizeSp: Float = 16f,
   val textColorHex: Long = 0xFF1A1C1E,
   val backgroundColorHex: Long = 0x00000000,
+  val customFontFileName: String? = null,
 )
 
 /**
@@ -194,7 +328,7 @@ data class StickyNoteItem(
 )
 
 /**
- * Table item supporting direct per-cell text input (solving StarNote's overlay-only limitation).
+ * Table item supporting direct per-cell text input.
  */
 @Serializable
 data class TableItem(
@@ -220,10 +354,11 @@ data class PageObjects(
   val textBoxes: List<TextBoxItem> = emptyList(),
   val stickyNotes: List<StickyNoteItem> = emptyList(),
   val tables: List<TableItem> = emptyList(),
+  val images: List<ImageItem> = emptyList(),
 )
 
 /**
- * Excerpt / bookmark jump point inside a notebook (supports Linked Excerpt + Back history).
+ * Excerpt / bookmark / cross-notebook link / outline heading inside a notebook.
  */
 @Serializable
 data class ExcerptBookmark(
@@ -233,10 +368,14 @@ data class ExcerptBookmark(
   val worldX: Float,
   val worldY: Float,
   val createdAtMs: Long = System.currentTimeMillis(),
+  val targetNotebookId: String? = null,
+  val webUrl: String? = null,
+  val isOutlineHeading: Boolean = false,
+  val outlineLevel: Int = 1,
 )
 
 /**
- * Recorded audio clip metadata for Audio-to-Ink Sync and Gemini AI transcription/summary.
+ * Recorded or imported audio clip metadata for Audio-to-Ink Sync and Gemini AI transcription/summary.
  */
 @Serializable
 data class AudioClipMeta(
@@ -256,6 +395,7 @@ data class NotebookFolder(
   val name: String,
   val colorHex: Long = COVER_COLOR_PRESETS.first(),
   val createdAtMs: Long = System.currentTimeMillis(),
+  val parentId: String? = null,
 )
 
 /**
@@ -278,6 +418,12 @@ data class NotebookMeta(
   val smartInversion: Boolean? = null,
   val tags: List<String> = emptyList(),
   val folderId: String? = null,
+  val coverStyle: CoverStyle = CoverStyle.SPINE_BAND,
+  val coverImageFileName: String? = null,
+  val paperSize: PaperSize = PaperSize.A4,
+  val paperOrientation: PaperOrientation = PaperOrientation.PORTRAIT,
+  val paperBackgroundColorHex: Long = 0xFFFFFEFB,
+  val paperTexture: PaperTexture = PaperTexture.PLAIN,
 )
 
 /**
@@ -289,17 +435,50 @@ data class NotebookDocument(
   val pages: List<PageMeta>,
   val bookmarks: List<ExcerptBookmark> = emptyList(),
   val audioClips: List<AudioClipMeta> = emptyList(),
+  val deletedPages: List<PageMeta> = emptyList(),
 )
 
 @Serializable
 data class BundleManifest(
-  val version: Int = 1,
+  val version: Int = 2,
   val folders: List<NotebookFolder> = emptyList(),
+)
+
+@Serializable
+data class CustomStamp(
+  val id: String = UUID.randomUUID().toString(),
+  val name: String,
+  val svgContent: String,
+  val widthDp: Float = 160f,
+  val heightDp: Float = 160f,
+)
+
+@Serializable
+data class CustomTemplateItem(
+  val id: String = UUID.randomUUID().toString(),
+  val name: String,
+  val svgContent: String,
+)
+
+@Serializable
+data class ClipboardEntry(
+  val id: String = UUID.randomUUID().toString(),
+  val text: String,
+  val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class DailyStudyMetric(
+  val dateKey: String,
+  val strokeCount: Int = 0,
+  val focusMinutes: Int = 0,
+  val recordingMinutes: Int = 0,
+  val tapeReviewCount: Int = 0,
 )
 
 /**
  * Global user preferences including PIN hash, Gemini API configuration, recent pen colors,
- * dark-mode sync, and optional Google Drive API token.
+ * dark-mode sync, input customization, theme, backup schedule, and Google Drive token.
  */
 @Serializable
 data class AppSettings(
@@ -311,9 +490,25 @@ data class AppSettings(
   val stylusOnlyDrawing: Boolean = false,
   val recentPenColors: List<Long> = DEFAULT_RECENT_PEN_COLORS,
   val googleDriveAccessToken: String = "",
+  val fingerTouchMode: FingerTouchMode = FingerTouchMode.DRAW,
+  val holdToShapeEnabled: Boolean = true,
+  val autoStraightenHighlighter: Boolean = true,
+  val scratchOutToErase: Boolean = true,
+  val toolbarPosition: ToolbarPosition = ToolbarPosition.TOP,
+  val showToolLabels: Boolean = true,
+  val enabledTools: List<String> = emptyList(),
+  val oneHandedFloatingBar: Boolean = false,
+  val oneHandedBarOnRight: Boolean = false,
+  val themePreset: AppThemePreset = AppThemePreset.TEAL,
+  val lastBackupAtMs: Long = 0L,
+  val autoBackupTreeUri: String = "",
+  val hasCreatedSampleNotebook: Boolean = false,
+  val imageGenModel: String = DEFAULT_IMAGE_GEN_MODEL,
+  val activePenCaseId: String = "default",
 )
 
 const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+const val DEFAULT_IMAGE_GEN_MODEL = "gemini-3.1-flash-lite-image"
 
 val RECOMMENDED_GEMINI_MODELS = listOf(
   "gemini-3.8-flash",
@@ -323,12 +518,29 @@ val RECOMMENDED_GEMINI_MODELS = listOf(
   "gemini-4-carbon",
 )
 
+val RECOMMENDED_IMAGE_GEN_MODELS = listOf(
+  "gemini-3.1-flash-lite-image",
+  "gemini-nano-banana-2.1",
+  "gemini-3-pro-image",
+)
+
 val DEFAULT_RECENT_PEN_COLORS = listOf(
   0xFF1A1C1E,
   0xFF1565C0,
   0xFFC62828,
   0xFF2E7D32,
   0xFFFFEB3B,
+)
+
+val PAPER_BG_COLOR_PRESETS = listOf(
+  0xFFFFFEFBL, // Crisp White
+  0xFFFDF6E3L, // Warm Cream
+  0xFFEBF5FBL, // Pale Blue
+  0xFFEDF7EDL, // Mint Pastel
+  0xFFF3E5F5L, // Lavender Pastel
+  0xFFF3E1C8L, // Kraft Paper
+  0xFF1D2026L, // Dark Paper
+  0xFF1E3A2FL, // Chalkboard Green
 )
 
 /**
@@ -358,7 +570,7 @@ data class SerializedLayerStrokes(
 )
 
 /**
- * Provides the default 16-slot Pen Box matching StarNote's quick-switch workflow.
+ * Provides the default 16-slot Pen Box.
  */
 fun defaultPenBox(): List<PenSlot> = listOf(
   PenSlot("slot_01", "万年筆 黒", PenToolType.FOUNTAIN_PEN, 0xFF1A1C1E, 2.8f),

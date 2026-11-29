@@ -21,3 +21,7 @@
 # AndroidX Ink native JNI hooks
 -keep class androidx.ink.** { *; }
 -dontwarn androidx.ink.**
+
+# ML Kit & Play Services
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.gms.**

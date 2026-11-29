@@ -417,7 +417,7 @@ fun InsertAndPageToolsSheet(
         modifier = Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        ShapeType.entries.forEach { type ->
+        ShapeType.entries.filter { it != ShapeType.POLYGON }.forEach { type ->
           FilterChip(
             selected = selectedShapeType == type,
             onClick = {
@@ -483,7 +483,13 @@ fun InsertAndPageToolsSheet(
               .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Text("${bm.label} (P.${bm.pageIndex + 1})", modifier = Modifier.weight(1f))
+            val tag = when {
+              bm.webUrl != null -> "[Web]"
+              bm.targetNotebookId != null -> "[他ノート]"
+              bm.isOutlineHeading -> "[目次]"
+              else -> "[P.${bm.pageIndex + 1}]"
+            }
+            Text("${bm.label} $tag", modifier = Modifier.weight(1f))
             IconButton(onClick = { onDeleteBookmark(bm.id) }, modifier = Modifier.size(28.dp)) {
               Icon(Icons.Default.Delete, contentDescription = "削除", modifier = Modifier.size(16.dp))
             }
@@ -813,6 +819,7 @@ fun ExportSheet(
   onDismiss: () -> Unit,
   onExportPdf: (includeBg: Boolean, includeTapes: Boolean, quality: Int) -> Unit,
   onExportPng: (includeBg: Boolean, includeTapes: Boolean) -> Unit,
+  onExportMarkdown: () -> Unit,
   onExportBackup: () -> Unit,
   onSharePdfToDrive: (includeBg: Boolean, includeTapes: Boolean, quality: Int) -> Unit,
   onShareBackupToDrive: () -> Unit,
@@ -840,7 +847,7 @@ fun ExportSheet(
       }
 
       Column {
-        Text("PDF画質・圧縮率: ${quality.roundToInt()}%（容量削減）", style = MaterialTheme.typography.labelLarge)
+        Text("ベクターPDF圧縮設定: ${quality.roundToInt()}%", style = MaterialTheme.typography.labelLarge)
         Slider(value = quality, onValueChange = { quality = it }, valueRange = 55f..95f)
       }
 
@@ -853,16 +860,23 @@ fun ExportSheet(
       ) {
         Icon(Icons.Default.FileDownload, contentDescription = null)
         Spacer(Modifier.width(6.dp))
-        Text("PDFとして保存（全ページ）")
+        Text("ベクターPDFとして保存（全ページ）")
       }
-      FilledTonalButton(
-        onClick = {
-          onDismiss()
-          onExportPng(includeBg, includeTapes)
-        },
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Text("現在のページをPNG画像として保存")
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        FilledTonalButton(
+          onClick = {
+            onDismiss()
+            onExportPng(includeBg, includeTapes)
+          },
+          modifier = Modifier.weight(1f),
+        ) { Text("PNG画像保存") }
+        FilledTonalButton(
+          onClick = {
+            onDismiss()
+            onExportMarkdown()
+          },
+          modifier = Modifier.weight(1f),
+        ) { Text("Markdown (.md)") }
       }
       OutlinedButton(
         onClick = {
@@ -908,16 +922,17 @@ fun ExportSheet(
 fun PomodoroTimerPill(
   state: PomodoroState,
   onToggleRun: () -> Unit,
+  onToggleMode: () -> Unit,
   onReset: (Int) -> Unit,
   onHide: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val label = if (state.overtimeSeconds > 0) {
-    "+${formatSeconds(state.overtimeSeconds)}"
-  } else {
-    formatSeconds(state.remainingSeconds)
+  val label = when {
+    state.isStopwatchMode -> formatSeconds(state.elapsedStopwatchSeconds)
+    state.overtimeSeconds > 0 -> "+${formatSeconds(state.overtimeSeconds)}"
+    else -> formatSeconds(state.remainingSeconds)
   }
-  val isOvertime = state.overtimeSeconds > 0
+  val isOvertime = !state.isStopwatchMode && state.overtimeSeconds > 0
 
   Surface(
     modifier = modifier,
@@ -933,6 +948,9 @@ fun PomodoroTimerPill(
     ) {
       Icon(Icons.Default.Timer, contentDescription = null, modifier = Modifier.size(16.dp))
       Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+      TextButton(onClick = onToggleMode, modifier = Modifier.heightIn(min = 24.dp)) {
+        Text(if (state.isStopwatchMode) "SW" else "TM", style = MaterialTheme.typography.labelSmall)
+      }
       IconButton(onClick = onToggleRun, modifier = Modifier.size(28.dp)) {
         Icon(if (state.isRunning) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
       }
@@ -949,12 +967,14 @@ fun PomodoroTimerPill(
 @Composable
 fun EditTextBoxDialog(
   item: TextBoxItem,
+  availableFonts: List<String> = emptyList(),
   onDismiss: () -> Unit,
   onSave: (TextBoxItem) -> Unit,
   onDelete: () -> Unit,
 ) {
   var text by remember(item.id) { mutableStateOf(item.text) }
   var fontSize by remember(item.id) { mutableFloatStateOf(item.fontSizeSp) }
+  var fontName by remember(item.id) { mutableStateOf(item.customFontFileName) }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -969,10 +989,30 @@ fun EditTextBoxDialog(
         )
         Text("文字サイズ: ${fontSize.roundToInt()}sp")
         Slider(value = fontSize, onValueChange = { fontSize = it }, valueRange = 10f..36f)
+        if (availableFonts.isNotEmpty()) {
+          Text("フォント", style = MaterialTheme.typography.labelLarge)
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            FilterChip(
+              selected = fontName == null,
+              onClick = { fontName = null },
+              label = { Text("標準") },
+            )
+            availableFonts.forEach { fn ->
+              FilterChip(
+                selected = fontName == fn,
+                onClick = { fontName = fn },
+                label = { Text(fn.substringBeforeLast('.')) },
+              )
+            }
+          }
+        }
       }
     },
     confirmButton = {
-      TextButton(onClick = { onSave(item.copy(text = text, fontSizeSp = fontSize)) }) { Text("保存") }
+      TextButton(onClick = { onSave(item.copy(text = text, fontSizeSp = fontSize, customFontFileName = fontName)) }) { Text("保存") }
     },
     dismissButton = {
       Row {

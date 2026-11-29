@@ -94,6 +94,9 @@ object StrokeTransform {
       tables = objects.tables.map { tbl ->
         tbl.copy(x = tbl.x + dxDp, y = tbl.y + dyDp)
       },
+      images = objects.images.map { img ->
+        img.copy(x = img.x + dxDp, y = img.y + dyDp)
+      },
     )
   }
 
@@ -141,7 +144,89 @@ object StrokeTransform {
       tables = objects.tables.map { tbl ->
         if (tbl.y >= splitYDp) tbl.copy(y = tbl.y + deltaYDp) else tbl
       },
+      images = objects.images.map { img ->
+        if (img.y >= splitYDp) img.copy(y = img.y + deltaYDp) else img
+      },
     )
+  }
+
+  /**
+   * Returns surviving contiguous index ranges (each >= 2 points) outside [radiusDp] of
+   * ([centerX], [centerY]), or `null` if no point intersected the eraser circle.
+   */
+  fun findSurvivingIndexRuns(
+    points: List<Pair<Float, Float>>,
+    centerX: Float,
+    centerY: Float,
+    radiusDp: Float,
+  ): List<IntRange>? {
+    if (points.size < 2) return null
+    val rSq = radiusDp * radiusDp
+    var removedAny = false
+    val runs = mutableListOf<IntRange>()
+    var runStart = -1
+    for (i in points.indices) {
+      val (px, py) = points[i]
+      val dx = px - centerX
+      val dy = py - centerY
+      val hit = (dx * dx + dy * dy) <= rSq
+      if (hit) {
+        removedAny = true
+        if (runStart >= 0 && (i - runStart) >= 2) {
+          runs.add(runStart until i)
+        }
+        runStart = -1
+      } else if (runStart < 0) {
+        runStart = i
+      }
+    }
+    if (runStart >= 0 && (points.size - runStart) >= 2) {
+      runs.add(runStart until points.size)
+    }
+    return if (!removedAny) null else runs
+  }
+
+  /**
+   * Splits [timedStroke] by removing points within [radiusDp] of [centerWorld], returning 0 or
+   * more surviving sub-strokes with at least 2 points each (Partial Segment Eraser).
+   */
+  fun erasePartialSegment(
+    timedStroke: TimedStroke,
+    centerX: Float,
+    centerY: Float,
+    radiusDp: Float,
+  ): List<TimedStroke> {
+    val src = timedStroke.stroke
+    val inp = src.inputs
+    if (inp.size < 2) return listOf(timedStroke)
+
+    val reusable = StrokeInput()
+    val coords = List(inp.size) { i ->
+      inp.populate(i, reusable)
+      reusable.x to reusable.y
+    }
+    val runs = findSurvivingIndexRuns(coords, centerX, centerY, radiusDp) ?: return listOf(timedStroke)
+    if (runs.isEmpty()) return emptyList()
+
+    return runs.map { range ->
+      val batch = MutableStrokeInputBatch()
+      val firstInput = StrokeInput().also { inp.populate(range.first, it) }
+      val baseElapsed = firstInput.elapsedTimeMillis
+      for (idx in range) {
+        val pt = StrokeInput().also { inp.populate(idx, it) }
+        batch.add(
+          type = pt.toolType,
+          x = pt.x,
+          y = pt.y,
+          elapsedTimeMillis = (pt.elapsedTimeMillis - baseElapsed).coerceAtLeast(0L),
+          strokeUnitLengthCm = pt.strokeUnitLengthCm,
+          pressure = pt.pressure,
+          tiltRadians = pt.tiltRadians,
+          orientationRadians = pt.orientationRadians,
+        )
+      }
+      timedStroke.copy(stroke = Stroke(brush = src.brush, inputs = batch))
+    }
   }
 
   /**

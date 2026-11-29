@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
+import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,7 +20,10 @@ import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
 import java.util.Base64
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -43,6 +48,12 @@ interface NotebookRepository {
     template: PaperTemplate,
     coverColorHex: Long,
     folderId: String? = null,
+    paperSize: PaperSize = PaperSize.A4,
+    paperOrientation: PaperOrientation = PaperOrientation.PORTRAIT,
+    paperBackgroundColorHex: Long = 0xFFFFFEFBL,
+    paperTexture: PaperTexture = PaperTexture.PLAIN,
+    coverStyle: CoverStyle = CoverStyle.SPINE_BAND,
+    tags: List<String> = emptyList(),
   ): NotebookMeta
 
   suspend fun importPdfNotebook(
@@ -53,14 +64,30 @@ interface NotebookRepository {
     folderId: String? = null,
   ): NotebookMeta?
 
+  suspend fun importPdfFileNotebook(
+    pdfFile: File,
+    title: String,
+    coverColorHex: Long = COVER_COLOR_PRESETS[0],
+    folderId: String? = null,
+  ): NotebookMeta?
+
   suspend fun createFolder(
     name: String,
     colorHex: Long = COVER_COLOR_PRESETS[0],
+    parentId: String? = null,
   ): NotebookFolder
   suspend fun renameFolder(folderId: String, newName: String)
   suspend fun deleteFolder(folderId: String)
   suspend fun moveNotebookToFolder(notebookId: String, folderId: String?)
   suspend fun moveNotebooksToFolder(notebookIds: Set<String>, folderId: String?)
+
+  suspend fun updateNotebookTags(notebookId: String, tags: List<String>)
+  suspend fun updateNotebookCover(
+    notebookId: String,
+    coverColorHex: Long,
+    coverStyle: CoverStyle,
+    coverImageFileName: String?,
+  )
 
   suspend fun moveToTrash(notebookId: String)
   suspend fun restoreFromTrash(notebookId: String)
@@ -72,6 +99,12 @@ interface NotebookRepository {
 
   suspend fun loadNotebookDocument(notebookId: String): NotebookDocument?
   suspend fun saveNotebookDocument(document: NotebookDocument)
+  suspend fun copyPageAssets(notebookId: String, sourcePage: PageMeta, targetPage: PageMeta)
+  suspend fun buildCombinedStudyNotebook(
+    title: String,
+    selections: List<Pair<String, List<Int>>>,
+    coverColorHex: Long = COVER_COLOR_PRESETS[1],
+  ): NotebookMeta?
 
   suspend fun loadLayerStrokes(notebookId: String, pageId: String, layerId: String): List<TimedStroke>
   suspend fun saveLayerStrokes(
@@ -85,10 +118,31 @@ interface NotebookRepository {
   suspend fun savePageObjects(notebookId: String, pageId: String, objects: PageObjects)
 
   fun getPdfFile(notebookId: String): File
+  fun getPdfSourceFile(notebookId: String, fileName: String): File
   fun getAudioFile(notebookId: String, fileName: String): File
+  fun getMediaFile(notebookId: String, fileName: String): File
+  fun getFontDir(): File
 
   suspend fun loadPenBox(): List<PenSlot>
   suspend fun savePenBox(slots: List<PenSlot>)
+  suspend fun loadPenCases(): List<PenCaseProfile>
+  suspend fun savePenCases(cases: List<PenCaseProfile>)
+
+  suspend fun loadCustomStamps(): List<CustomStamp>
+  suspend fun saveCustomStamps(stamps: List<CustomStamp>)
+  suspend fun loadCustomTemplates(): List<CustomTemplateItem>
+  suspend fun saveCustomTemplates(templates: List<CustomTemplateItem>)
+  suspend fun loadClipboardHistory(): List<ClipboardEntry>
+  suspend fun pushClipboardEntry(text: String)
+  suspend fun loadStudyStats(): List<DailyStudyMetric>
+  suspend fun recordStudyActivity(
+    strokesDelta: Int = 0,
+    focusMinutesDelta: Int = 0,
+    recordingMinutesDelta: Int = 0,
+    tapeReviewsDelta: Int = 0,
+  )
+  suspend fun createQuickStartSampleNotebookIfNeeded(): NotebookMeta?
+  suspend fun runSafAutoBackupIfConfigured(context: Context, force: Boolean = false): Boolean
 
   suspend fun loadSettings(): AppSettings
   suspend fun saveSettings(settings: AppSettings)
@@ -121,12 +175,19 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   override val settings: Flow<AppSettings> = _settings.asStateFlow()
 
   private val notebooksDir: File get() = File(rootDir, "notebooks")
+  private val fontsDir: File get() = File(rootDir, "fonts")
   private val indexFile: File get() = File(rootDir, "index.json")
   private val foldersFile: File get() = File(rootDir, "folders.json")
   private val penBoxFile: File get() = File(rootDir, "pen_box.json")
+  private val penCasesFile: File get() = File(rootDir, "pen_cases.json")
+  private val stampsFile: File get() = File(rootDir, "custom_stamps.json")
+  private val templatesFile: File get() = File(rootDir, "custom_templates.json")
+  private val clipboardFile: File get() = File(rootDir, "clipboard_history.json")
+  private val studyStatsFile: File get() = File(rootDir, "study_stats.json")
   private val settingsFile: File get() = File(rootDir, "settings.json")
   private val secretStorage: SecretStorage by lazy { SecretStorage(File(rootDir, "secrets.bin")) }
   private val driveTokenStorage: SecretStorage by lazy { SecretStorage(File(rootDir, "drive_token.bin")) }
+  @Volatile private var lastAutoBackupAttemptMs: Long = 0L
 
   override suspend fun refreshNotebooks() {
     val (loaded, loadedFolders, loadedSettings) = withContext(Dispatchers.IO) {
@@ -146,10 +207,20 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     template: PaperTemplate,
     coverColorHex: Long,
     folderId: String?,
+    paperSize: PaperSize,
+    paperOrientation: PaperOrientation,
+    paperBackgroundColorHex: Long,
+    paperTexture: PaperTexture,
+    coverStyle: CoverStyle,
+    tags: List<String>,
   ): NotebookMeta {
     val now = System.currentTimeMillis()
+    val pageW = if (paperOrientation == PaperOrientation.PORTRAIT) paperSize.widthDp else paperSize.heightDp
+    val pageH = if (paperOrientation == PaperOrientation.PORTRAIT) paperSize.heightDp else paperSize.widthDp
     val firstPage = PageMeta(
       id = UUID.randomUUID().toString(),
+      widthDp = pageW,
+      heightDp = pageH,
       layers = listOf(LayerMeta(name = "レイヤー 1")),
     )
     val meta = NotebookMeta(
@@ -161,7 +232,13 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       updatedAtMs = now,
       pageIds = listOf(firstPage.id),
       coverColorHex = coverColorHex,
+      tags = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
       folderId = folderId,
+      coverStyle = coverStyle,
+      paperSize = paperSize,
+      paperOrientation = paperOrientation,
+      paperBackgroundColorHex = paperBackgroundColorHex,
+      paperTexture = paperTexture,
     )
     val doc = NotebookDocument(meta = meta, pages = listOf(firstPage))
 
@@ -257,10 +334,92 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     }
   }
 
-  override suspend fun createFolder(name: String, colorHex: Long): NotebookFolder {
+  override suspend fun importPdfFileNotebook(
+    pdfFile: File,
+    title: String,
+    coverColorHex: Long,
+    folderId: String?,
+  ): NotebookMeta? = withContext(Dispatchers.IO) {
+    if (!pdfFile.exists() || pdfFile.length() <= 0L) return@withContext null
+    val notebookId = UUID.randomUUID().toString()
+    val notebookDir = File(notebooksDir, notebookId)
+    val targetPdf = File(notebookDir, "source.pdf")
+    try {
+      notebookDir.mkdirs()
+      pdfFile.inputStream().use { input ->
+        targetPdf.outputStream().use { output -> input.copyTo(output) }
+      }
+      buildPdfNotebookFromTargetLocked(notebookId, notebookDir, targetPdf, title, coverColorHex, folderId)
+    } catch (_: Exception) {
+      notebookDir.deleteRecursively()
+      null
+    }
+  }
+
+  private suspend fun buildPdfNotebookFromTargetLocked(
+    notebookId: String,
+    notebookDir: File,
+    targetPdf: File,
+    title: String,
+    coverColorHex: Long,
+    folderId: String?,
+  ): NotebookMeta? {
+    val pages = mutableListOf<PageMeta>()
+    ParcelFileDescriptor.open(targetPdf, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+      PdfRenderer(pfd).use { renderer ->
+        val count = renderer.pageCount
+        for (i in 0 until count) {
+          renderer.openPage(i).use { page ->
+            val scaleToWorld = PageMeta.DEFAULT_PAGE_WIDTH_DP / page.width.coerceAtLeast(1)
+            val w = (page.width * scaleToWorld).coerceIn(320f, 2400f)
+            val h = (page.height * scaleToWorld).coerceIn(320f, 3600f)
+            pages.add(
+              PageMeta(
+                id = UUID.randomUUID().toString(),
+                widthDp = w,
+                heightDp = h,
+                pdfPageIndex = i,
+                layers = listOf(LayerMeta(name = "注釈レイヤー 1")),
+              ),
+            )
+          }
+        }
+      }
+    }
+    if (pages.isEmpty()) {
+      notebookDir.deleteRecursively()
+      return null
+    }
+    val now = System.currentTimeMillis()
+    val meta = NotebookMeta(
+      id = notebookId,
+      title = title.ifBlank { "PDFノート" },
+      mode = NotebookMode.PAGED,
+      template = PaperTemplate.BLANK,
+      hasPdf = true,
+      createdAtMs = now,
+      updatedAtMs = now,
+      pageIds = pages.map { it.id },
+      coverColorHex = coverColorHex,
+      folderId = folderId,
+    )
+    val doc = NotebookDocument(meta = meta, pages = pages)
+    val updatedList = ioMutex.withLock {
+      ensureRoot()
+      writeDocumentLocked(doc)
+      val current = readIndexLocked().filterNot { it.id == meta.id } + meta
+      writeIndexLocked(current)
+      current
+    }
+    publishIndex(updatedList)
+    return meta
+  }
+
+  override suspend fun createFolder(name: String, colorHex: Long, parentId: String?): NotebookFolder {
     val folder = NotebookFolder(
       name = name.trim().ifBlank { "新しいフォルダ" },
       colorHex = colorHex,
+      parentId = parentId,
     )
     val updated = withContext(Dispatchers.IO) {
       ioMutex.withLock {
@@ -294,15 +453,19 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     val (updatedFolders, updatedIndex) = withContext(Dispatchers.IO) {
       ioMutex.withLock {
         ensureRoot()
-        val nextFolders = readFoldersLocked().filterNot { it.id == folderId }
+        val currentFolders = readFoldersLocked()
+        val deletedParent = currentFolders.firstOrNull { it.id == folderId }?.parentId
+        val nextFolders = currentFolders
+          .filterNot { it.id == folderId }
+          .map { if (it.parentId == folderId) it.copy(parentId = deletedParent) else it }
         writeFoldersLocked(nextFolders)
         val currentIndex = readIndexLocked()
         val nextIndex = currentIndex.map { meta ->
           if (meta.folderId == folderId) {
             readDocumentLocked(meta.id)?.let { doc ->
-              writeDocumentLocked(doc.copy(meta = doc.meta.copy(folderId = null)))
+              writeDocumentLocked(doc.copy(meta = doc.meta.copy(folderId = deletedParent)))
             }
-            meta.copy(folderId = null)
+            meta.copy(folderId = deletedParent)
           } else {
             meta
           }
@@ -313,6 +476,27 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     }
     _folders.value = updatedFolders
     publishIndex(updatedIndex)
+  }
+
+  override suspend fun updateNotebookTags(notebookId: String, tags: List<String>) {
+    val cleanTags = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    updateMeta(notebookId) { it.copy(tags = cleanTags, updatedAtMs = System.currentTimeMillis()) }
+  }
+
+  override suspend fun updateNotebookCover(
+    notebookId: String,
+    coverColorHex: Long,
+    coverStyle: CoverStyle,
+    coverImageFileName: String?,
+  ) {
+    updateMeta(notebookId) {
+      it.copy(
+        coverColorHex = coverColorHex,
+        coverStyle = coverStyle,
+        coverImageFileName = coverImageFileName,
+        updatedAtMs = System.currentTimeMillis(),
+      )
+    }
   }
 
   override suspend fun moveNotebookToFolder(notebookId: String, folderId: String?) {
@@ -503,8 +687,147 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     }
   }
 
+  override suspend fun copyPageAssets(notebookId: String, sourcePage: PageMeta, targetPage: PageMeta) {
+    withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        val srcObjsFile = objectsFile(notebookId, sourcePage.id)
+        if (srcObjsFile.exists()) {
+          val dstObjsFile = objectsFile(notebookId, targetPage.id)
+          dstObjsFile.parentFile?.mkdirs()
+          srcObjsFile.copyTo(dstObjsFile, overwrite = true)
+        }
+        sourcePage.layers.zip(targetPage.layers).forEach { (srcLayer, dstLayer) ->
+          val srcFile = layerFile(notebookId, sourcePage.id, srcLayer.id)
+          if (srcFile.exists()) {
+            val dstFile = layerFile(notebookId, targetPage.id, dstLayer.id)
+            dstFile.parentFile?.mkdirs()
+            srcFile.copyTo(dstFile, overwrite = true)
+          }
+        }
+      }
+    }
+  }
+
+  override suspend fun buildCombinedStudyNotebook(
+    title: String,
+    selections: List<Pair<String, List<Int>>>,
+    coverColorHex: Long,
+  ): NotebookMeta? = withContext(Dispatchers.IO) {
+    if (selections.isEmpty()) return@withContext null
+    val destId = UUID.randomUUID().toString()
+    val destDir = File(notebooksDir, destId)
+    destDir.mkdirs()
+
+    val destPages = mutableListOf<PageMeta>()
+    var anyPdf = false
+
+    ioMutex.withLock {
+      ensureRoot()
+      for ((srcNotebookId, pageIndices) in selections) {
+        val srcDoc = readDocumentLocked(srcNotebookId) ?: continue
+        val copiedSourcePdfName = "pdf_${srcNotebookId.take(8)}.pdf"
+        val srcDefaultPdf = getPdfFile(srcNotebookId)
+        var copiedDefaultPdf = false
+
+        for (pIdx in pageIndices) {
+          val srcPage = srcDoc.pages.getOrNull(pIdx) ?: continue
+          val newPageId = UUID.randomUUID().toString()
+          val newLayers = srcPage.layers.map { l -> LayerMeta(id = UUID.randomUUID().toString(), name = l.name, isVisible = l.isVisible, opacity = l.opacity, isLocked = l.isLocked) }
+
+          var pagePdfSourceName: String? = null
+          if (srcPage.pdfPageIndex != null) {
+            if (!srcPage.pdfSourceFileName.isNullOrBlank()) {
+              val srcSpecificPdf = getPdfSourceFile(srcNotebookId, srcPage.pdfSourceFileName)
+              if (srcSpecificPdf.exists()) {
+                anyPdf = true
+                pagePdfSourceName = srcPage.pdfSourceFileName
+                val dstSpecific = File(destDir, srcPage.pdfSourceFileName)
+                if (!dstSpecific.exists()) srcSpecificPdf.copyTo(dstSpecific, overwrite = true)
+              }
+            } else if (srcDefaultPdf.exists()) {
+              anyPdf = true
+              pagePdfSourceName = copiedSourcePdfName
+              if (!copiedDefaultPdf) {
+                srcDefaultPdf.copyTo(File(destDir, copiedSourcePdfName), overwrite = true)
+                copiedDefaultPdf = true
+              }
+            }
+          }
+
+          srcPage.layers.zip(newLayers).forEach { (sl, dl) ->
+            val srcLayerFile = layerFile(srcNotebookId, srcPage.id, sl.id)
+            if (srcLayerFile.exists()) {
+              val dstLayerFile = layerFile(destId, newPageId, dl.id)
+              dstLayerFile.parentFile?.mkdirs()
+              srcLayerFile.copyTo(dstLayerFile, overwrite = true)
+            }
+          }
+
+          val srcObjsFile = objectsFile(srcNotebookId, srcPage.id)
+          if (srcObjsFile.exists()) {
+            val objs = runCatching { json.decodeFromString<PageObjects>(srcObjsFile.readText()) }.getOrNull()
+            if (objs != null) {
+              objs.images.forEach { img ->
+                val srcMedia = getMediaFile(srcNotebookId, img.fileName)
+                if (srcMedia.exists()) {
+                  val dstMedia = getMediaFile(destId, img.fileName)
+                  srcMedia.copyTo(dstMedia, overwrite = true)
+                }
+              }
+            }
+            val dstObjsFile = objectsFile(destId, newPageId)
+            dstObjsFile.parentFile?.mkdirs()
+            srcObjsFile.copyTo(dstObjsFile, overwrite = true)
+          }
+
+          destPages.add(
+            srcPage.copy(
+              id = newPageId,
+              layers = newLayers,
+              pdfSourceFileName = pagePdfSourceName,
+              templateOverride = srcPage.templateOverride ?: srcDoc.meta.template,
+            ),
+          )
+        }
+      }
+
+      if (destPages.isEmpty()) {
+        destDir.deleteRecursively()
+        return@withContext null
+      }
+
+      val now = System.currentTimeMillis()
+      val meta = NotebookMeta(
+        id = destId,
+        title = title.trim().ifBlank { "試験対策まとめノート" },
+        mode = NotebookMode.PAGED,
+        template = PaperTemplate.GRID,
+        hasPdf = anyPdf,
+        createdAtMs = now,
+        updatedAtMs = now,
+        pageIds = destPages.map { it.id },
+        coverColorHex = coverColorHex,
+        tags = listOf("まとめ"),
+      )
+      val doc = NotebookDocument(meta = meta, pages = destPages)
+      writeDocumentLocked(doc)
+      val nextIndex = readIndexLocked().filterNot { it.id == meta.id } + meta
+      writeIndexLocked(nextIndex)
+      publishIndex(nextIndex)
+      meta
+    }
+  }
+
   override fun getPdfFile(notebookId: String): File =
     File(File(notebooksDir, notebookId), "source.pdf")
+
+  override fun getPdfSourceFile(notebookId: String, fileName: String): File {
+    val safeName = File(fileName).name
+    require(safeName.isNotBlank() && safeName != "." && safeName != "..") {
+      "Invalid pdf source name: $fileName"
+    }
+    return File(File(notebooksDir, notebookId), safeName)
+  }
 
   override fun getAudioFile(notebookId: String, fileName: String): File {
     val safeName = File(fileName).name
@@ -515,6 +838,278 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       it.parentFile?.mkdirs()
     }
   }
+
+  override fun getMediaFile(notebookId: String, fileName: String): File {
+    val safeName = File(fileName).name
+    require(safeName.isNotBlank() && safeName != "." && safeName != "..") {
+      "Invalid media file name: $fileName"
+    }
+    return File(File(File(notebooksDir, notebookId), "media"), safeName).also {
+      it.parentFile?.mkdirs()
+    }
+  }
+
+  override fun getFontDir(): File = fontsDir.also { if (!it.exists()) it.mkdirs() }
+
+  override suspend fun loadPenCases(): List<PenCaseProfile> = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      ensureRoot()
+      if (!penCasesFile.exists()) {
+        return@withLock listOf(PenCaseProfile(id = "default", name = "標準ペンケース", slots = defaultPenBox()))
+      }
+      runCatching { json.decodeFromString<List<PenCaseProfile>>(penCasesFile.readText()) }
+        .getOrNull()?.takeIf { it.isNotEmpty() }
+        ?: listOf(PenCaseProfile(id = "default", name = "標準ペンケース", slots = defaultPenBox()))
+    }
+  }
+
+  override suspend fun savePenCases(cases: List<PenCaseProfile>) {
+    withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        atomicWrite(penCasesFile, json.encodeToString(cases))
+      }
+    }
+  }
+
+  override suspend fun loadCustomStamps(): List<CustomStamp> = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      ensureRoot()
+      if (!stampsFile.exists()) return@withLock emptyList()
+      runCatching { json.decodeFromString<List<CustomStamp>>(stampsFile.readText()) }.getOrDefault(emptyList())
+    }
+  }
+
+  override suspend fun saveCustomStamps(stamps: List<CustomStamp>) {
+    withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        atomicWrite(stampsFile, json.encodeToString(stamps))
+      }
+    }
+  }
+
+  override suspend fun loadCustomTemplates(): List<CustomTemplateItem> = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      ensureRoot()
+      if (!templatesFile.exists()) return@withLock emptyList()
+      runCatching { json.decodeFromString<List<CustomTemplateItem>>(templatesFile.readText()) }.getOrDefault(emptyList())
+    }
+  }
+
+  override suspend fun saveCustomTemplates(templates: List<CustomTemplateItem>) {
+    withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        atomicWrite(templatesFile, json.encodeToString(templates))
+      }
+    }
+  }
+
+  override suspend fun loadClipboardHistory(): List<ClipboardEntry> = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      ensureRoot()
+      if (!clipboardFile.exists()) return@withLock emptyList()
+      runCatching { json.decodeFromString<List<ClipboardEntry>>(clipboardFile.readText()) }.getOrDefault(emptyList())
+    }
+  }
+
+  override suspend fun pushClipboardEntry(text: String) {
+    val clean = text.trim()
+    if (clean.isEmpty()) return
+    withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        val current = if (clipboardFile.exists()) {
+          runCatching { json.decodeFromString<List<ClipboardEntry>>(clipboardFile.readText()) }.getOrDefault(emptyList())
+        } else {
+          emptyList()
+        }
+        val next = (listOf(ClipboardEntry(text = clean)) + current.filterNot { it.text == clean }).take(25)
+        atomicWrite(clipboardFile, json.encodeToString(next))
+      }
+    }
+  }
+
+  override suspend fun loadStudyStats(): List<DailyStudyMetric> = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      ensureRoot()
+      if (!studyStatsFile.exists()) return@withLock emptyList()
+      runCatching { json.decodeFromString<List<DailyStudyMetric>>(studyStatsFile.readText()) }.getOrDefault(emptyList())
+    }
+  }
+
+  override suspend fun recordStudyActivity(
+    strokesDelta: Int,
+    focusMinutesDelta: Int,
+    recordingMinutesDelta: Int,
+    tapeReviewsDelta: Int,
+  ) {
+    if (strokesDelta == 0 && focusMinutesDelta == 0 && recordingMinutesDelta == 0 && tapeReviewsDelta == 0) return
+    val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        val current = if (studyStatsFile.exists()) {
+          runCatching { json.decodeFromString<List<DailyStudyMetric>>(studyStatsFile.readText()) }.getOrDefault(emptyList())
+        } else {
+          emptyList()
+        }
+        val existing = current.firstOrNull { it.dateKey == todayKey } ?: DailyStudyMetric(todayKey)
+        val updated = existing.copy(
+          strokeCount = (existing.strokeCount + strokesDelta).coerceAtLeast(0),
+          focusMinutes = (existing.focusMinutes + focusMinutesDelta).coerceAtLeast(0),
+          recordingMinutes = (existing.recordingMinutes + recordingMinutesDelta).coerceAtLeast(0),
+          tapeReviewCount = (existing.tapeReviewCount + tapeReviewsDelta).coerceAtLeast(0),
+        )
+        val next = (current.filterNot { it.dateKey == todayKey } + updated)
+          .sortedBy { it.dateKey }
+          .takeLast(120)
+        atomicWrite(studyStatsFile, json.encodeToString(next))
+      }
+    }
+  }
+
+  override suspend fun createQuickStartSampleNotebookIfNeeded(): NotebookMeta? = withContext(Dispatchers.IO) {
+    val settings = loadSettings()
+    val existing = readIndexLocked()
+    if (settings.hasCreatedSampleNotebook || existing.isNotEmpty()) {
+      if (!settings.hasCreatedSampleNotebook) {
+        saveSettings(settings.copy(hasCreatedSampleNotebook = true))
+      }
+      return@withContext null
+    }
+    val now = System.currentTimeMillis()
+    val p1 = PageMeta(id = UUID.randomUUID().toString(), layers = listOf(LayerMeta(name = "ガイド")))
+    val p2 = PageMeta(
+      id = UUID.randomUUID().toString(),
+      layers = listOf(LayerMeta(name = "実践エリア")),
+      templateOverride = PaperTemplate.CORNELL,
+    )
+    val meta = NotebookMeta(
+      id = UUID.randomUUID().toString(),
+      title = "Quick Start Guide（MyNoteの使い方）",
+      mode = NotebookMode.PAGED,
+      template = PaperTemplate.GRID,
+      createdAtMs = now,
+      updatedAtMs = now,
+      pageIds = listOf(p1.id, p2.id),
+      coverColorHex = COVER_COLOR_PRESETS[1],
+      coverStyle = CoverStyle.SPINE_BAND,
+      tags = listOf("ガイド", "サンプル"),
+    )
+    val p1Objects = PageObjects(
+      textBoxes = listOf(
+        TextBoxItem(
+          x = 48f,
+          y = 48f,
+          widthDp = 680f,
+          text = "MyNote クイックスタートガイド\n・2本指タップで Undo / 3本指タップで Redo\n・色アイコンをもう1回タップするとペンの太さ・種類を調整できます\n・下の暗記テープをタップして知識チェックを体験しましょう！",
+          fontSizeSp = 18f,
+        ),
+      ),
+      stickyNotes = listOf(
+        StickyNoteItem(
+          x = 48f,
+          y = 260f,
+          title = "Tips: 図形自動認識＆AI",
+          body = "線や円を描いてペン先を0.4秒止めると綺麗な図形になります。なげなわで囲むとML Kit文字変換やGemini解説も使えます。",
+          isExpanded = true,
+        ),
+      ),
+      tapes = listOf(
+        TapeItem(
+          x = 340f,
+          y = 260f,
+          widthDp = 280f,
+          heightDp = 48f,
+          label = "タップで暗記テープを開閉",
+        ),
+      ),
+      shapes = listOf(
+        ShapeItem(
+          type = ShapeType.ARROW,
+          x1 = 340f,
+          y1 = 360f,
+          x2 = 620f,
+          y2 = 360f,
+        ),
+      ),
+      tables = listOf(
+        TableItem(
+          x = 48f,
+          y = 440f,
+          rows = 3,
+          cols = 3,
+          cells = listOf("機能", "ショートカット", "ポイント", "Undo / Redo", "2本指 / 3本指", "即座に取り消し", "縦スペース", "ツールで下ドラッグ", "余白を後から挿入"),
+        ),
+      ),
+    )
+    val doc = NotebookDocument(meta = meta, pages = listOf(p1, p2))
+    ioMutex.withLock {
+      ensureRoot()
+      writeDocumentLocked(doc)
+      atomicWrite(objectsFile(meta.id, p1.id), json.encodeToString(p1Objects))
+      val nextIndex = readIndexLocked() + meta
+      writeIndexLocked(nextIndex)
+      publishIndex(nextIndex)
+    }
+    saveSettings(settings.copy(hasCreatedSampleNotebook = true))
+    meta
+  }
+
+  override suspend fun runSafAutoBackupIfConfigured(context: Context, force: Boolean): Boolean =
+    withContext(Dispatchers.IO) {
+      val currentSettings = loadSettings()
+      val treeUriStr = currentSettings.autoBackupTreeUri
+      if (treeUriStr.isBlank()) return@withContext false
+      val now = System.currentTimeMillis()
+      if (!force && (now - lastAutoBackupAttemptMs) < 5 * 60_000L) return@withContext false
+      lastAutoBackupAttemptMs = now
+
+      try {
+        val treeUri = treeUriStr.toUri()
+        val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val dirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
+        val targetName = "MyNote_AutoBackup.mynote-bundle.zip"
+        var targetDocUri: Uri? = null
+        context.contentResolver.query(
+          childrenUri,
+          arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+          ),
+          null,
+          null,
+          null,
+        )?.use { cursor ->
+          val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+          val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+          while (cursor.moveToNext()) {
+            if (nameIdx >= 0 && cursor.getString(nameIdx) == targetName && idIdx >= 0) {
+              targetDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, cursor.getString(idIdx))
+              break
+            }
+          }
+        }
+        val finalUri = targetDocUri ?: DocumentsContract.createDocument(
+          context.contentResolver,
+          dirUri,
+          "application/zip",
+          targetName,
+        ) ?: return@withContext false
+
+        context.contentResolver.openOutputStream(finalUri, "wt")?.use { out ->
+          exportAllNotebooksZip(out)
+        } ?: return@withContext false
+
+        saveSettings(currentSettings.copy(lastBackupAtMs = System.currentTimeMillis()))
+        true
+      } catch (_: Exception) {
+        false
+      }
+    }
 
   override suspend fun loadPenBox(): List<PenSlot> = withContext(Dispatchers.IO) {
     ioMutex.withLock {

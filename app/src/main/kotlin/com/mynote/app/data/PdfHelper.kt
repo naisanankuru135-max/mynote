@@ -1,6 +1,7 @@
 package com.mynote.app.data
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
@@ -14,6 +15,8 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.util.LruCache
+import androidx.compose.ui.geometry.Rect
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.withSave
 import androidx.ink.brush.StockBrushes
@@ -30,35 +33,65 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Renders imported PDF pages via [PdfRenderer] and exports annotated pages to flattened,
- * size-controlled PDF or PNG files via [PdfDocument] and [CanvasStrokeRenderer].
+ * Renders imported PDF pages with LRU caching & prefetching, supports page rotation, paper textures,
+ * custom SVG backgrounds, all vector shapes & PNG/SVG images, exports lightweight vector PDFs,
+ * PNGs, cropped region bitmaps (for Lasso Gemini calls), and Markdown documents.
  */
 object PdfHelper {
 
   private val pdfMutex = Mutex()
 
+  private val pageBitmapCache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+  }
+
+  private fun cacheKey(pdfFile: File, pageIndex: Int, widthPx: Int, rotationDegrees: Int): String =
+    "${pdfFile.absolutePath}:${pdfFile.lastModified()}:$pageIndex:$widthPx:$rotationDegrees"
+
+  fun clearCacheForFile(pdfFile: File) {
+    val prefix = "${pdfFile.absolutePath}:"
+    pageBitmapCache.snapshot().keys.filter { it.startsWith(prefix) }.forEach {
+      pageBitmapCache.remove(it)
+    }
+  }
+
   /**
-   * Renders a single page from [pdfFile] at [targetWidthPx] into an ARGB [Bitmap].
+   * Renders a single page from [pdfFile] at [targetWidthPx] into a cached ARGB [Bitmap].
    */
   suspend fun renderPdfPageBitmap(
     pdfFile: File,
     pdfPageIndex: Int,
     targetWidthPx: Int = 1440,
+    rotationDegrees: Int = 0,
   ): Bitmap? = withContext(Dispatchers.IO) {
     if (!pdfFile.exists()) return@withContext null
+    val safeWidth = targetWidthPx.coerceIn(320, 2400)
+    val normRot = ((rotationDegrees % 360) + 360) % 360
+    val key = cacheKey(pdfFile, pdfPageIndex, safeWidth, normRot)
+    pageBitmapCache.get(key)?.takeIf { !it.isRecycled }?.let { return@withContext it }
+
     pdfMutex.withLock {
+      pageBitmapCache.get(key)?.takeIf { !it.isRecycled }?.let { return@withLock it }
       try {
         ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
           PdfRenderer(pfd).use { renderer ->
             if (pdfPageIndex !in 0 until renderer.pageCount) return@withLock null
             renderer.openPage(pdfPageIndex).use { page ->
-              val safeWidth = targetWidthPx.coerceIn(480, 2400)
               val aspect = page.height.toFloat() / page.width.coerceAtLeast(1).toFloat()
               val targetHeight = (safeWidth * aspect).roundToInt().coerceAtLeast(1)
-              val bitmap = createBitmap(safeWidth, targetHeight)
-              bitmap.eraseColor(Color.WHITE)
-              page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-              bitmap
+              val rawBitmap = createBitmap(safeWidth, targetHeight)
+              rawBitmap.eraseColor(Color.WHITE)
+              page.render(rawBitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+              val finalBitmap = if (normRot != 0) {
+                val m = Matrix().apply { postRotate(normRot.toFloat()) }
+                val rotated = Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, m, true)
+                if (rotated !== rawBitmap) rawBitmap.recycle()
+                rotated
+              } else {
+                rawBitmap
+              }
+              pageBitmapCache.put(key, finalBitmap)
+              finalBitmap
             }
           }
         }
@@ -69,8 +102,23 @@ object PdfHelper {
   }
 
   /**
-   * Renders a page (background/PDF + strokes + objects) to an offscreen [Bitmap],
-   * useful both for PNG export and Gemini Vision page analysis.
+   * Prefetches adjacent PDF pages into the LRU cache for instant page-turn responsiveness.
+   */
+  suspend fun prefetchPdfPages(
+    pdfFile: File,
+    indices: List<Int>,
+    targetWidthPx: Int = 1440,
+  ) = withContext(Dispatchers.IO) {
+    if (!pdfFile.exists()) return@withContext
+    for (idx in indices.distinct()) {
+      if (idx >= 0) {
+        renderPdfPageBitmap(pdfFile, idx, targetWidthPx, 0)
+      }
+    }
+  }
+
+  /**
+   * Renders a full page to an offscreen [Bitmap], used for PNG export, page thumbnails, & AI analysis.
    */
   suspend fun renderPageToBitmap(
     repository: NotebookRepository,
@@ -104,6 +152,39 @@ object PdfHelper {
   }
 
   /**
+   * Renders and crops a specific world-coordinate [regionWorld] for Lasso AI Vision / OCR calls.
+   */
+  suspend fun renderRegionToBitmap(
+    repository: NotebookRepository,
+    notebookId: String,
+    meta: NotebookMeta,
+    page: PageMeta,
+    regionWorld: Rect,
+    paddingDp: Float = 16f,
+  ): Bitmap = withContext(Dispatchers.IO) {
+    val fullBmp = renderPageToBitmap(
+      repository = repository,
+      notebookId = notebookId,
+      meta = meta,
+      page = page,
+      scalePxPerDp = 2.0f,
+      includeBackground = true,
+      includeTapes = false,
+    )
+    try {
+      val sx = fullBmp.width / page.totalWidthDp.coerceAtLeast(1f)
+      val left = ((regionWorld.left - paddingDp) * sx).roundToInt().coerceIn(0, fullBmp.width - 1)
+      val top = ((regionWorld.top - paddingDp) * sx).roundToInt().coerceIn(0, fullBmp.height - 1)
+      val right = ((regionWorld.right + paddingDp) * sx).roundToInt().coerceIn(left + 1, fullBmp.width)
+      val bottom = ((regionWorld.bottom + paddingDp) * sx).roundToInt().coerceIn(top + 1, fullBmp.height)
+      val cropped = Bitmap.createBitmap(fullBmp, left, top, (right - left).coerceAtLeast(1), (bottom - top).coerceAtLeast(1))
+      cropped.copy(Bitmap.Config.ARGB_8888, false)
+    } finally {
+      fullBmp.recycle()
+    }
+  }
+
+  /**
    * Exports a single page as PNG.
    */
   suspend fun exportPageToPng(
@@ -132,8 +213,8 @@ object PdfHelper {
   }
 
   /**
-   * Exports all pages of a notebook to a flattened PDF with configurable JPEG compression
-   * (preventing the multi-megabyte bloat reported in StarNote).
+   * Vector PDF export: draws paper templates, ink strokes, shapes, SVG graphics, tables, and text
+   * boxes directly onto Android's [PdfDocument] vector canvas so zoom stays crisp & file size compact.
    */
   suspend fun exportNotebookToPdf(
     repository: NotebookRepository,
@@ -141,43 +222,116 @@ object PdfHelper {
     outputStream: OutputStream,
     includeBackground: Boolean = true,
     includeTapes: Boolean = true,
-    jpegQuality: Int = 82,
+    @Suppress("UNUSED_PARAMETER") jpegQuality: Int = 82,
   ) = withContext(Dispatchers.IO) {
     val pdfDoc = PdfDocument()
     try {
-      val exportScale = (2.0f * (jpegQuality.coerceIn(40, 100) / 100f)).coerceIn(1.0f, 2.2f)
-      val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
       document.pages.forEachIndexed { index, page ->
         val pageWidthPt = page.totalWidthDp.roundToInt().coerceAtLeast(200)
         val pageHeightPt = page.totalHeightDp.roundToInt().coerceAtLeast(200)
         val pageInfo = PdfDocument.PageInfo.Builder(pageWidthPt, pageHeightPt, index + 1).create()
         val pdfPage = pdfDoc.startPage(pageInfo)
-
-        val pageBitmap = renderPageToBitmap(
+        drawPageOntoCanvas(
+          canvas = pdfPage.canvas,
           repository = repository,
           notebookId = document.meta.id,
           meta = document.meta,
           page = page,
-          scalePxPerDp = exportScale,
+          scalePxPerDp = 1f,
           includeBackground = includeBackground,
           includeTapes = includeTapes,
+          allowSaveLayer = true,
         )
-        try {
-          pdfPage.canvas.drawBitmap(
-            pageBitmap,
-            null,
-            RectF(0f, 0f, pageWidthPt.toFloat(), pageHeightPt.toFloat()),
-            bitmapPaint,
-          )
-        } finally {
-          pageBitmap.recycle()
-        }
         pdfDoc.finishPage(pdfPage)
       }
       pdfDoc.writeTo(outputStream)
     } finally {
       pdfDoc.close()
     }
+  }
+
+  /**
+   * Exports structured notebook content (titles, tags, text boxes, sticky notes, tables, outlines,
+   * handwriting index, and audio transcripts/summaries) into clean Markdown.
+   */
+  suspend fun exportNotebookToMarkdown(
+    repository: NotebookRepository,
+    document: NotebookDocument,
+  ): String = withContext(Dispatchers.IO) {
+    val sb = StringBuilder()
+    sb.append("# ").append(document.meta.title).append("\n\n")
+    if (document.meta.tags.isNotEmpty()) {
+      sb.append("- **タグ**: ").append(document.meta.tags.joinToString(", ")).append("\n")
+    }
+    sb.append("- **形式**: ").append(document.meta.mode.displayName)
+      .append(" / **ページ数**: ").append(document.pages.size).append("\n\n")
+
+    val outlineBookmarks = document.bookmarks.filter { it.isOutlineHeading }
+    if (outlineBookmarks.isNotEmpty()) {
+      sb.append("## 目次\n")
+      outlineBookmarks.forEach { bm ->
+        sb.append("- ${bm.label} (P.${bm.pageIndex + 1})\n")
+      }
+      sb.append("\n")
+    }
+
+    document.pages.forEachIndexed { idx, page ->
+      sb.append("---\n\n## Page ${idx + 1}\n\n")
+      val objs = repository.loadPageObjects(document.meta.id, page.id)
+
+      if (page.recognizedHandwritingText.isNotBlank()) {
+        sb.append("### 手書き認識テキスト\n\n")
+        sb.append(page.recognizedHandwritingText.trim()).append("\n\n")
+      }
+
+      objs.textBoxes.forEach { tb ->
+        if (tb.text.isNotBlank()) {
+          sb.append(tb.text.trim()).append("\n\n")
+        }
+      }
+
+      objs.stickyNotes.forEach { sn ->
+        sb.append("> **${sn.title}**")
+        if (sn.body.isNotBlank()) {
+          sb.append("\n> ${sn.body.replace("\n", "\n> ")}")
+        }
+        sb.append("\n\n")
+      }
+
+      objs.tables.forEach { tbl ->
+        for (r in 0 until tbl.rows) {
+          val rowCells = (0 until tbl.cols).map { c ->
+            tbl.cells.getOrNull(r * tbl.cols + c).orEmpty().replace("|", "\\|").replace("\n", " ")
+          }
+          sb.append("| ").append(rowCells.joinToString(" | ")).append(" |\n")
+          if (r == 0) {
+            sb.append("| ").append(List(tbl.cols) { "---" }.joinToString(" | ")).append(" |\n")
+          }
+        }
+        sb.append("\n")
+      }
+
+      if (objs.tapes.isNotEmpty()) {
+        sb.append("**暗記テープ (${objs.tapes.size}箇所)**: ")
+        val labels = objs.tapes.mapNotNull { it.label.takeIf(String::isNotBlank) }
+        sb.append(if (labels.isNotEmpty()) labels.joinToString(", ") else "登録済み")
+        sb.append("\n\n")
+      }
+
+      val pageClips = document.audioClips.filter { it.pageIndex == idx }
+      pageClips.forEach { clip ->
+        if (clip.aiSummary.isNotBlank() || clip.transcript.isNotBlank()) {
+          sb.append("### 音声メモ: ${clip.title}\n")
+          if (clip.aiSummary.isNotBlank()) {
+            sb.append("**AI要約**\n\n").append(clip.aiSummary.trim()).append("\n\n")
+          }
+          if (clip.transcript.isNotBlank()) {
+            sb.append("**文字起こし**\n\n").append(clip.transcript.trim()).append("\n\n")
+          }
+        }
+      }
+    }
+    sb.toString()
   }
 
   private suspend fun drawPageOntoCanvas(
@@ -189,27 +343,58 @@ object PdfHelper {
     scalePxPerDp: Float,
     includeBackground: Boolean,
     includeTapes: Boolean,
+    allowSaveLayer: Boolean = true,
   ) {
     val wPx = page.totalWidthDp * scalePxPerDp
     val hPx = page.totalHeightDp * scalePxPerDp
-    val isDarkBg = includeBackground && meta.template.isDark
+    val effectiveTemplate = page.templateOverride ?: meta.template
+    val texture = page.paperTexture ?: meta.paperTexture
+    val bgHex = page.backgroundColorHex ?: meta.paperBackgroundColorHex
+    val isDarkBg = includeBackground && (
+      effectiveTemplate.isDark ||
+        texture == PaperTexture.CHALKBOARD ||
+        isColorDark(bgHex.toInt())
+      )
 
-    canvas.drawColor(if (isDarkBg) Color.rgb(29, 32, 38) else Color.WHITE)
+    val paperBgColor = when {
+      !includeBackground -> Color.WHITE
+      texture == PaperTexture.CHALKBOARD -> Color.rgb(30, 58, 47)
+      texture == PaperTexture.CRAFT -> Color.rgb(243, 225, 200)
+      texture == PaperTexture.CREAM -> Color.rgb(253, 246, 227)
+      effectiveTemplate.isDark -> Color.rgb(29, 32, 38)
+      else -> bgHex.toInt()
+    }
+    canvas.drawColor(paperBgColor)
 
     if (includeBackground) {
       val pdfIdx = page.pdfPageIndex
-      if (meta.hasPdf && pdfIdx != null) {
-        val pdfFile = repository.getPdfFile(notebookId)
-        val pdfBmp = renderPdfPageBitmap(pdfFile, pdfIdx, (page.widthDp * scalePxPerDp).roundToInt())
+      if ((meta.hasPdf || page.pdfSourceFileName != null) && pdfIdx != null) {
+        val pdfFile = if (!page.pdfSourceFileName.isNullOrBlank()) {
+          repository.getPdfSourceFile(notebookId, page.pdfSourceFileName)
+        } else {
+          repository.getPdfFile(notebookId)
+        }
+        val pdfBmp = renderPdfPageBitmap(
+          pdfFile = pdfFile,
+          pdfPageIndex = pdfIdx,
+          targetWidthPx = (page.effectiveWidthDp * scalePxPerDp).roundToInt(),
+          rotationDegrees = page.rotationDegrees,
+        )
         if (pdfBmp != null) {
           val left = page.margin.leftDp * scalePxPerDp
           val top = page.margin.topDp * scalePxPerDp
-          val dst = RectF(left, top, left + page.widthDp * scalePxPerDp, top + page.heightDp * scalePxPerDp)
+          val dst = RectF(
+            left,
+            top,
+            left + page.effectiveWidthDp * scalePxPerDp,
+            top + page.effectiveHeightDp * scalePxPerDp,
+          )
           canvas.drawBitmap(pdfBmp, null, dst, Paint(Paint.FILTER_BITMAP_FLAG))
-          pdfBmp.recycle()
         }
+      } else if (!page.customSvgTemplate.isNullOrBlank()) {
+        SvgRenderer.renderToCanvas(canvas, page.customSvgTemplate, RectF(0f, 0f, wPx, hPx))
       } else {
-        drawTemplateLines(canvas, meta.template, wPx, hPx, scalePxPerDp)
+        drawTemplateLines(canvas, effectiveTemplate, isDarkBg, wPx, hPx, scalePxPerDp)
       }
     }
 
@@ -222,10 +407,14 @@ object PdfHelper {
       val strokes = repository.loadLayerStrokes(notebookId, page.id, layer.id)
       if (strokes.isEmpty()) continue
       val layerAlpha = (layer.opacity * 255).roundToInt().coerceIn(0, 255)
-      val saveCount = canvas.saveLayerAlpha(0f, 0f, wPx, hPx, layerAlpha)
+      val saveCount = if (allowSaveLayer && layerAlpha < 254) {
+        canvas.saveLayerAlpha(0f, 0f, wPx, hPx, layerAlpha)
+      } else {
+        -1
+      }
       try {
         for (item in strokes) {
-          val useMultiply = item.stroke.brush.family == StockBrushes.highlighter() && !isDarkBg
+          val useMultiply = allowSaveLayer && item.stroke.brush.family == StockBrushes.highlighter() && !isDarkBg
           if (useMultiply) {
             val hiSave = canvas.saveLayer(0f, 0f, wPx, hPx, multiplyPaint)
             try {
@@ -244,25 +433,38 @@ object PdfHelper {
           }
         }
       } finally {
-        canvas.restoreToCount(saveCount)
+        if (saveCount >= 0) canvas.restoreToCount(saveCount)
       }
     }
 
     val objects = repository.loadPageObjects(notebookId, page.id)
-    drawPageObjects(canvas, objects, scalePxPerDp, includeTapes)
+    drawPageObjects(canvas, repository, notebookId, objects, scalePxPerDp, includeTapes)
+  }
+
+  private fun isColorDark(color: Int): Boolean {
+    val r = Color.red(color)
+    val g = Color.green(color)
+    val b = Color.blue(color)
+    val lum = 0.299 * r + 0.587 * g + 0.114 * b
+    return lum < 120.0
   }
 
   private fun drawTemplateLines(
     canvas: Canvas,
     template: PaperTemplate,
+    isDark: Boolean,
     wPx: Float,
     hPx: Float,
     scale: Float,
   ) {
     if (template == PaperTemplate.BLANK) return
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = if (template.isDark) Color.rgb(51, 57, 68) else Color.rgb(213, 220, 228)
+      color = if (isDark) Color.argb(120, 180, 195, 210) else Color.rgb(210, 218, 228)
       strokeWidth = 1f * scale.coerceIn(0.8f, 1.8f)
+    }
+    val accent = Paint(paint).apply {
+      color = if (isDark) Color.rgb(190, 110, 120) else Color.rgb(229, 138, 148)
+      strokeWidth = paint.strokeWidth * 1.4f
     }
     val step = 24f * scale
     when (template) {
@@ -285,8 +487,29 @@ object PdfHelper {
           y += 28f * scale
         }
         if (template == PaperTemplate.CORNELL) {
-          val accent = Paint(paint).apply { color = Color.rgb(229, 138, 148) }
           canvas.drawLine(210f * scale, 0f, 210f * scale, hPx, accent)
+        }
+      }
+      PaperTemplate.TWO_COLUMN -> {
+        canvas.drawLine(0f, 84f * scale, wPx, 84f * scale, accent)
+        canvas.drawLine(wPx / 2f, 84f * scale, wPx / 2f, hPx - 32f * scale, accent)
+        var y = 112f * scale
+        while (y < hPx - 36f * scale) {
+          canvas.drawLine(20f * scale, y, wPx - 20f * scale, y, paint)
+          y += 28f * scale
+        }
+      }
+      PaperTemplate.PLANNER -> {
+        val headerY = 90f * scale
+        val splitX = wPx * 0.42f
+        canvas.drawLine(0f, headerY, wPx, headerY, accent)
+        canvas.drawLine(splitX, headerY, splitX, hPx, accent)
+        var y = headerY + 34f * scale
+        while (y < hPx - 28f * scale) {
+          canvas.drawLine(24f * scale, y, splitX - 16f * scale, y, paint)
+          canvas.drawRect(24f * scale, y - 16f * scale, 36f * scale, y - 4f * scale, paint)
+          canvas.drawLine(splitX + 16f * scale, y, wPx - 20f * scale, y, paint)
+          y += 34f * scale
         }
       }
       PaperTemplate.DOT -> {
@@ -306,10 +529,44 @@ object PdfHelper {
 
   private fun drawPageObjects(
     canvas: Canvas,
+    repository: NotebookRepository,
+    notebookId: String,
     objects: PageObjects,
     scale: Float,
     includeTapes: Boolean,
   ) {
+    // Images & SVG Graphics (drawn underneath foreground annotations)
+    for (img in objects.images) {
+      val file = repository.getMediaFile(notebookId, img.fileName)
+      if (!file.exists()) continue
+      val dst = RectF(
+        img.x * scale,
+        img.y * scale,
+        (img.x + img.widthDp) * scale,
+        (img.y + img.heightDp) * scale,
+      )
+      canvas.withSave {
+        if (img.rotationDegrees != 0f) {
+          rotate(img.rotationDegrees, dst.centerX(), dst.centerY())
+        }
+        if (img.isSvg) {
+          val svg = runCatching { file.readText() }.getOrNull()
+          if (!svg.isNullOrBlank()) {
+            SvgRenderer.renderToCanvas(this, svg, dst)
+          }
+        } else {
+          val bmp = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+          if (bmp != null) {
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+              alpha = (img.opacity * 255).roundToInt().coerceIn(10, 255)
+            }
+            drawBitmap(bmp, null, dst, paint)
+            bmp.recycle()
+          }
+        }
+      }
+    }
+
     // Shapes
     for (s in objects.shapes) {
       val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -322,20 +579,24 @@ object PdfHelper {
         color = s.strokeColorHex.toInt()
         strokeWidth = s.strokeWidthDp * scale
         strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
       }
       val x1 = s.x1 * scale
       val y1 = s.y1 * scale
       val x2 = s.x2 * scale
       val y2 = s.y2 * scale
+      val left = minOf(x1, x2)
+      val top = minOf(y1, y2)
+      val right = maxOf(x1, x2)
+      val bottom = maxOf(y1, y2)
+      val rect = RectF(left, top, right, bottom)
       when (s.type) {
         ShapeType.LINE -> canvas.drawLine(x1, y1, x2, y2, strokePaint)
         ShapeType.RECTANGLE -> {
-          val rect = RectF(minOf(x1, x2), minOf(y1, y2), maxOf(x1, x2), maxOf(y1, y2))
           canvas.drawRect(rect, fillPaint)
           canvas.drawRect(rect, strokePaint)
         }
         ShapeType.CIRCLE -> {
-          val rect = RectF(minOf(x1, x2), minOf(y1, y2), maxOf(x1, x2), maxOf(y1, y2))
           canvas.drawOval(rect, fillPaint)
           canvas.drawOval(rect, strokePaint)
         }
@@ -350,6 +611,78 @@ object PdfHelper {
             lineTo((x2 - headLen * cos(angle + 0.45)).toFloat(), (y2 - headLen * sin(angle + 0.45)).toFloat())
           }
           canvas.drawPath(p, strokePaint)
+        }
+        ShapeType.TRIANGLE -> {
+          val p = Path().apply {
+            moveTo((left + right) / 2f, top)
+            lineTo(right, bottom)
+            lineTo(left, bottom)
+            close()
+          }
+          canvas.drawPath(p, fillPaint)
+          canvas.drawPath(p, strokePaint)
+        }
+        ShapeType.DIAMOND -> {
+          val p = Path().apply {
+            moveTo((left + right) / 2f, top)
+            lineTo(right, (top + bottom) / 2f)
+            lineTo((left + right) / 2f, bottom)
+            lineTo(left, (top + bottom) / 2f)
+            close()
+          }
+          canvas.drawPath(p, fillPaint)
+          canvas.drawPath(p, strokePaint)
+        }
+        ShapeType.CALLOUT -> {
+          val bubbleBottom = bottom - rect.height() * 0.22f
+          val bubble = RectF(left, top, right, bubbleBottom.coerceAtLeast(top + 8f))
+          canvas.drawRoundRect(bubble, 12f * scale, 12f * scale, fillPaint)
+          canvas.drawRoundRect(bubble, 12f * scale, 12f * scale, strokePaint)
+          val tail = Path().apply {
+            moveTo(left + rect.width() * 0.2f, bubble.bottom)
+            lineTo(left + rect.width() * 0.14f, bottom)
+            lineTo(left + rect.width() * 0.36f, bubble.bottom)
+          }
+          canvas.drawPath(tail, fillPaint)
+          canvas.drawPath(tail, strokePaint)
+        }
+        ShapeType.BRACKET -> {
+          val p = Path().apply {
+            val arm = minOf(18f * scale, rect.width() * 0.35f)
+            moveTo(right, top)
+            lineTo(left, top)
+            lineTo(left, bottom)
+            lineTo(right, bottom)
+            if (arm > 0f) {
+              moveTo(left, (top + bottom) / 2f)
+              lineTo((left - arm).coerceAtLeast(0f), (top + bottom) / 2f)
+            }
+          }
+          canvas.drawPath(p, strokePaint)
+        }
+        ShapeType.COORDINATE_AXES -> {
+          val cx = (left + right) / 2f
+          val cy = (top + bottom) / 2f
+          canvas.drawLine(left, cy, right, cy, strokePaint)
+          canvas.drawLine(cx, bottom, cx, top, strokePaint)
+          val ah = 8f * scale
+          canvas.drawLine(right, cy, right - ah, cy - ah * 0.6f, strokePaint)
+          canvas.drawLine(right, cy, right - ah, cy + ah * 0.6f, strokePaint)
+          canvas.drawLine(cx, top, cx - ah * 0.6f, top + ah, strokePaint)
+          canvas.drawLine(cx, top, cx + ah * 0.6f, top + ah, strokePaint)
+        }
+        ShapeType.POLYGON -> {
+          if (s.points.size >= 3) {
+            val p = Path()
+            s.points.forEachIndexed { idx, np ->
+              val px = left + np.x * rect.width()
+              val py = top + np.y * rect.height()
+              if (idx == 0) p.moveTo(px, py) else p.lineTo(px, py)
+            }
+            p.close()
+            canvas.drawPath(p, fillPaint)
+            canvas.drawPath(p, strokePaint)
+          }
         }
       }
     }
@@ -383,7 +716,13 @@ object PdfHelper {
             canvas.withSave {
               clipRect(rect)
               translate(rect.left + 6f * scale, rect.top + 6f * scale)
-              val layout = StaticLayout.Builder.obtain(txt, 0, txt.length, cellTextPaint, (cw - 12f * scale).roundToInt().coerceAtLeast(10)).build()
+              val layout = StaticLayout.Builder.obtain(
+                txt,
+                0,
+                txt.length,
+                cellTextPaint,
+                (cw - 12f * scale).roundToInt().coerceAtLeast(10),
+              ).build()
               layout.draw(this)
             }
           }
@@ -396,6 +735,12 @@ object PdfHelper {
       val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = tb.textColorHex.toInt()
         textSize = tb.fontSizeSp * scale
+        if (!tb.customFontFileName.isNullOrBlank()) {
+          val ff = File(repository.getFontDir(), tb.customFontFileName)
+          if (ff.exists()) {
+            runCatching { typeface = android.graphics.Typeface.createFromFile(ff) }
+          }
+        }
       }
       val w = (tb.widthDp * scale).roundToInt().coerceAtLeast(40)
       val layout = StaticLayout.Builder.obtain(tb.text, 0, tb.text.length, tp, w).build()

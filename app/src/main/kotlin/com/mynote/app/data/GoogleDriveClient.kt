@@ -16,6 +16,7 @@ data class DriveBackupFile(
   val name: String,
   val modifiedTime: String,
   val sizeBytes: Long,
+  val mimeType: String = "application/zip",
 )
 
 /**
@@ -233,6 +234,107 @@ object GoogleDriveClient {
     var conn: HttpURLConnection? = null
     try {
       conn = (URL("$DRIVE_FILES_URL/$fileId?alt=media").openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 20_000
+        readTimeout = 120_000
+        setRequestProperty("Authorization", "Bearer $cleanToken")
+      }
+      val code = conn.responseCode
+      if (code !in 200..299) {
+        val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        return@withContext Result.failure(RuntimeException(formatDriveError(err, code)))
+      }
+      targetFile.parentFile?.mkdirs()
+      conn.inputStream.buffered().use { input ->
+        targetFile.outputStream().use { output ->
+          input.copyTo(output, bufferSize = 32 * 1024)
+        }
+      }
+      Result.success(targetFile)
+    } catch (e: Exception) {
+      if (targetFile.exists()) targetFile.delete()
+      Result.failure(e)
+    } finally {
+      conn?.disconnect()
+    }
+  }
+
+  /**
+   * Lists Google Docs, Google Slides, and PDFs in the user's Drive so they can be imported as
+   * MyNote PDF notebooks.
+   */
+  suspend fun listImportableDocuments(accessToken: String): Result<List<DriveBackupFile>> =
+    withContext(Dispatchers.IO) {
+      val cleanToken = accessToken.trim()
+      if (cleanToken.isBlank()) {
+        return@withContext Result.failure(IllegalStateException("Google Drive アクセストークンが未設定です。"))
+      }
+      var conn: HttpURLConnection? = null
+      try {
+        val q = "(mimeType='application/pdf' or mimeType='application/vnd.google-apps.document' or mimeType='application/vnd.google-apps.presentation') and trashed=false"
+        val encodedQ = URLEncoder.encode(q, "UTF-8")
+        val url = "$DRIVE_FILES_URL?q=$encodedQ&orderBy=modifiedTime%20desc&fields=files(id,name,modifiedTime,size,mimeType)&pageSize=30"
+        conn = (URL(url).openConnection() as HttpURLConnection).apply {
+          requestMethod = "GET"
+          connectTimeout = 15_000
+          readTimeout = 20_000
+          setRequestProperty("Authorization", "Bearer $cleanToken")
+        }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val resp = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        if (code !in 200..299) {
+          return@withContext Result.failure(RuntimeException(formatDriveError(resp, code)))
+        }
+        val arr = JSONObject(resp).optJSONArray("files") ?: JSONArray()
+        val items = buildList {
+          for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id")
+            if (!isValidDriveFileId(id)) continue
+            add(
+              DriveBackupFile(
+                id = id,
+                name = obj.optString("name", "document.pdf"),
+                modifiedTime = obj.optString("modifiedTime"),
+                sizeBytes = obj.optString("size").toLongOrNull() ?: 0L,
+                mimeType = obj.optString("mimeType", "application/pdf"),
+              ),
+            )
+          }
+        }
+        Result.success(items)
+      } catch (e: Exception) {
+        Result.failure(e)
+      } finally {
+        conn?.disconnect()
+      }
+    }
+
+  /**
+   * Downloads a PDF directly or exports Google Docs / Google Slides as PDF via Drive API v3.
+   */
+  suspend fun exportOrDownloadAsPdf(
+    accessToken: String,
+    file: DriveBackupFile,
+    targetFile: File,
+  ): Result<File> = withContext(Dispatchers.IO) {
+    val cleanToken = accessToken.trim()
+    if (cleanToken.isBlank()) {
+      return@withContext Result.failure(IllegalStateException("Google Drive アクセストークンが未設定です。"))
+    }
+    if (!isValidDriveFileId(file.id)) {
+      return@withContext Result.failure(IllegalArgumentException("無効なGoogle DriveファイルIDです。"))
+    }
+    val isGoogleWorkspaceDoc = file.mimeType.startsWith("application/vnd.google-apps.")
+    val url = if (isGoogleWorkspaceDoc) {
+      "$DRIVE_FILES_URL/${file.id}/export?mimeType=application%2Fpdf"
+    } else {
+      "$DRIVE_FILES_URL/${file.id}?alt=media"
+    }
+    var conn: HttpURLConnection? = null
+    try {
+      conn = (URL(url).openConnection() as HttpURLConnection).apply {
         requestMethod = "GET"
         connectTimeout = 20_000
         readTimeout = 120_000

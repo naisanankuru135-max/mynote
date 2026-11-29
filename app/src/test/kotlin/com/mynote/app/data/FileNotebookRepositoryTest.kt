@@ -277,4 +277,37 @@ class FileNotebookRepositoryTest {
     assertEquals("ya29.drive-secret-token", loaded.googleDriveAccessToken)
     assertEquals(customColors, loaded.recentPenColors)
   }
+
+  @Test
+  fun v2Features_nestedFolders_tags_stamps_stats_and_quickStart() = runTest {
+    val repo = FileNotebookRepository(tempFolder.newFolder("mynote_v2_features"))
+
+    val sample = repo.createQuickStartSampleNotebookIfNeeded()
+    assertNotNull(sample)
+    assertTrue(sample!!.tags.contains("ガイド"))
+
+    val parent = repo.createFolder("大学", 0xFF0F766E)
+    val child = repo.createFolder("微分積分", 0xFF3949AB, parentId = parent.id)
+    assertEquals(parent.id, child.parentId)
+
+    repo.updateNotebookTags(sample.id, listOf("数学/微積", "ガイド"))
+    assertEquals(listOf("数学/微積", "ガイド"), repo.notebooks.first().first { it.id == sample.id }.tags)
+
+    val stamp = CustomStamp(name = "星印", svgContent = "<svg viewBox='0 0 24 24'><circle cx='12' cy='12' r='8'/></svg>")
+    repo.saveCustomStamps(listOf(stamp))
+    assertEquals(1, repo.loadCustomStamps().size)
+
+    repo.recordStudyActivity(strokesDelta = 15, focusMinutesDelta = 25, tapeReviewsDelta = 3)
+    val stats = repo.loadStudyStats()
+    assertEquals(1, stats.size)
+    assertEquals(15, stats.first().strokeCount)
+    assertEquals(25, stats.first().focusMinutes)
+    assertEquals(3, stats.first().tapeReviewCount)
+
+    // Markdown export preserves headers and content
+    val doc = repo.loadNotebookDocument(sample.id)!!
+    val md = PdfHelper.exportNotebookToMarkdown(repo, doc)
+    assertTrue(md.contains("# Quick Start Guide"))
+    assertTrue(md.contains("暗記テープ"))
+  }
 }

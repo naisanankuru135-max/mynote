@@ -1,6 +1,7 @@
 package com.mynote.app.ui.editor
 
 import android.graphics.Bitmap
+import android.graphics.RectF
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -13,19 +14,24 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import com.mynote.app.data.NotebookMode
 import com.mynote.app.data.PageMargin
 import com.mynote.app.data.PaperTemplate
+import com.mynote.app.data.PaperTexture
+import com.mynote.app.data.SvgRenderer
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /**
  * Vector background renderer for finite [NotebookMode.PAGED] sheets (including imported PDFs
- * with expandable/trimmable [PageMargin]) and unbounded [NotebookMode.INFINITE] canvases.
+ * with expandable/trimmable [PageMargin], paper textures, custom SVG templates, and new template
+ * layouts) and unbounded [NotebookMode.INFINITE] canvases.
  */
 @Composable
 fun PaperBackgroundCanvas(
@@ -38,10 +44,12 @@ fun PaperBackgroundCanvas(
   pdfBitmap: Bitmap?,
   smartInversion: Boolean,
   modifier: Modifier = Modifier,
+  paperBackgroundColorHex: Long = 0xFFFFFEFBL,
+  paperTexture: PaperTexture = PaperTexture.PLAIN,
+  customSvgTemplate: String? = null,
 ) {
   val pdfImageBitmap = remember(pdfBitmap) { pdfBitmap?.asImageBitmap() }
   val smartInvertFilter = remember {
-    // Invert lightness while preserving gentle contrast for eye protection
     ColorFilter.colorMatrix(
       ColorMatrix(
         floatArrayOf(
@@ -57,11 +65,25 @@ fun PaperBackgroundCanvas(
   Canvas(modifier = modifier.fillMaxSize()) {
     val density = this.density
     val scale = camera.zoom * density
-    val effectiveDark = if (smartInversion) !template.isDark else template.isDark
+    val effectiveDark = if (smartInversion) {
+      !(template.isDark || paperTexture == PaperTexture.CHALKBOARD)
+    } else {
+      template.isDark || paperTexture == PaperTexture.CHALKBOARD
+    }
 
     val deskColor = if (effectiveDark) Color(0xFF121417) else Color(0xFFE7EAEE)
-    val paperColor = if (effectiveDark) Color(0xFF1D2026) else Color(0xFFFFFEFB)
-    val lineColor = if (effectiveDark) Color(0xFF333944) else Color(0xFFD5DCE4)
+    val paperColor = when {
+      effectiveDark && paperTexture == PaperTexture.CHALKBOARD -> Color(0xFF1E3A2F)
+      effectiveDark -> Color(0xFF1D2026)
+      paperTexture == PaperTexture.CREAM -> Color(0xFFFDF6E3)
+      paperTexture == PaperTexture.CRAFT -> Color(0xFFF3E1C8)
+      else -> Color(paperBackgroundColorHex)
+    }
+    val lineColor = when {
+      effectiveDark -> Color(0xFF475569).copy(alpha = 0.7f)
+      paperTexture == PaperTexture.CRAFT -> Color(0xFFC5A888)
+      else -> Color(0xFFD5DCE4)
+    }
     val accentLineColor = if (effectiveDark) Color(0xFF8E4D58) else Color(0xFFE58A94)
 
     if (mode == NotebookMode.INFINITE) {
@@ -97,6 +119,23 @@ fun PaperBackgroundCanvas(
         right = topLeft.x + sheetSize.width,
         bottom = topLeft.y + sheetSize.height,
       ) {
+        if (paperTexture == PaperTexture.PAPER_GRAIN || paperTexture == PaperTexture.CRAFT) {
+          val grainStep = 28f * scale
+          if (grainStep >= 8f) {
+            var gy = topLeft.y
+            var toggle = false
+            while (gy < topLeft.y + sheetSize.height) {
+              var gx = topLeft.x + if (toggle) grainStep * 0.5f else 0f
+              while (gx < topLeft.x + sheetSize.width) {
+                drawCircle(Color.Black.copy(alpha = 0.03f), radius = 1f * density, center = Offset(gx, gy))
+                gx += grainStep
+              }
+              toggle = !toggle
+              gy += grainStep
+            }
+          }
+        }
+
         if (pdfImageBitmap != null) {
           val dstLeft = (topLeft.x + pageMargin.leftDp * scale).roundToInt()
           val dstTop = (topLeft.y + pageMargin.topDp * scale).roundToInt()
@@ -108,6 +147,14 @@ fun PaperBackgroundCanvas(
             dstSize = IntSize(dstW, dstH),
             colorFilter = if (smartInversion) smartInvertFilter else null,
           )
+        } else if (!customSvgTemplate.isNullOrBlank()) {
+          val dstRect = RectF(
+            topLeft.x,
+            topLeft.y,
+            topLeft.x + sheetSize.width,
+            topLeft.y + sheetSize.height,
+          )
+          SvgRenderer.renderToCanvas(drawContext.canvas.nativeCanvas, customSvgTemplate, dstRect)
         } else {
           drawPagedPattern(
             template = template,
@@ -133,10 +180,10 @@ private fun DrawScope.drawInfinitePattern(
 ) {
   if (template == PaperTemplate.BLANK) return
   val spacingDp = when (template) {
-    PaperTemplate.RULED -> 32f
+    PaperTemplate.RULED, PaperTemplate.PLANNER -> 32f
     PaperTemplate.GRID, PaperTemplate.DARK_GRID -> 24f
     PaperTemplate.DOT -> 24f
-    PaperTemplate.CORNELL -> 28f
+    PaperTemplate.CORNELL, PaperTemplate.TWO_COLUMN -> 28f
     PaperTemplate.BLANK -> return
   }
 
@@ -150,7 +197,7 @@ private fun DrawScope.drawInfinitePattern(
   val strokeWidth = (1f).coerceAtLeast(0.75f * scale.coerceAtMost(1.5f))
 
   when (template) {
-    PaperTemplate.RULED, PaperTemplate.CORNELL -> {
+    PaperTemplate.RULED, PaperTemplate.CORNELL, PaperTemplate.TWO_COLUMN, PaperTemplate.PLANNER -> {
       var lineStep = 1
       while ((endY - startY) / lineStep > 160) lineStep *= 2
       for (yIdx in startY..endY step lineStep) {
@@ -160,6 +207,9 @@ private fun DrawScope.drawInfinitePattern(
       if (template == PaperTemplate.CORNELL) {
         val cueX = 180f * scale + camera.panX
         drawLine(accentLineColor, Offset(cueX, 0f), Offset(cueX, size.height), strokeWidth = strokeWidth * 1.4f)
+      } else if (template == PaperTemplate.TWO_COLUMN) {
+        val midX = 397f * scale + camera.panX
+        drawLine(accentLineColor, Offset(midX, 0f), Offset(midX, size.height), strokeWidth = strokeWidth * 1.4f)
       }
     }
     PaperTemplate.GRID, PaperTemplate.DARK_GRID -> {
@@ -266,6 +316,37 @@ private fun DrawScope.drawPagedPattern(
       drawLine(accentLineColor, Offset(origin.x, headerY), Offset(right, headerY), strokeWidth = strokeWidth * 1.5f)
       drawLine(accentLineColor, Offset(origin.x, summaryY), Offset(right, summaryY), strokeWidth = strokeWidth * 1.5f)
       drawLine(accentLineColor, Offset(cueX, headerY), Offset(cueX, summaryY), strokeWidth = strokeWidth * 1.5f)
+    }
+    PaperTemplate.TWO_COLUMN -> {
+      val headerY = origin.y + 84f * scale
+      val centerX = origin.x + (pageWidthDp * 0.5f) * scale
+      drawLine(accentLineColor, Offset(origin.x, headerY), Offset(right, headerY), strokeWidth = strokeWidth * 1.5f)
+      drawLine(accentLineColor, Offset(centerX, headerY), Offset(centerX, bottom - 32f * scale), strokeWidth = strokeWidth * 1.5f)
+      var y = 112f
+      while (y < pageHeightDp - 36f) {
+        val sy = origin.y + y * scale
+        drawLine(lineColor, Offset(origin.x + 20f * scale, sy), Offset(right - 20f * scale, sy), strokeWidth = strokeWidth)
+        y += 28f
+      }
+    }
+    PaperTemplate.PLANNER -> {
+      val headerY = origin.y + 90f * scale
+      val splitX = origin.x + (pageWidthDp * 0.42f) * scale
+      drawLine(accentLineColor, Offset(origin.x, headerY), Offset(right, headerY), strokeWidth = strokeWidth * 1.5f)
+      drawLine(accentLineColor, Offset(splitX, headerY), Offset(splitX, bottom), strokeWidth = strokeWidth * 1.5f)
+      var y = 124f
+      while (y < pageHeightDp - 28f) {
+        val sy = origin.y + y * scale
+        drawLine(lineColor, Offset(origin.x + 24f * scale, sy), Offset(splitX - 16f * scale, sy), strokeWidth = strokeWidth)
+        drawRect(
+          color = lineColor,
+          topLeft = Offset(origin.x + 24f * scale, sy - 16f * scale),
+          size = Size(12f * scale, 12f * scale),
+          style = ComposeStroke(width = strokeWidth),
+        )
+        drawLine(lineColor, Offset(splitX + 16f * scale, sy), Offset(right - 20f * scale, sy), strokeWidth = strokeWidth)
+        y += 34f
+      }
     }
     PaperTemplate.BLANK -> Unit
   }

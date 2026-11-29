@@ -1,0 +1,1039 @@
+package com.mynote.app.ui.editor
+
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.RotateRight
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FindReplace
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RestoreFromTrash
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withSave
+import androidx.ink.authoring.compose.InProgressStrokes
+import androidx.ink.brush.Brush
+import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
+import androidx.ink.strokes.Stroke
+import com.mynote.app.data.ClipboardEntry
+import com.mynote.app.data.CustomStamp
+import com.mynote.app.data.CustomTemplateItem
+import com.mynote.app.data.EraserMode
+import com.mynote.app.data.FingerTouchMode
+import com.mynote.app.data.NotebookMeta
+import com.mynote.app.data.PageLayoutMode
+import com.mynote.app.data.PageMeta
+import com.mynote.app.data.PaperTemplate
+import com.mynote.app.data.PaperTexture
+import com.mynote.app.data.PAPER_BG_COLOR_PRESETS
+import com.mynote.app.data.TimedStroke
+import com.mynote.app.data.ToolbarPosition
+import kotlinx.coroutines.delay
+import java.net.URLEncoder
+import kotlin.math.roundToInt
+
+/**
+ * Page Overview Grid + Soft-Delete Restore + Reorder + Jump-to-Page (Spec Item 8).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PageOverviewSheet(
+  pages: List<PageMeta>,
+  deletedPages: List<PageMeta>,
+  currentPageIndex: Int,
+  onDismiss: () -> Unit,
+  onSelectPage: (Int) -> Unit,
+  onDuplicatePage: (Int) -> Unit,
+  onRotatePage: (Int) -> Unit,
+  onReorderPage: (Int, Int) -> Unit,
+  onDeletePage: (Int) -> Unit,
+  onRestoreDeletedPage: (String) -> Unit,
+) {
+  var jumpInput by remember { mutableStateOf("") }
+
+  ModalBottomSheet(onDismissRequest = onDismiss) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 18.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Text("ページ一覧 (${pages.size}P)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        OutlinedTextField(
+          value = jumpInput,
+          onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) jumpInput = it },
+          placeholder = { Text("1〜${pages.size}") },
+          singleLine = true,
+          modifier = Modifier.width(88.dp),
+        )
+        FilledTonalButton(
+          enabled = jumpInput.toIntOrNull()?.let { it in 1..pages.size } == true,
+          onClick = {
+            jumpInput.toIntOrNull()?.let { p ->
+              onSelectPage(p - 1)
+              onDismiss()
+            }
+          },
+        ) { Text("移動") }
+      }
+
+      LazyVerticalGrid(
+        columns = GridCells.Adaptive(minSize = 148.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(max = 360.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        itemsIndexed(pages, key = { _, p -> p.id }) { idx, page ->
+          val isCurrent = idx == currentPageIndex
+          Surface(
+            onClick = {
+              onSelectPage(idx)
+              onDismiss()
+            },
+            shape = RoundedCornerShape(12.dp),
+            color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+            border = if (isCurrent) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+          ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = if (page.isCoverPage) "表紙 (0P)" else "P.${idx + 1}",
+                  fontWeight = FontWeight.Bold,
+                  style = MaterialTheme.typography.labelLarge,
+                )
+                if (page.rotationDegrees != 0) {
+                  Text("${page.rotationDegrees}°", style = MaterialTheme.typography.labelSmall)
+                }
+              }
+              Text(
+                text = if (page.pdfPageIndex != null) "PDFページ" else (page.templateOverride?.displayName ?: "通常ページ"),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                IconButton(
+                  enabled = idx > 0,
+                  onClick = { onReorderPage(idx, idx - 1) },
+                  modifier = Modifier.size(28.dp),
+                ) { Icon(Icons.Default.ChevronLeft, contentDescription = "左へ移動", modifier = Modifier.size(16.dp)) }
+                IconButton(
+                  enabled = idx < pages.lastIndex,
+                  onClick = { onReorderPage(idx, idx + 1) },
+                  modifier = Modifier.size(28.dp),
+                ) { Icon(Icons.Default.ChevronRight, contentDescription = "右へ移動", modifier = Modifier.size(16.dp)) }
+                IconButton(onClick = { onDuplicatePage(idx) }, modifier = Modifier.size(28.dp)) {
+                  Icon(Icons.Default.ContentCopy, contentDescription = "複製", modifier = Modifier.size(15.dp))
+                }
+                if (isCurrent) {
+                  IconButton(onClick = { onRotatePage(idx) }, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "90度回転", modifier = Modifier.size(16.dp))
+                  }
+                }
+                IconButton(
+                  enabled = pages.size > 1,
+                  onClick = { onDeletePage(idx) },
+                  modifier = Modifier.size(28.dp),
+                ) { Icon(Icons.Default.Delete, contentDescription = "削除", modifier = Modifier.size(15.dp)) }
+              }
+            }
+          }
+        }
+      }
+
+      if (deletedPages.isNotEmpty()) {
+        HorizontalDivider()
+        Text("削除されたページ（ゴミ箱: ${deletedPages.size}件）", style = MaterialTheme.typography.labelLarge)
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          deletedPages.forEachIndexed { idx, dp ->
+            FilledTonalButton(onClick = { onRestoreDeletedPage(dp.id) }) {
+              Icon(Icons.Default.RestoreFromTrash, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("削除ページ #${idx + 1} 復元")
+            }
+          }
+        }
+      }
+
+      Spacer(Modifier.height(12.dp))
+    }
+  }
+}
+
+/**
+ * In-Notebook Text, Handwriting-Index, & Transcript Search + Bulk Replace Sheet (Spec Item 13).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun InNoteSearchSheet(
+  results: List<InNoteSearchHit>,
+  onSearch: (String) -> Unit,
+  onReplaceAll: (find: String, replace: String) -> Unit,
+  onJumpToPage: (Int) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var query by remember { mutableStateOf("") }
+  var replaceWith by remember { mutableStateOf("") }
+
+  ModalBottomSheet(onDismissRequest = onDismiss) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 20.dp, vertical = 10.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Text("ノート内検索 ＆ 一括置換", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+          value = query,
+          onValueChange = {
+            query = it
+            onSearch(it)
+          },
+          label = { Text("検索ワード（手書き認識・テキスト・音声含む）") },
+          singleLine = true,
+          modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = { onSearch(query) }) {
+          Icon(Icons.Default.Search, contentDescription = "検索")
+        }
+      }
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+          value = replaceWith,
+          onValueChange = { replaceWith = it },
+          label = { Text("置換後の文字列") },
+          singleLine = true,
+          modifier = Modifier.weight(1f),
+        )
+        FilledTonalButton(
+          enabled = query.isNotBlank(),
+          onClick = { onReplaceAll(query, replaceWith) },
+        ) {
+          Icon(Icons.Default.FindReplace, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("一括置換")
+        }
+      }
+
+      Text("一致結果: ${results.size}件", style = MaterialTheme.typography.labelLarge)
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(max = 260.dp)
+          .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        results.forEach { hit ->
+          Surface(
+            onClick = {
+              onJumpToPage(hit.pageIndex)
+              onDismiss()
+            },
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(modifier = Modifier.padding(10.dp)) {
+              Text("P.${hit.pageIndex + 1} ・ ${hit.sourceLabel}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+              Text(hit.snippet, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+          }
+        }
+      }
+      Spacer(Modifier.height(12.dp))
+    }
+  }
+}
+
+/**
+ * Gemini Image Generation (Nano Banana), Sketch-to-Illustration, SVG Diagrams, Paper Templates,
+ * and Quiz/Anki CSV Generator (Spec Items 24 & 31).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun GeminiStudioSheet(
+  hasApiKey: Boolean,
+  aiBusy: Boolean,
+  aiResponseText: String?,
+  hasQuizCsv: Boolean,
+  onDismiss: () -> Unit,
+  onGenerateImage: (String) -> Unit,
+  onPolishSketch: (String) -> Unit,
+  onGenerateSvgDiagram: (String) -> Unit,
+  onGenerateSvgTemplate: (String) -> Unit,
+  onGenerateQuiz: () -> Unit,
+  onExportQuizCsv: () -> Unit,
+) {
+  var prompt by remember { mutableStateOf("") }
+
+  ModalBottomSheet(onDismissRequest = onDismiss) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
+        .padding(horizontal = 20.dp, vertical = 10.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Text("Gemini AI スタジオ（画像・SVG・暗記クイズ）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      if (!hasApiKey) {
+        Text(
+          "ホーム右上の⚙設定から Gemini API キーを登録してください。",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.error,
+        )
+      }
+
+      OutlinedTextField(
+        value = prompt,
+        onValueChange = { prompt = it },
+        label = { Text("生成したいイラスト・図解・用紙テンプレートの内容") },
+        placeholder = { Text("例: 細胞分裂の図解 / かわいい勉強ステッカー / 英語単語帳テンプレート") },
+        minLines = 2,
+        modifier = Modifier.fillMaxWidth(),
+      )
+
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        Button(
+          enabled = hasApiKey && !aiBusy && prompt.isNotBlank(),
+          onClick = { onGenerateImage(prompt) },
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("AI画像生成")
+        }
+        FilledTonalButton(
+          enabled = hasApiKey && !aiBusy,
+          onClick = { onPolishSketch(prompt.ifBlank { "手書き図を綺麗な解説イラストに" }) },
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("ラフ清書")
+        }
+      }
+
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        FilledTonalButton(
+          enabled = hasApiKey && !aiBusy && prompt.isNotBlank(),
+          onClick = { onGenerateSvgDiagram(prompt) },
+          modifier = Modifier.weight(1f),
+        ) { Text("SVG図解生成") }
+        OutlinedButton(
+          enabled = hasApiKey && !aiBusy && prompt.isNotBlank(),
+          onClick = { onGenerateSvgTemplate(prompt) },
+          modifier = Modifier.weight(1f),
+        ) { Text("SVG用紙生成") }
+      }
+
+      HorizontalDivider()
+      Text("暗記テープ＆ページからクイズ自動生成", style = MaterialTheme.typography.labelLarge)
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        Button(
+          enabled = hasApiKey && !aiBusy,
+          onClick = onGenerateQuiz,
+          modifier = Modifier.weight(1f),
+        ) { Text("一問一答＆Anki生成") }
+        if (hasQuizCsv) {
+          FilledTonalButton(onClick = onExportQuizCsv) {
+            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Anki CSV")
+          }
+        }
+      }
+
+      if (aiBusy) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+          Text("Gemini 生成中...", style = MaterialTheme.typography.bodySmall)
+        }
+      }
+
+      if (!aiResponseText.isNullOrBlank()) {
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = MaterialTheme.colorScheme.surfaceVariant,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(aiResponseText, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+        }
+      }
+      Spacer(Modifier.height(14.dp))
+    }
+  }
+}
+
+/**
+ * Interactive Handwriting Timelapse Playback + GIF/MP4 Export Sheet (Spec Item 34).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TimelapseSheet(
+  pageWidthDp: Float,
+  pageHeightDp: Float,
+  strokes: List<TimedStroke>,
+  onExportGif: () -> Unit,
+  onExportMp4: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val ordered = remember(strokes) { strokes.sortedBy { it.timestampMs } }
+  var progressCount by remember { mutableIntStateOf(ordered.size) }
+  var isPlaying by remember { mutableStateOf(false) }
+  var speedMultiplier by remember { mutableFloatStateOf(2f) }
+  val renderer = remember { CanvasStrokeRenderer.create() }
+
+  LaunchedEffect(isPlaying, ordered.size, speedMultiplier) {
+    if (!isPlaying || ordered.isEmpty()) return@LaunchedEffect
+    if (progressCount >= ordered.size) progressCount = 0
+    while (isPlaying && progressCount < ordered.size) {
+      val step = speedMultiplier.roundToInt().coerceIn(1, 5)
+      progressCount = (progressCount + step).coerceAtMost(ordered.size)
+      delay(65L)
+    }
+    if (progressCount >= ordered.size) isPlaying = false
+  }
+
+  ModalBottomSheet(onDismissRequest = onDismiss) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 20.dp, vertical = 10.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Text("手書きタイムラプス再生 ＆ 動画書き出し (${ordered.size}画)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+      Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0xFFFFFEFB),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(220.dp),
+      ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+          val scale = minOf(size.width / pageWidthDp.coerceAtLeast(1f), size.height / pageHeightDp.coerceAtLeast(1f))
+          val matrix = android.graphics.Matrix().apply {
+            setScale(scale, scale)
+            postTranslate((size.width - pageWidthDp * scale) / 2f, (size.height - pageHeightDp * scale) / 2f)
+          }
+          val nc = drawContext.canvas.nativeCanvas
+          for (i in 0 until progressCount.coerceIn(0, ordered.size)) {
+            nc.withSave {
+              concat(matrix)
+              renderer.draw(canvas = this, stroke = ordered[i].stroke, strokeToScreenTransform = matrix)
+            }
+          }
+        }
+      }
+
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        IconButton(onClick = { isPlaying = !isPlaying }) {
+          Icon(if (isPlaying) Icons.Default.Stop else Icons.Default.PlayArrow, contentDescription = null)
+        }
+        Slider(
+          value = progressCount.toFloat(),
+          onValueChange = {
+            isPlaying = false
+            progressCount = it.roundToInt()
+          },
+          valueRange = 0f..ordered.size.coerceAtLeast(1).toFloat(),
+          modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = { speedMultiplier = if (speedMultiplier >= 4f) 1f else speedMultiplier * 2f }) {
+          Text("${speedMultiplier.toInt()}x")
+        }
+      }
+
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        Button(
+          enabled = ordered.isNotEmpty(),
+          onClick = { onDismiss(); onExportGif() },
+          modifier = Modifier.weight(1f),
+        ) { Text("GIF書き出し") }
+        FilledTonalButton(
+          enabled = ordered.isNotEmpty(),
+          onClick = { onDismiss(); onExportMp4() },
+          modifier = Modifier.weight(1f),
+        ) { Text("MP4動画書き出し") }
+      }
+      Spacer(Modifier.height(12.dp))
+    }
+  }
+}
+
+/**
+ * Floating Magnified Zoom Writing Box with auto-advance on right margin (Spec Item 11).
+ */
+@Composable
+fun ZoomWritingBoxOverlay(
+  worldRect: Rect,
+  currentBrush: Brush,
+  existingStrokes: List<TimedStroke>,
+  strokeRenderer: CanvasStrokeRenderer,
+  onStrokesFinished: (List<Stroke>) -> Unit,
+  onAdvanceRight: () -> Unit,
+  onCarriageReturn: () -> Unit,
+  onMoveTarget: (Float, Float) -> Unit,
+  onClose: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  var boxWidthPx by remember { mutableFloatStateOf(1f) }
+
+  Surface(
+    modifier = modifier
+      .fillMaxWidth()
+      .padding(horizontal = 14.dp, vertical = 10.dp),
+    shape = RoundedCornerShape(18.dp),
+    tonalElevation = 8.dp,
+    shadowElevation = 8.dp,
+    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+  ) {
+    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text("拡大鏡（右端に書くと自動送り）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+          TextButton(onClick = { onMoveTarget(-40f, 0f) }) { Text("←") }
+          TextButton(onClick = { onMoveTarget(40f, 0f) }) { Text("→") }
+          TextButton(onClick = onAdvanceRight) { Text("送り") }
+          TextButton(onClick = onCarriageReturn) { Text("改行") }
+          IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
+            Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(16.dp))
+          }
+        }
+      }
+
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(155.dp)
+          .clip(RoundedCornerShape(12.dp))
+          .background(Color(0xFFFFFEFB))
+          .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+      ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+          boxWidthPx = size.width.coerceAtLeast(1f)
+          val zoom = size.width / worldRect.width.coerceAtLeast(1f)
+          val m = android.graphics.Matrix().apply {
+            setScale(zoom, zoom)
+            postTranslate(-worldRect.left * zoom, -worldRect.top * zoom)
+          }
+          val nc = drawContext.canvas.nativeCanvas
+          existingStrokes.forEach { timed ->
+            nc.withSave {
+              concat(m)
+              strokeRenderer.draw(canvas = this, stroke = timed.stroke, strokeToScreenTransform = m)
+            }
+          }
+          // Right-edge 20% auto-advance indicator
+          val zoneX = size.width * 0.80f
+          drawRect(
+            color = Color(0xFF0F766E).copy(alpha = 0.08f),
+            topLeft = Offset(zoneX, 0f),
+            size = androidx.compose.ui.geometry.Size(size.width * 0.20f, size.height),
+          )
+        }
+
+        val scale = (boxWidthPx / worldRect.width.coerceAtLeast(1f)).coerceAtLeast(0.1f)
+        val screenToWorld = androidx.compose.ui.graphics.Matrix().apply {
+          translate(worldRect.left, worldRect.top)
+          scale(1f / scale, 1f / scale, 1f)
+        }
+        val identity = androidx.compose.ui.graphics.Matrix()
+        InProgressStrokes(
+          defaultBrush = currentBrush,
+          nextBrush = { currentBrush },
+          pointerEventToWorldTransform = screenToWorld,
+          strokeToWorldTransform = identity,
+          onStrokesFinished = { finished ->
+            onStrokesFinished(finished)
+            val hitsRightZone = finished.any { s ->
+              val box = s.shape.computeBoundingBox()
+              box != null && box.xMax >= worldRect.left + worldRect.width * 0.80f
+            }
+            if (hitsRightZone) onAdvanceRight()
+          },
+        )
+      }
+    }
+  }
+}
+
+/**
+ * In-App Google Search Side Panel WebView with instant Web Link Card & Snapshot Image insertion
+ * into the active notebook page (Spec Item 27).
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun InAppGoogleSearchPanel(
+  initialQuery: String,
+  onInsertLinkBookmark: (title: String, url: String) -> Unit,
+  onInsertScreenClip: (Bitmap) -> Unit,
+  onClose: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  var searchText by remember(initialQuery) { mutableStateOf(initialQuery) }
+  var webViewRef by remember { mutableStateOf<WebView?>(null) }
+  var currentUrl by remember { mutableStateOf("https://www.google.com/search?q=${URLEncoder.encode(initialQuery, "UTF-8")}") }
+  var currentTitle by remember { mutableStateOf(initialQuery.ifBlank { "Google検索" }) }
+
+  Surface(
+    modifier = modifier
+      .width(360.dp)
+      .fillMaxHeight(),
+    tonalElevation = 10.dp,
+    shadowElevation = 10.dp,
+    shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
+  ) {
+    Column(modifier = Modifier.fillMaxSize()) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        IconButton(onClick = { webViewRef?.goBack() }, modifier = Modifier.size(32.dp)) {
+          Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る", modifier = Modifier.size(18.dp))
+        }
+        IconButton(onClick = { webViewRef?.goForward() }, modifier = Modifier.size(32.dp)) {
+          Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "進む", modifier = Modifier.size(18.dp))
+        }
+        OutlinedTextField(
+          value = searchText,
+          onValueChange = { searchText = it },
+          singleLine = true,
+          placeholder = { Text("Google検索...") },
+          modifier = Modifier.weight(1f),
+        )
+        IconButton(
+          onClick = {
+            val url = "https://www.google.com/search?q=${URLEncoder.encode(searchText, "UTF-8")}"
+            currentUrl = url
+            webViewRef?.loadUrl(url)
+          },
+          modifier = Modifier.size(32.dp),
+        ) {
+          Icon(Icons.Default.Search, contentDescription = "検索", modifier = Modifier.size(18.dp))
+        }
+        IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+          Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(18.dp))
+        }
+      }
+
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 10.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        FilledTonalButton(
+          onClick = { onInsertLinkBookmark(currentTitle, currentUrl) },
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("URLカード貼付", style = MaterialTheme.typography.labelSmall)
+        }
+        FilledTonalButton(
+          onClick = {
+            val wv = webViewRef ?: return@FilledTonalButton
+            if (wv.width > 0 && wv.height > 0) {
+              val bmp = createBitmap(wv.width, wv.height)
+              val canvas = android.graphics.Canvas(bmp)
+              wv.draw(canvas)
+              onInsertScreenClip(bmp)
+              bmp.recycle()
+            }
+          },
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("画面貼付", style = MaterialTheme.typography.labelSmall)
+        }
+      }
+
+      AndroidView(
+        factory = { ctx ->
+          WebView(ctx).apply {
+            settings.javaScriptEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            webViewClient = object : WebViewClient() {
+              override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val url = request?.url?.toString().orEmpty()
+                return !url.startsWith("https://")
+              }
+
+              override fun onPageFinished(view: WebView?, url: String?) {
+                if (!url.isNullOrBlank()) currentUrl = url
+                view?.title?.takeIf { it.isNotBlank() }?.let { currentTitle = it }
+              }
+            }
+            loadUrl(currentUrl)
+            webViewRef = this
+          }
+        },
+        modifier = Modifier
+          .fillMaxWidth()
+          .weight(1f),
+      )
+    }
+  }
+}
+
+/**
+ * Full "More Settings & Tools" modal bottom sheet consolidating advanced workflow controls
+ * (Spec Items 1–3, 12, 15, 17, 18, 20, 24, 26, 29, 30, 33, 34).
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun EditorMoreMenuSheet(
+  uiState: EditorUiState,
+  onDismiss: () -> Unit,
+  onSetFingerMode: (FingerTouchMode) -> Unit,
+  onSetEraserMode: (EraserMode) -> Unit,
+  onRotatePage: () -> Unit,
+  onSetPageLayout: (PageLayoutMode) -> Unit,
+  onToggleZoomBox: () -> Unit,
+  onToggleRuler: () -> Unit,
+  onToggleConvertPen: () -> Unit,
+  onToggleAllTapes: () -> Unit,
+  onEditTitle: (String) -> Unit,
+  onEditTags: (String) -> Unit,
+  onSetTemplateCurrentOnly: (PaperTemplate) -> Unit,
+  onSetTemplateDefault: (PaperTemplate) -> Unit,
+  onSetPaperStyle: (PaperTexture, Long) -> Unit,
+  onOpenCoverPage: () -> Unit,
+  onOpenSplitNotePicker: () -> Unit,
+  onTogglePresentationMirror: () -> Unit,
+  isPresentationActive: Boolean,
+  onToggleToolbarPosition: () -> Unit,
+  onToggleToolLabels: () -> Unit,
+  onToggleOneHandedBar: () -> Unit,
+  onOpenGeminiStudio: () -> Unit,
+  onOpenTimelapse: () -> Unit,
+  onOpenSearch: () -> Unit,
+  onOpenWebSearch: () -> Unit,
+  onInsertImage: () -> Unit,
+  onInsertScan: () -> Unit,
+  onImportAudio: () -> Unit,
+  onInsertStamp: (CustomStamp) -> Unit,
+  onPasteClipboard: (ClipboardEntry) -> Unit,
+  onApplyCustomTemplate: (CustomTemplateItem) -> Unit,
+  onAddPolygonTriangle: () -> Unit,
+) {
+  var titleEdit by remember(uiState.meta?.title) { mutableStateOf(uiState.meta?.title.orEmpty()) }
+  var tagsEdit by remember(uiState.meta?.tags) { mutableStateOf(uiState.meta?.tags?.joinToString(", ").orEmpty()) }
+  var applyTemplateCurrentOnly by remember { mutableStateOf(true) }
+
+  ModalBottomSheet(onDismissRequest = onDismiss) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
+        .padding(horizontal = 20.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Text("詳細機能・カスタマイズ", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+      // Quick Actions Row
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilledTonalButton(onClick = { onDismiss(); onOpenGeminiStudio() }) { Text("Gemini AIスタジオ") }
+        FilledTonalButton(onClick = { onDismiss(); onInsertImage() }) { Text("画像・SVG挿入") }
+        FilledTonalButton(onClick = { onDismiss(); onInsertScan() }) { Text("書類スキャン") }
+        FilledTonalButton(onClick = { onDismiss(); onImportAudio() }) { Text("外部音声(MP3)読込") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenSearch() }) { Text("検索＆置換") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenWebSearch() }) { Text("Google検索") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenSplitNotePicker() }) { Text("2ノート分割表示") }
+        FilledTonalButton(onClick = { onDismiss(); onToggleZoomBox() }) { Text("拡大鏡ウィンドウ") }
+        FilledTonalButton(onClick = { onDismiss(); onToggleRuler() }) { Text(if (uiState.isRulerVisible) "定規を隠す" else "定規を表示") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenTimelapse() }) { Text("タイムラプス") }
+        FilledTonalButton(onClick = { onDismiss(); onRotatePage() }) { Text("90°回転") }
+        FilledTonalButton(onClick = { onDismiss(); onToggleAllTapes() }) { Text("テープ一括開閉") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenCoverPage() }) { Text("0P表紙デコ") }
+        FilledTonalButton(onClick = { onDismiss(); onTogglePresentationMirror() }) {
+          Text(if (isPresentationActive) "発表ミラー終了" else "外部発表ミラー")
+        }
+        OutlinedButton(onClick = { onDismiss(); onAddPolygonTriangle() }) { Text("自由多角形挿入") }
+      }
+
+      HorizontalDivider()
+
+      // Stylus / Finger Touch Mode & Dedicated Text-Conversion Pen & Eraser Mode
+      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("文字変換ペン（書いて1秒で活字化）", modifier = Modifier.weight(1f))
+        Switch(checked = uiState.isConvertToTextPenActive, onCheckedChange = { onToggleConvertPen() })
+      }
+
+      Text("指タッチの動作（スタイラスと分離）", style = MaterialTheme.typography.labelLarge)
+      Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FingerTouchMode.entries.forEach { m ->
+          FilterChip(
+            selected = uiState.settings.fingerTouchMode == m,
+            onClick = { onSetFingerMode(m) },
+            label = { Text(m.displayName) },
+          )
+        }
+      }
+
+      Text("消しゴムモード", style = MaterialTheme.typography.labelLarge)
+      Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        EraserMode.entries.forEach { em ->
+          FilterChip(
+            selected = uiState.eraserMode == em,
+            onClick = { onSetEraserMode(em) },
+            label = { Text(em.displayName) },
+          )
+        }
+      }
+
+      Text("スクロール＆ページ表示レイアウト", style = MaterialTheme.typography.labelLarge)
+      Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        PageLayoutMode.entries.forEach { lm ->
+          FilterChip(
+            selected = uiState.pageLayoutMode == lm,
+            onClick = { onSetPageLayout(lm) },
+            label = { Text(lm.displayName) },
+          )
+        }
+      }
+
+      HorizontalDivider()
+
+      // Toolbar Customization
+      Text("ツールバー設定", style = MaterialTheme.typography.labelLarge)
+      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("ツールバー位置: ${uiState.settings.toolbarPosition.displayName}", modifier = Modifier.weight(1f))
+        TextButton(onClick = onToggleToolbarPosition) {
+          Text(if (uiState.settings.toolbarPosition == ToolbarPosition.TOP) "下部へ移動" else "上部へ移動")
+        }
+      }
+      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("ツール名ラベルを表示", modifier = Modifier.weight(1f))
+        Switch(checked = uiState.settings.showToolLabels, onCheckedChange = { onToggleToolLabels() })
+      }
+      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("片手用フローティングミニバー", modifier = Modifier.weight(1f))
+        Switch(checked = uiState.settings.oneHandedFloatingBar, onCheckedChange = { onToggleOneHandedBar() })
+      }
+
+      HorizontalDivider()
+
+      // Title, Tags & Paper Template/Style
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(value = titleEdit, onValueChange = { titleEdit = it }, label = { Text("ノートタイトル") }, singleLine = true, modifier = Modifier.weight(1f))
+        TextButton(onClick = { onEditTitle(titleEdit) }) { Text("変更") }
+      }
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(value = tagsEdit, onValueChange = { tagsEdit = it }, label = { Text("タグ（カンマ区切り）") }, singleLine = true, modifier = Modifier.weight(1f))
+        TextButton(onClick = { onEditTags(tagsEdit) }) { Text("反映") }
+      }
+
+      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+          text = if (applyTemplateCurrentOnly) "テンプレート変更対象：このページのみ" else "テンプレート変更対象：ノートの標準",
+          style = MaterialTheme.typography.labelLarge,
+          modifier = Modifier.weight(1f),
+        )
+        Switch(checked = applyTemplateCurrentOnly, onCheckedChange = { applyTemplateCurrentOnly = it })
+      }
+      Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        PaperTemplate.entries.forEach { t ->
+          val currentT = uiState.currentPage?.templateOverride ?: uiState.meta?.template
+          FilterChip(
+            selected = currentT == t,
+            onClick = {
+              if (applyTemplateCurrentOnly) onSetTemplateCurrentOnly(t) else onSetTemplateDefault(t)
+            },
+            label = { Text(t.displayName) },
+          )
+        }
+      }
+      Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        val currentBg = uiState.currentPage?.backgroundColorHex ?: uiState.meta?.paperBackgroundColorHex ?: PAPER_BG_COLOR_PRESETS.first()
+        PaperTexture.entries.forEach { tex ->
+          FilterChip(
+            selected = (uiState.currentPage?.paperTexture ?: uiState.meta?.paperTexture) == tex,
+            onClick = { onSetPaperStyle(tex, currentBg) },
+            label = { Text(tex.displayName) },
+          )
+        }
+      }
+
+      if (uiState.customStamps.isNotEmpty()) {
+        HorizontalDivider()
+        Text("マイ図形スタンプ (${uiState.customStamps.size})", style = MaterialTheme.typography.labelLarge)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          uiState.customStamps.forEach { st ->
+            FilledTonalButton(onClick = { onDismiss(); onInsertStamp(st) }) { Text(st.name) }
+          }
+        }
+      }
+
+      if (uiState.customTemplates.isNotEmpty()) {
+        Text("保存済みAI用紙テンプレート", style = MaterialTheme.typography.labelLarge)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          uiState.customTemplates.forEach { tmpl ->
+            OutlinedButton(onClick = { onDismiss(); onApplyCustomTemplate(tmpl) }) { Text(tmpl.name) }
+          }
+        }
+      }
+
+      if (uiState.clipboardHistory.isNotEmpty()) {
+        HorizontalDivider()
+        Text("クリップボード履歴（タップで貼付）", style = MaterialTheme.typography.labelLarge)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          uiState.clipboardHistory.take(8).forEach { entry ->
+            OutlinedButton(onClick = { onDismiss(); onPasteClipboard(entry) }) {
+              Text(entry.text.take(18), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+          }
+        }
+      }
+
+      Spacer(Modifier.height(16.dp))
+    }
+  }
+}
+
+@Composable
+fun SplitNotebookPickerDialog(
+  notebooks: List<NotebookMeta>,
+  onDismiss: () -> Unit,
+  onSelectNotebook: (String) -> Unit,
+) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("2画面分割で開くノートを選択") },
+    text = {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(max = 320.dp)
+          .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        if (notebooks.isEmpty()) {
+          Text("他に開けるノートがありません。")
+        } else {
+          notebooks.filter { !it.isLocked }.forEach { meta ->
+            Surface(
+              onClick = { onSelectNotebook(meta.id) },
+              shape = RoundedCornerShape(10.dp),
+              color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(modifier = Modifier.padding(10.dp)) {
+                Text(meta.title, fontWeight = FontWeight.SemiBold)
+                Text("${if (meta.hasPdf) "PDF" else meta.template.displayName}・${meta.pageIds.size}P", style = MaterialTheme.typography.labelSmall)
+              }
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {},
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("閉じる") }
+    },
+  )
+}

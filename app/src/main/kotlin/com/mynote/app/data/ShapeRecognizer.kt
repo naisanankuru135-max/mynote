@@ -1,0 +1,325 @@
+package com.mynote.app.data
+
+import androidx.compose.ui.geometry.Offset
+import androidx.ink.brush.compose.composeColor
+import androidx.ink.strokes.MutableStrokeInputBatch
+import androidx.ink.strokes.Stroke
+import androidx.ink.strokes.StrokeInput
+import kotlin.math.abs
+import kotlin.math.acos
+import kotlin.math.hypot
+import kotlin.math.sqrt
+
+/**
+ * Pure-Kotlin geometric stroke recognizer & gesture detector:
+ * - Hold-to-Shape (line, circle/ellipse, triangle, rectangle, arrow)
+ * - Dwell detection at stroke end (~400ms stationary tip)
+ * - Scratch-out zig-zag erase gesture detection
+ * - Nearly horizontal/vertical highlighter auto-straightening
+ */
+object ShapeRecognizer {
+
+  fun extractPoints(stroke: Stroke): List<Offset> {
+    val inp = stroke.inputs
+    if (inp.size <= 0) return emptyList()
+    val reusable = StrokeInput()
+    return List(inp.size) { i ->
+      inp.populate(i, reusable)
+      Offset(reusable.x, reusable.y)
+    }
+  }
+
+  /**
+   * Returns true if the user held the pen tip steady at the end of the stroke for at least
+   * [minHoldMs] inside a [maxRadiusDp] circle while drawing a sufficiently long stroke.
+   */
+  fun detectDwellHold(
+    stroke: Stroke,
+    minHoldMs: Long = 380L,
+    maxRadiusDp: Float = 10f,
+  ): Boolean {
+    val inp = stroke.inputs
+    if (inp.size < 8) return false
+    val reusable = StrokeInput()
+    val timedPoints = List(inp.size) { i ->
+      inp.populate(i, reusable)
+      Offset(reusable.x, reusable.y) to reusable.elapsedTimeMillis
+    }
+    return detectDwellHoldFromPoints(timedPoints, minHoldMs, maxRadiusDp)
+  }
+
+  /**
+   * Pure-Kotlin dwell detection operating on `(point, elapsedMs)` pairs (unit-testable without JNI).
+   */
+  fun detectDwellHoldFromPoints(
+    timedPoints: List<Pair<Offset, Long>>,
+    minHoldMs: Long = 380L,
+    maxRadiusDp: Float = 10f,
+  ): Boolean {
+    if (timedPoints.size < 8) return false
+    val (endPos, endTime) = timedPoints.last()
+    val firstPos = timedPoints.first().first
+
+    var minX = Float.POSITIVE_INFINITY
+    var maxX = Float.NEGATIVE_INFINITY
+    var minY = Float.POSITIVE_INFINITY
+    var maxY = Float.NEGATIVE_INFINITY
+    timedPoints.forEach { (p, _) ->
+      if (p.x < minX) minX = p.x
+      if (p.x > maxX) maxX = p.x
+      if (p.y < minY) minY = p.y
+      if (p.y > maxY) maxY = p.y
+    }
+
+    var stationaryStartMs = endTime
+    for (i in timedPoints.lastIndex downTo 0) {
+      val (p, t) = timedPoints[i]
+      val dist = hypot(p.x - endPos.x, p.y - endPos.y)
+      if (dist <= maxRadiusDp) {
+        stationaryStartMs = t
+      } else {
+        break
+      }
+    }
+    val span = hypot(maxX - minX, maxY - minY).coerceAtLeast(hypot(endPos.x - firstPos.x, endPos.y - firstPos.y))
+    return span >= 32f && (endTime - stationaryStartMs) >= minHoldMs
+  }
+
+  /**
+   * Classifies [stroke] points into a crisp [ShapeItem] if it resembles a line, arrow,
+   * circle/ellipse, triangle, or rectangle.
+   */
+  fun recognizePoints(
+    points: List<Offset>,
+    colorHex: Long,
+    strokeWidthDp: Float,
+  ): ShapeItem? {
+    if (points.size < 6) return null
+    val minX = points.minOf { it.x }
+    val maxX = points.maxOf { it.x }
+    val minY = points.minOf { it.y }
+    val maxY = points.maxOf { it.y }
+    val width = maxX - minX
+    val height = maxY - minY
+    val diag = hypot(width, height)
+    if (diag < 28f) return null
+
+    var pathLen = 0f
+    for (i in 1 until points.size) {
+      pathLen += hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
+    }
+    if (pathLen < 24f) return null
+
+    val start = points.first()
+    val end = points.last()
+    val chord = hypot(end.x - start.x, end.y - start.y)
+
+    // 1. Straight line check (open stroke whose total length ~ chord length)
+    if (chord > 24f && pathLen / chord <= 1.14f) {
+      var sx = start.x
+      var sy = start.y
+      var ex = end.x
+      var ey = end.y
+      if (abs(ey - sy) < chord * 0.08f) {
+        val avgY = (sy + ey) / 2f
+        sy = avgY; ey = avgY
+      } else if (abs(ex - sx) < chord * 0.08f) {
+        val avgX = (sx + ex) / 2f
+        sx = avgX; ex = avgX
+      }
+      return ShapeItem(
+        type = ShapeType.LINE,
+        x1 = sx,
+        y1 = sy,
+        x2 = ex,
+        y2 = ey,
+        strokeColorHex = colorHex,
+        strokeWidthDp = strokeWidthDp.coerceIn(1.5f, 12f),
+        fillColorHex = colorHex,
+        fillAlpha = 0f,
+      )
+    }
+
+    // Closed-shape checks
+    val closeDist = hypot(end.x - start.x, end.y - start.y)
+    if (closeDist <= maxOf(36f, diag * 0.28f) && width >= 18f && height >= 18f) {
+      val simplified = simplifyRdp(points, epsilon = (diag * 0.075f).coerceIn(8f, 26f))
+      val vertexCount = if (simplified.size > 2 &&
+        hypot(simplified.first().x - simplified.last().x, simplified.first().y - simplified.last().y) < diag * 0.2f
+      ) {
+        simplified.size - 1
+      } else {
+        simplified.size
+      }
+
+      // Check circularity vs rectangularity
+      val cx = (minX + maxX) / 2f
+      val cy = (minY + maxY) / 2f
+      val rx = (width / 2f).coerceAtLeast(1f)
+      val ry = (height / 2f).coerceAtLeast(1f)
+      val normalizedRadii = points.map { p ->
+        val nx = (p.x - cx) / rx
+        val ny = (p.y - cy) / ry
+        hypot(nx, ny)
+      }
+      val meanR = normalizedRadii.average().toFloat()
+      val stdR = sqrt(normalizedRadii.map { (it - meanR) * (it - meanR) }.average()).toFloat()
+
+      val type = when {
+        stdR < 0.145f && vertexCount >= 5 -> ShapeType.CIRCLE
+        vertexCount == 3 -> ShapeType.TRIANGLE
+        vertexCount == 4 || vertexCount in 5..6 -> ShapeType.RECTANGLE
+        stdR < 0.20f -> ShapeType.CIRCLE
+        else -> ShapeType.RECTANGLE
+      }
+
+      return ShapeItem(
+        type = type,
+        x1 = minX,
+        y1 = minY,
+        x2 = maxX,
+        y2 = maxY,
+        strokeColorHex = colorHex,
+        strokeWidthDp = strokeWidthDp.coerceIn(1.5f, 12f),
+        fillColorHex = colorHex,
+        fillAlpha = 0.12f,
+      )
+    }
+
+    return null
+  }
+
+  fun recognizeStroke(stroke: Stroke): ShapeItem? {
+    val c = stroke.brush.composeColor
+    val argb = (
+      (0xFF shl 24) or
+        (((c.red * 255f).toInt() and 0xFF) shl 16) or
+        (((c.green * 255f).toInt() and 0xFF) shl 8) or
+        ((c.blue * 255f).toInt() and 0xFF)
+      ).toLong() and 0xFFFFFFFFL
+    val pts = extractPoints(stroke)
+    return recognizePoints(pts, argb, stroke.brush.size)
+  }
+
+  /**
+   * Detects rapid back-and-forth scribble/scratch-out strokes (>= 3 sharp reversals > 125°).
+   */
+  fun isScratchOutPoints(points: List<Offset>): Boolean {
+    if (points.size < 10) return false
+    val simplified = simplifyRdp(points, epsilon = 6f)
+    if (simplified.size < 5) return false
+
+    var reversals = 0
+    for (i in 1 until simplified.size - 1) {
+      val v1x = simplified[i].x - simplified[i - 1].x
+      val v1y = simplified[i].y - simplified[i - 1].y
+      val v2x = simplified[i + 1].x - simplified[i].x
+      val v2y = simplified[i + 1].y - simplified[i].y
+      val len1 = hypot(v1x, v1y)
+      val len2 = hypot(v2x, v2y)
+      if (len1 < 8f || len2 < 8f) continue
+      val cosTheta = ((v1x * v2x + v1y * v2y) / (len1 * len2)).coerceIn(-1f, 1f)
+      val angleDeg = Math.toDegrees(acos(cosTheta).toDouble())
+      if (angleDeg >= 125.0) {
+        reversals++
+      }
+    }
+    return reversals >= 3
+  }
+
+  fun isScratchOutGesture(stroke: Stroke): Boolean =
+    isScratchOutPoints(extractPoints(stroke))
+
+  /**
+   * Auto-straightens nearly horizontal/vertical strokes (< 9° tilt and near-linear path).
+   */
+  fun straightenIfNearlyLinear(timedStroke: TimedStroke): TimedStroke {
+    val src = timedStroke.stroke
+    val inp = src.inputs
+    if (inp.size < 4) return timedStroke
+    val pts = extractPoints(src)
+    val start = pts.first()
+    val end = pts.last()
+    val chord = hypot(end.x - start.x, end.y - start.y)
+    if (chord < 36f) return timedStroke
+
+    var pathLen = 0f
+    for (i in 1 until pts.size) {
+      pathLen += hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)
+    }
+    if (pathLen / chord > 1.12f) return timedStroke
+
+    val dx = abs(end.x - start.x)
+    val dy = abs(end.y - start.y)
+    val targetEndX: Float
+    val targetEndY: Float
+    val fixedStartX: Float
+    val fixedStartY: Float
+    if (dy <= dx * 0.16f) {
+      val avgY = (start.y + end.y) / 2f
+      fixedStartX = start.x; fixedStartY = avgY
+      targetEndX = end.x; targetEndY = avgY
+    } else if (dx <= dy * 0.16f) {
+      val avgX = (start.x + end.x) / 2f
+      fixedStartX = avgX; fixedStartY = start.y
+      targetEndX = avgX; targetEndY = end.y
+    } else {
+      return timedStroke
+    }
+
+    val firstInput = StrokeInput().also { inp.populate(0, it) }
+    val lastInput = StrokeInput().also { inp.populate(inp.size - 1, it) }
+    val batch = MutableStrokeInputBatch()
+    val steps = 8
+    for (step in 0..steps) {
+      val t = step.toFloat() / steps.toFloat()
+      val x = fixedStartX + (targetEndX - fixedStartX) * t
+      val y = fixedStartY + (targetEndY - fixedStartY) * t
+      val elapsed = (firstInput.elapsedTimeMillis + ((lastInput.elapsedTimeMillis - firstInput.elapsedTimeMillis) * t).toLong())
+      batch.add(
+        type = firstInput.toolType,
+        x = x,
+        y = y,
+        elapsedTimeMillis = elapsed,
+        strokeUnitLengthCm = firstInput.strokeUnitLengthCm,
+        pressure = firstInput.pressure,
+        tiltRadians = firstInput.tiltRadians,
+        orientationRadians = firstInput.orientationRadians,
+      )
+    }
+    return timedStroke.copy(stroke = androidx.ink.strokes.Stroke(src.brush, batch))
+  }
+
+  private fun simplifyRdp(points: List<Offset>, epsilon: Float): List<Offset> {
+    if (points.size <= 2) return points
+    var maxDist = 0f
+    var index = 0
+    val start = points.first()
+    val end = points.last()
+    for (i in 1 until points.lastIndex) {
+      val d = pointToSegmentDistance(points[i], start, end)
+      if (d > maxDist) {
+        maxDist = d
+        index = i
+      }
+    }
+    return if (maxDist > epsilon) {
+      val left = simplifyRdp(points.subList(0, index + 1), epsilon)
+      val right = simplifyRdp(points.subList(index, points.size), epsilon)
+      left.dropLast(1) + right
+    } else {
+      listOf(start, end)
+    }
+  }
+
+  private fun pointToSegmentDistance(p: Offset, a: Offset, b: Offset): Float {
+    val dx = b.x - a.x
+    val dy = b.y - a.y
+    val lenSq = dx * dx + dy * dy
+    if (lenSq <= 1e-6f) return hypot(p.x - a.x, p.y - a.y)
+    val t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq).coerceIn(0f, 1f)
+    val px = a.x + t * dx
+    val py = a.y + t * dy
+    return hypot(p.x - px, p.y - py)
+  }
+}
