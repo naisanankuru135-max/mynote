@@ -69,6 +69,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -724,7 +725,7 @@ fun ColorPickerSheet(
   onColorSelected: (Long) -> Unit,
 ) {
   var selectedHex by remember(currentColorHex) {
-    mutableStateOf(0xFF000000L or (currentColorHex and 0xFFFFFFL))
+    mutableLongStateOf(0xFF000000L or (currentColorHex and 0xFFFFFFL))
   }
   var hexText by remember(currentColorHex) {
     mutableStateOf(String.format("#%06X", (currentColorHex and 0xFFFFFFL)))
