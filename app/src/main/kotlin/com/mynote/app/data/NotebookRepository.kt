@@ -18,10 +18,13 @@ import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
+import java.util.Base64
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 
 /**
  * Local-first storage repository saving notebook manifests, per-layer stroke binaries,
@@ -104,6 +107,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   private val indexFile: File get() = File(rootDir, "index.json")
   private val penBoxFile: File get() = File(rootDir, "pen_box.json")
   private val settingsFile: File get() = File(rootDir, "settings.json")
+  private val secretStorage: SecretStorage by lazy { SecretStorage(File(rootDir, "secrets.bin")) }
 
   override suspend fun refreshNotebooks() {
     val (loaded, loadedSettings) = withContext(Dispatchers.IO) {
@@ -333,13 +337,15 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     pageId: String,
     layerId: String,
   ): List<TimedStroke> = withContext(Dispatchers.IO) {
-    val file = layerFile(notebookId, pageId, layerId)
-    if (!file.exists()) return@withContext emptyList()
-    try {
-      val container = json.decodeFromString<SerializedLayerStrokes>(file.readText())
-      container.strokes.mapNotNull { StrokeSerialization.deserialize(it) }
-    } catch (_: Exception) {
-      emptyList()
+    ioMutex.withLock {
+      val file = layerFile(notebookId, pageId, layerId)
+      if (!file.exists()) return@withLock emptyList()
+      try {
+        val container = json.decodeFromString<SerializedLayerStrokes>(file.readText())
+        container.strokes.mapNotNull { StrokeSerialization.deserialize(it) }
+      } catch (_: Exception) {
+        emptyList()
+      }
     }
   }
 
@@ -349,21 +355,25 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     layerId: String,
     strokes: List<TimedStroke>,
   ) = withContext(Dispatchers.IO) {
-    val file = layerFile(notebookId, pageId, layerId)
-    file.parentFile?.mkdirs()
-    val serialized = strokes.map { StrokeSerialization.serialize(it) }
-    val payload = json.encodeToString(SerializedLayerStrokes(strokes = serialized))
-    atomicWrite(file, payload)
+    ioMutex.withLock {
+      val file = layerFile(notebookId, pageId, layerId)
+      file.parentFile?.mkdirs()
+      val serialized = strokes.map { StrokeSerialization.serialize(it) }
+      val payload = json.encodeToString(SerializedLayerStrokes(strokes = serialized))
+      atomicWrite(file, payload)
+    }
   }
 
   override suspend fun loadPageObjects(notebookId: String, pageId: String): PageObjects =
     withContext(Dispatchers.IO) {
-      val file = objectsFile(notebookId, pageId)
-      if (!file.exists()) return@withContext PageObjects()
-      try {
-        json.decodeFromString<PageObjects>(file.readText())
-      } catch (_: Exception) {
-        PageObjects()
+      ioMutex.withLock {
+        val file = objectsFile(notebookId, pageId)
+        if (!file.exists()) return@withLock PageObjects()
+        try {
+          json.decodeFromString<PageObjects>(file.readText())
+        } catch (_: Exception) {
+          PageObjects()
+        }
       }
     }
 
@@ -372,8 +382,10 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     pageId: String,
     objects: PageObjects,
   ) = withContext(Dispatchers.IO) {
-    val file = objectsFile(notebookId, pageId)
-    atomicWrite(file, json.encodeToString(objects))
+    ioMutex.withLock {
+      val file = objectsFile(notebookId, pageId)
+      atomicWrite(file, json.encodeToString(objects))
+    }
   }
 
   override fun getPdfFile(notebookId: String): File =
@@ -417,7 +429,9 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     withContext(Dispatchers.IO) {
       ioMutex.withLock {
         ensureRoot()
-        atomicWrite(settingsFile, json.encodeToString(settings))
+        secretStorage.saveApiKey(settings.geminiApiKey)
+        val sanitized = settings.copy(geminiApiKey = "")
+        atomicWrite(settingsFile, json.encodeToString(sanitized))
       }
     }
     _settings.value = settings
@@ -425,14 +439,16 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
 
   override suspend fun exportBackupZip(notebookId: String, outputStream: OutputStream) {
     withContext(Dispatchers.IO) {
-      val notebookDir = File(notebooksDir, notebookId)
-      if (!notebookDir.exists()) return@withContext
-      ZipOutputStream(BufferedOutputStream(outputStream)).use { zip ->
-        notebookDir.walkTopDown().filter { it.isFile }.forEach { file ->
-          val relPath = file.relativeTo(notebookDir).path.replace(File.separatorChar, '/')
-          zip.putNextEntry(ZipEntry(relPath))
-          file.inputStream().use { it.copyTo(zip) }
-          zip.closeEntry()
+      ioMutex.withLock {
+        val notebookDir = File(notebooksDir, notebookId)
+        if (!notebookDir.exists()) return@withLock
+        ZipOutputStream(BufferedOutputStream(outputStream)).use { zip ->
+          notebookDir.walkTopDown().filter { it.isFile }.forEach { file ->
+            val relPath = file.relativeTo(notebookDir).path.replace(File.separatorChar, '/')
+            zip.putNextEntry(ZipEntry(relPath))
+            file.inputStream().use { it.copyTo(zip) }
+            zip.closeEntry()
+          }
         }
       }
     }
@@ -443,12 +459,13 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       val tempDir = File(rootDir, "import_${UUID.randomUUID()}")
       try {
         tempDir.mkdirs()
+        val canonicalRoot = tempDir.canonicalPath + File.separator
         ZipInputStream(BufferedInputStream(inputStream)).use { zip ->
           var entry = zip.nextEntry
           while (entry != null) {
             if (!entry.isDirectory) {
               val dest = File(tempDir, entry.name)
-              if (dest.canonicalPath.startsWith(tempDir.canonicalPath)) {
+              if (dest.canonicalPath.startsWith(canonicalRoot)) {
                 dest.parentFile?.mkdirs()
                 dest.outputStream().use { zip.copyTo(it) }
               }
@@ -509,12 +526,27 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   }
 
   private fun readSettingsLocked(): AppSettings {
-    if (!settingsFile.exists()) return AppSettings()
-    return try {
-      json.decodeFromString<AppSettings>(settingsFile.readText())
-    } catch (_: Exception) {
+    val parsed = if (!settingsFile.exists()) {
       AppSettings()
+    } else {
+      try {
+        json.decodeFromString<AppSettings>(settingsFile.readText())
+      } catch (_: Exception) {
+        AppSettings()
+      }
     }
+    // Migrate legacy plaintext API key from settings.json into SecretStorage automatically
+    val storedKey = secretStorage.loadApiKey()
+    val effectiveKey = if (storedKey.isNotEmpty()) {
+      storedKey
+    } else if (parsed.geminiApiKey.isNotBlank()) {
+      secretStorage.saveApiKey(parsed.geminiApiKey)
+      atomicWrite(settingsFile, json.encodeToString(parsed.copy(geminiApiKey = "")))
+      parsed.geminiApiKey
+    } else {
+      ""
+    }
+    return parsed.copy(geminiApiKey = effectiveKey)
   }
 
   private fun readDocumentLocked(notebookId: String): NotebookDocument? {
@@ -541,7 +573,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
 
   private fun atomicWrite(target: File, content: String) {
     target.parentFile?.mkdirs()
-    val tmp = File(target.parentFile, "${target.name}.tmp")
+    val tmp = File(target.parentFile, "${target.name}.${UUID.randomUUID()}.tmp")
     tmp.writeText(content)
     if (!tmp.renameTo(target)) {
       target.writeText(content)
@@ -559,9 +591,56 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   }
 
   companion object {
+    private const val PBKDF2_PREFIX = "pbkdf2"
+    private const val PBKDF2_ITERATIONS = 100_000
+    private const val PBKDF2_KEY_BITS = 256
+    private const val SALT_BYTES = 16
+
+    /**
+     * Hashes a PIN using salted PBKDF2WithHmacSHA256 (100,000 iterations).
+     */
     fun hashPin(pin: String): String {
-      val digest = MessageDigest.getInstance("SHA-256").digest(pin.toByteArray(Charsets.UTF_8))
-      return digest.joinToString("") { "%02x".format(it) }
+      val salt = SecretStorage.randomBytes(SALT_BYTES)
+      val hash = pbkdf2(pin, salt, PBKDF2_ITERATIONS)
+      val enc = Base64.getEncoder()
+      return "$PBKDF2_PREFIX\$$PBKDF2_ITERATIONS\$${enc.encodeToString(salt)}\$${enc.encodeToString(hash)}"
+    }
+
+    /**
+     * Verifies a PIN against either a salted PBKDF2 hash or a legacy unsalted SHA-256 hash
+     * using constant-time byte comparison.
+     */
+    fun verifyPin(pin: String, storedHash: String): Boolean {
+      if (storedHash.startsWith("$PBKDF2_PREFIX\$")) {
+        val parts = storedHash.split("$")
+        if (parts.size != 4) return false
+        val iterations = parts[1].toIntOrNull() ?: return false
+        return try {
+          val dec = Base64.getDecoder()
+          val salt = dec.decode(parts[2])
+          val expected = dec.decode(parts[3])
+          val actual = pbkdf2(pin, salt, iterations)
+          MessageDigest.isEqual(actual, expected)
+        } catch (_: Exception) {
+          false
+        }
+      }
+      // Backward compatibility for legacy unsalted SHA-256 hashes
+      val legacyDigest = MessageDigest.getInstance("SHA-256").digest(pin.toByteArray(Charsets.UTF_8))
+      val legacyHex = legacyDigest.joinToString("") { "%02x".format(it) }
+      return MessageDigest.isEqual(
+        legacyHex.toByteArray(Charsets.UTF_8),
+        storedHash.toByteArray(Charsets.UTF_8),
+      )
+    }
+
+    private fun pbkdf2(pin: String, salt: ByteArray, iterations: Int): ByteArray {
+      val spec = PBEKeySpec(pin.toCharArray(), salt, iterations, PBKDF2_KEY_BITS)
+      return try {
+        SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+      } finally {
+        spec.clearPassword()
+      }
     }
   }
 }

@@ -3,6 +3,7 @@ package com.mynote.app.data
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -12,6 +13,10 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.security.MessageDigest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class FileNotebookRepositoryTest {
 
@@ -63,7 +68,8 @@ class FileNotebookRepositoryTest {
 
   @Test
   fun pageObjectsSettingsAndBackupZipRoundTrip() = runTest {
-    val repo = FileNotebookRepository(tempFolder.newFolder("mynote_full"))
+    val rootDir = tempFolder.newFolder("mynote_full")
+    val repo = FileNotebookRepository(rootDir)
     val meta = repo.createNotebook("量子力学", NotebookMode.PAGED, PaperTemplate.GRID, 0xFF00897B)
     val doc = repo.loadNotebookDocument(meta.id)!!
     val pageId = doc.pages.first().id
@@ -81,10 +87,33 @@ class FileNotebookRepositoryTest {
     assertEquals(listOf("H", "E", "psi", "1"), reloadedObjs.tables.first().cells)
 
     val pinHash = FileNotebookRepository.hashPin("2580")
-    repo.saveSettings(AppSettings(geminiApiKey = "test-key", pinHashSha256 = pinHash, syncSmartInversionWithOs = true))
+    assertTrue(pinHash.startsWith("pbkdf2$"))
+    assertTrue(FileNotebookRepository.verifyPin("2580", pinHash))
+    assertFalse(FileNotebookRepository.verifyPin("0000", pinHash))
+
+    // Legacy unsalted SHA-256 compatibility
+    val legacySha = MessageDigest.getInstance("SHA-256")
+      .digest("1234".toByteArray(Charsets.UTF_8))
+      .joinToString("") { "%02x".format(it) }
+    assertTrue(FileNotebookRepository.verifyPin("1234", legacySha))
+
+    repo.saveSettings(
+      AppSettings(
+        geminiApiKey = "test-secret-key",
+        pinHashSha256 = pinHash,
+        syncSmartInversionWithOs = true,
+        stylusOnlyDrawing = true,
+      ),
+    )
+    // API key must NOT be written in plaintext inside settings.json
+    val rawSettingsJson = File(rootDir, "settings.json").readText()
+    assertFalse(rawSettingsJson.contains("test-secret-key"))
+
     val loadedSettings = repo.loadSettings()
+    assertEquals("test-secret-key", loadedSettings.geminiApiKey)
     assertEquals(pinHash, loadedSettings.pinHashSha256)
     assertTrue(loadedSettings.syncSmartInversionWithOs)
+    assertTrue(loadedSettings.stylusOnlyDrawing)
 
     // Export and import backup ZIP
     val zipBytes = ByteArrayOutputStream().use { out ->
@@ -98,6 +127,23 @@ class FileNotebookRepositoryTest {
     assertNotEquals(meta.id, imported!!.id)
     assertEquals("量子力学", imported.title)
     assertEquals(2, repo.notebooks.first().size)
+  }
+
+  @Test
+  fun importBackupZip_blocksZipSlipEntries() = runTest {
+    val rootDir = tempFolder.newFolder("mynote_zipslip")
+    val repo = FileNotebookRepository(rootDir)
+    val evilZip = ByteArrayOutputStream().use { bos ->
+      ZipOutputStream(bos).use { zos ->
+        zos.putNextEntry(ZipEntry("../escaped.txt"))
+        zos.write("malicious".toByteArray())
+        zos.closeEntry()
+      }
+      bos.toByteArray()
+    }
+    val result = repo.importBackupZip(ByteArrayInputStream(evilZip))
+    assertNull(result)
+    assertFalse(File(rootDir, "escaped.txt").exists())
   }
 
   @Test

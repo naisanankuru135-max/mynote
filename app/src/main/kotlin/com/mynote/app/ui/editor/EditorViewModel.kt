@@ -21,6 +21,7 @@ import com.mynote.app.data.AppSettings
 import com.mynote.app.data.AudioClipMeta
 import com.mynote.app.data.AudioPlaybackState
 import com.mynote.app.data.AudioSyncManager
+import com.mynote.app.data.ExcerptBookmark
 import com.mynote.app.data.GeminiApiClient
 import com.mynote.app.data.LayerMeta
 import com.mynote.app.data.NotebookDocument
@@ -41,8 +42,8 @@ import com.mynote.app.data.TableItem
 import com.mynote.app.data.TapeItem
 import com.mynote.app.data.TextBoxItem
 import com.mynote.app.data.TimedStroke
-import com.mynote.app.data.ExcerptBookmark
 import com.mynote.app.data.defaultPenBox
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,18 +55,6 @@ import kotlinx.coroutines.launch
 import java.io.OutputStream
 import java.util.UUID
 import kotlin.math.abs
-
-data class LayerUndoSnapshot(
-  val pageId: String,
-  val layerId: String,
-  val strokes: List<TimedStroke>,
-)
-
-data class DeletedLayerBackup(
-  val pageId: String,
-  val layer: LayerMeta,
-  val strokes: List<TimedStroke>,
-)
 
 data class JumpOrigin(
   val pageIndex: Int,
@@ -140,11 +129,7 @@ class EditorViewModel(
   val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
   private val audioSyncManager = AudioSyncManager(application.applicationContext, viewModelScope)
-
-  private val history = mutableListOf<LayerUndoSnapshot>()
-  private var historyIndex = -1
-  private val maxHistorySize = 50
-  private var lastDeletedLayer: DeletedLayerBackup? = null
+  private val historyManager = EditorHistoryManager(maxHistorySize = 50)
 
   private var previousErasePoint: MutableVec? = null
   private var eraseWorkingStrokes: List<TimedStroke>? = null
@@ -152,7 +137,6 @@ class EditorViewModel(
 
   private var shapeStartWorld: Offset? = null
   private var tapeStartWorld: Offset? = null
-  private var lassoDragOffsetAccum = Offset.Zero
   private var laserTickerJob: Job? = null
   private var timerJob: Job? = null
 
@@ -204,7 +188,7 @@ class EditorViewModel(
           smartInversion = initialInvert,
         )
       }
-      resetHistory(firstPage.id, firstLayerId, loadedStrokes[firstLayerId].orEmpty())
+      resetPageHistory(firstPage, firstLayerId, loadedStrokes, loadedObjects)
     }
   }
 
@@ -222,32 +206,46 @@ class EditorViewModel(
     return PdfHelper.renderPdfPageBitmap(repository.getPdfFile(notebookId), pdfIdx, 1440)
   }
 
-  private fun resetHistory(pageId: String, layerId: String, initialStrokes: List<TimedStroke>) {
-    history.clear()
-    history.add(LayerUndoSnapshot(pageId, layerId, initialStrokes))
-    historyIndex = 0
+  private fun resetPageHistory(
+    page: PageMeta,
+    activeLayerId: String,
+    layerStrokes: Map<String, List<TimedStroke>>,
+    pageObjects: PageObjects,
+  ) {
+    historyManager.reset(
+      PageUndoSnapshot(
+        pageId = page.id,
+        activeLayerId = activeLayerId,
+        layerStrokes = layerStrokes,
+        pageObjects = pageObjects,
+        pageMargin = page.margin,
+      ),
+    )
     syncUndoRedoFlags()
   }
 
-  private fun pushSnapshot(pageId: String, layerId: String, strokes: List<TimedStroke>) {
-    if (historyIndex < history.size - 1) {
-      history.subList(historyIndex + 1, history.size).clear()
+  private fun pushCurrentPageSnapshot() {
+    val state = _uiState.value
+    val page = state.currentPage ?: return
+    val snapshot = PageUndoSnapshot(
+      pageId = page.id,
+      activeLayerId = state.activeLayerId,
+      layerStrokes = state.layerStrokes,
+      pageObjects = state.pageObjects,
+      pageMargin = page.margin,
+    )
+    if (historyManager.current() != snapshot) {
+      historyManager.push(snapshot)
+      syncUndoRedoFlags()
     }
-    history.add(LayerUndoSnapshot(pageId, layerId, strokes))
-    historyIndex++
-    while (history.size > maxHistorySize) {
-      history.removeAt(0)
-      historyIndex--
-    }
-    syncUndoRedoFlags()
   }
 
   private fun syncUndoRedoFlags() {
     _uiState.update {
       it.copy(
-        canUndo = historyIndex > 0,
-        canRedo = historyIndex < history.size - 1,
-        canRestoreLayer = lastDeletedLayer != null,
+        canUndo = historyManager.canUndo,
+        canRedo = historyManager.canRedo,
+        canRestoreLayer = historyManager.canRestoreLayer,
       )
     }
   }
@@ -343,7 +341,7 @@ class EditorViewModel(
     _uiState.update {
       it.copy(layerStrokes = it.layerStrokes + (layerId to nextStrokes))
     }
-    pushSnapshot(pageId, layerId, nextStrokes)
+    pushCurrentPageSnapshot()
     persistLayer(pageId, layerId, nextStrokes)
   }
 
@@ -390,47 +388,67 @@ class EditorViewModel(
     val state = _uiState.value
     val pageId = state.currentPage?.id ?: return
     val layerId = state.activeLayerId
-    val lastSnapshotStrokes = history.getOrNull(historyIndex)?.takeIf {
-      it.pageId == pageId && it.layerId == layerId
-    }?.strokes
+    val lastStrokes = historyManager.current()?.takeIf { it.pageId == pageId }?.layerStrokes?.get(layerId)
 
-    if (lastSnapshotStrokes != finalStrokes) {
-      pushSnapshot(pageId, layerId, finalStrokes)
+    if (lastStrokes != finalStrokes) {
+      pushCurrentPageSnapshot()
       persistLayer(pageId, layerId, finalStrokes)
     }
   }
 
   fun undo() {
-    if (historyIndex <= 0) return
-    historyIndex--
-    applyHistorySnapshot(history[historyIndex])
+    val snapshot = historyManager.undo() ?: return
+    applyHistorySnapshot(snapshot)
   }
 
   fun redo() {
-    if (historyIndex >= history.size - 1) return
-    historyIndex++
-    applyHistorySnapshot(history[historyIndex])
+    val snapshot = historyManager.redo() ?: return
+    applyHistorySnapshot(snapshot)
   }
 
-  private fun applyHistorySnapshot(snapshot: LayerUndoSnapshot) {
+  private fun applyHistorySnapshot(snapshot: PageUndoSnapshot) {
     val state = _uiState.value
-    if (state.currentPage?.id == snapshot.pageId) {
+    val pageIdx = state.currentPageIndex
+    val currentPage = state.currentPage
+    if (currentPage?.id == snapshot.pageId) {
+      val prevStrokes = state.layerStrokes
+      val prevObjects = state.pageObjects
+      val prevMargin = currentPage.margin
+      val updatedPages = if (prevMargin != snapshot.pageMargin) {
+        state.pages.toMutableList().apply { set(pageIdx, currentPage.copy(margin = snapshot.pageMargin)) }
+      } else {
+        state.pages
+      }
+
       _uiState.update {
         it.copy(
-          activeLayerId = snapshot.layerId,
-          layerStrokes = it.layerStrokes + (snapshot.layerId to snapshot.strokes),
+          pages = updatedPages,
+          activeLayerId = snapshot.activeLayerId,
+          layerStrokes = snapshot.layerStrokes,
+          pageObjects = snapshot.pageObjects,
         )
+      }
+
+      // Persist only what actually changed
+      snapshot.layerStrokes.forEach { (layerId, strokes) ->
+        if (prevStrokes[layerId] != strokes) {
+          persistLayer(snapshot.pageId, layerId, strokes)
+        }
+      }
+      if (prevObjects != snapshot.pageObjects) {
+        persistObjects(snapshot.pageId, snapshot.pageObjects)
+      }
+      if (prevMargin != snapshot.pageMargin) {
+        persistDocument()
       }
     }
     clearLassoSelection()
     syncUndoRedoFlags()
-    persistLayer(snapshot.pageId, snapshot.layerId, snapshot.strokes)
   }
 
   // --- Magic Lasso Selection ---
 
   fun startLasso(worldPos: Offset) {
-    lassoDragOffsetAccum = Offset.Zero
     _uiState.update {
       it.copy(
         lassoWorldPoints = listOf(worldPos),
@@ -491,12 +509,14 @@ class EditorViewModel(
     }
   }
 
+  /**
+   * Updates lasso-selected strokes in memory during drag; call [commitLassoMove] on drag end.
+   */
   fun moveLassoSelection(dxDp: Float, dyDp: Float) {
     val state = _uiState.value
     val indices = state.selectedStrokeIndices
     if (indices.isEmpty()) return
     val layerId = state.activeLayerId
-    val pageId = state.currentPage?.id ?: return
     val currentStrokes = state.layerStrokes[layerId].orEmpty()
     if (currentStrokes.isEmpty()) return
 
@@ -510,7 +530,18 @@ class EditorViewModel(
         selectedStrokeBoundsWorld = nextBounds,
       )
     }
-    persistLayer(pageId, layerId, updated)
+  }
+
+  /**
+   * Persists the active layer and pushes an Undo snapshot after a lasso drag completes.
+   */
+  fun commitLassoMove() {
+    val state = _uiState.value
+    val pageId = state.currentPage?.id ?: return
+    val layerId = state.activeLayerId
+    val strokes = state.layerStrokes[layerId] ?: return
+    pushCurrentPageSnapshot()
+    persistLayer(pageId, layerId, strokes)
   }
 
   fun duplicateLassoSelection() {
@@ -533,7 +564,7 @@ class EditorViewModel(
         selectedStrokeBoundsWorld = nextBounds,
       )
     }
-    pushSnapshot(pageId, layerId, nextStrokes)
+    pushCurrentPageSnapshot()
     persistLayer(pageId, layerId, nextStrokes)
   }
 
@@ -552,7 +583,7 @@ class EditorViewModel(
         selectedStrokeBoundsWorld = null,
       )
     }
-    pushSnapshot(pageId, layerId, nextStrokes)
+    pushCurrentPageSnapshot()
     persistLayer(pageId, layerId, nextStrokes)
   }
 
@@ -566,7 +597,7 @@ class EditorViewModel(
     }
   }
 
-  // --- Insert Vertical Space (StarNote-beating feature) ---
+  // --- Insert Vertical Space ---
 
   fun startVerticalSpace(worldYDp: Float) {
     _uiState.update {
@@ -608,7 +639,7 @@ class EditorViewModel(
       )
     }
     persistObjects(page.id, shiftedObjects)
-    updatedMap[state.activeLayerId]?.let { pushSnapshot(page.id, state.activeLayerId, it) }
+    pushCurrentPageSnapshot()
   }
 
   // --- Shapes, Memorization Tapes & Laser Pointer ---
@@ -636,7 +667,6 @@ class EditorViewModel(
   fun dragShape(worldPos: Offset) {
     val start = shapeStartWorld ?: return
     val preview = _uiState.value.previewShape ?: return
-    // Smart snap for nearly horizontal or vertical lines/arrows
     var endX = worldPos.x
     var endY = worldPos.y
     if (preview.type == ShapeType.LINE || preview.type == ShapeType.ARROW) {
@@ -710,7 +740,7 @@ class EditorViewModel(
         if (it.id == tapeId) it.copy(isRevealed = !it.isRevealed) else it
       },
     )
-    updateAndPersistObjects(pageId, next)
+    updateAndPersistObjects(pageId, next, recordHistory = false)
   }
 
   fun deleteTape(tapeId: String) {
@@ -757,14 +787,19 @@ class EditorViewModel(
     updateAndPersistObjects(pageId, _uiState.value.pageObjects.copy(textBoxes = _uiState.value.pageObjects.textBoxes + item))
   }
 
+  /**
+   * Updates text box position in memory during drag; call [commitObjectMove] on drag end.
+   */
   fun moveTextBox(id: String, dxDp: Float, dyDp: Float) {
-    val pageId = _uiState.value.currentPage?.id ?: return
-    val next = _uiState.value.pageObjects.copy(
-      textBoxes = _uiState.value.pageObjects.textBoxes.map {
-        if (it.id == id) it.copy(x = it.x + dxDp, y = it.y + dyDp) else it
-      },
-    )
-    updateAndPersistObjects(pageId, next)
+    _uiState.update { st ->
+      st.copy(
+        pageObjects = st.pageObjects.copy(
+          textBoxes = st.pageObjects.textBoxes.map {
+            if (it.id == id) it.copy(x = it.x + dxDp, y = it.y + dyDp) else it
+          },
+        ),
+      )
+    }
   }
 
   fun updateTextBox(updated: TextBoxItem) {
@@ -795,14 +830,19 @@ class EditorViewModel(
     updateAndPersistObjects(pageId, _uiState.value.pageObjects.copy(stickyNotes = _uiState.value.pageObjects.stickyNotes + note))
   }
 
+  /**
+   * Updates sticky note position in memory during drag; call [commitObjectMove] on drag end.
+   */
   fun moveStickyNote(id: String, dxDp: Float, dyDp: Float) {
-    val pageId = _uiState.value.currentPage?.id ?: return
-    val next = _uiState.value.pageObjects.copy(
-      stickyNotes = _uiState.value.pageObjects.stickyNotes.map {
-        if (it.id == id) it.copy(x = it.x + dxDp, y = it.y + dyDp) else it
-      },
-    )
-    updateAndPersistObjects(pageId, next)
+    _uiState.update { st ->
+      st.copy(
+        pageObjects = st.pageObjects.copy(
+          stickyNotes = st.pageObjects.stickyNotes.map {
+            if (it.id == id) it.copy(x = it.x + dxDp, y = it.y + dyDp) else it
+          },
+        ),
+      )
+    }
   }
 
   fun toggleStickyExpand(id: String) {
@@ -812,7 +852,7 @@ class EditorViewModel(
         if (it.id == id) it.copy(isExpanded = !it.isExpanded) else it
       },
     )
-    updateAndPersistObjects(pageId, next)
+    updateAndPersistObjects(pageId, next, recordHistory = false)
   }
 
   fun updateStickyNote(updated: StickyNoteItem) {
@@ -845,14 +885,29 @@ class EditorViewModel(
     updateAndPersistObjects(pageId, _uiState.value.pageObjects.copy(tables = _uiState.value.pageObjects.tables + table))
   }
 
+  /**
+   * Updates table position in memory during drag; call [commitObjectMove] on drag end.
+   */
   fun moveTable(id: String, dxDp: Float, dyDp: Float) {
-    val pageId = _uiState.value.currentPage?.id ?: return
-    val next = _uiState.value.pageObjects.copy(
-      tables = _uiState.value.pageObjects.tables.map {
-        if (it.id == id) it.copy(x = it.x + dxDp, y = it.y + dyDp) else it
-      },
-    )
-    updateAndPersistObjects(pageId, next)
+    _uiState.update { st ->
+      st.copy(
+        pageObjects = st.pageObjects.copy(
+          tables = st.pageObjects.tables.map {
+            if (it.id == id) it.copy(x = it.x + dxDp, y = it.y + dyDp) else it
+          },
+        ),
+      )
+    }
+  }
+
+  /**
+   * Persists [PageObjects] and records an Undo snapshot once an object drag finishes.
+   */
+  fun commitObjectMove() {
+    val state = _uiState.value
+    val pageId = state.currentPage?.id ?: return
+    pushCurrentPageSnapshot()
+    persistObjects(pageId, state.pageObjects)
   }
 
   fun updateTableCell(tableId: String, row: Int, col: Int, value: String) {
@@ -880,8 +935,13 @@ class EditorViewModel(
     updateAndPersistObjects(pageId, next)
   }
 
-  private fun updateAndPersistObjects(pageId: String, objects: PageObjects) {
+  private fun updateAndPersistObjects(
+    pageId: String,
+    objects: PageObjects,
+    recordHistory: Boolean = true,
+  ) {
     _uiState.update { it.copy(pageObjects = objects) }
+    if (recordHistory) pushCurrentPageSnapshot()
     persistObjects(pageId, objects)
   }
 
@@ -904,27 +964,43 @@ class EditorViewModel(
     persistDocument()
   }
 
-  fun jumpToBookmark(bookmark: ExcerptBookmark) {
+  fun jumpToBookmark(
+    bookmark: ExcerptBookmark,
+    viewportWidthPx: Float,
+    viewportHeightPx: Float,
+    density: Float,
+  ) {
     val state = _uiState.value
     val origin = JumpOrigin(pageIndex = state.currentPageIndex, camera = state.camera)
     val nextStack = (state.jumpBackStack + origin).takeLast(10)
-    _uiState.update { it.copy(jumpBackStack = nextStack) }
+    val targetCamera = state.camera.centerOnWorldPoint(
+      world = Offset(bookmark.worldX, bookmark.worldY),
+      viewportWidthPx = viewportWidthPx,
+      viewportHeightPx = viewportHeightPx,
+      density = density,
+    )
     if (bookmark.pageIndex != state.currentPageIndex) {
-      selectPage(bookmark.pageIndex)
+      _uiState.update { it.copy(jumpBackStack = nextStack) }
+      selectPage(bookmark.pageIndex, targetCamera = targetCamera)
+    } else {
+      _uiState.update { it.copy(jumpBackStack = nextStack, camera = targetCamera) }
     }
   }
 
   fun navigateBackFromJump() {
     val state = _uiState.value
     val target = state.jumpBackStack.lastOrNull() ?: return
-    _uiState.update {
-      it.copy(
-        jumpBackStack = it.jumpBackStack.dropLast(1),
-        camera = target.camera,
-      )
-    }
+    val remainingStack = state.jumpBackStack.dropLast(1)
     if (target.pageIndex != state.currentPageIndex) {
-      selectPage(target.pageIndex)
+      _uiState.update { it.copy(jumpBackStack = remainingStack) }
+      selectPage(target.pageIndex, targetCamera = target.camera)
+    } else {
+      _uiState.update {
+        it.copy(
+          jumpBackStack = remainingStack,
+          camera = target.camera,
+        )
+      }
     }
   }
 
@@ -945,10 +1021,51 @@ class EditorViewModel(
       rightDp = margin.rightDp.coerceIn(-120f, 400f),
       bottomDp = margin.bottomDp.coerceIn(-120f, 400f),
     )
+    if (clamped == page.margin) return
+
+    // Keep existing annotations aligned with the PDF/page origin when left/top margins change
+    val deltaX = clamped.leftDp - page.margin.leftDp
+    val deltaY = clamped.topDp - page.margin.topDp
+
+    val updatedStrokes = if (deltaX != 0f || deltaY != 0f) {
+      state.layerStrokes.mapValues { (layerId, strokes) ->
+        val translated = StrokeTransform.translateStrokes(strokes, deltaX, deltaY)
+        persistLayer(page.id, layerId, translated)
+        translated
+      }
+    } else {
+      state.layerStrokes
+    }
+
+    val updatedObjects = if (deltaX != 0f || deltaY != 0f) {
+      StrokeTransform.translateObjects(state.pageObjects, deltaX, deltaY).also {
+        persistObjects(page.id, it)
+      }
+    } else {
+      state.pageObjects
+    }
+
+    val updatedBookmarks = if (deltaX != 0f || deltaY != 0f) {
+      state.bookmarks.map { bm ->
+        if (bm.pageIndex == idx) bm.copy(worldX = bm.worldX + deltaX, worldY = bm.worldY + deltaY) else bm
+      }
+    } else {
+      state.bookmarks
+    }
+
     val updatedPages = state.pages.toMutableList().apply {
       set(idx, page.copy(margin = clamped))
     }
-    _uiState.update { it.copy(pages = updatedPages) }
+    _uiState.update {
+      it.copy(
+        pages = updatedPages,
+        layerStrokes = updatedStrokes,
+        pageObjects = updatedObjects,
+        bookmarks = updatedBookmarks,
+      )
+    }
+    clearLassoSelection()
+    pushCurrentPageSnapshot()
     persistDocument()
   }
 
@@ -956,11 +1073,9 @@ class EditorViewModel(
 
   fun selectLayer(layerId: String) {
     val state = _uiState.value
-    val pageId = state.currentPage?.id ?: return
     if (state.activeLayerId == layerId) return
     _uiState.update { it.copy(activeLayerId = layerId) }
     clearLassoSelection()
-    resetHistory(pageId, layerId, state.layerStrokes[layerId].orEmpty())
   }
 
   fun addLayer() {
@@ -972,15 +1087,16 @@ class EditorViewModel(
     val newLayer = LayerMeta(name = "レイヤー ${page.layers.size + 1}")
     val updatedPage = page.copy(layers = page.layers + newLayer)
     val updatedPages = state.pages.toMutableList().apply { set(pageIndex, updatedPage) }
+    val updatedStrokes = state.layerStrokes + (newLayer.id to emptyList())
 
     _uiState.update {
       it.copy(
         pages = updatedPages,
         activeLayerId = newLayer.id,
-        layerStrokes = it.layerStrokes + (newLayer.id to emptyList()),
+        layerStrokes = updatedStrokes,
       )
     }
-    resetHistory(updatedPage.id, newLayer.id, emptyList())
+    pushCurrentPageSnapshot()
     persistDocument()
   }
 
@@ -1004,49 +1120,54 @@ class EditorViewModel(
 
     val targetLayer = page.layers.firstOrNull { it.id == layerId } ?: return
     val targetStrokes = state.layerStrokes[layerId].orEmpty()
-    lastDeletedLayer = DeletedLayerBackup(page.id, targetLayer, targetStrokes)
+    historyManager.lastDeletedLayer = DeletedLayerBackup(page.id, targetLayer, targetStrokes)
 
     val remaining = page.layers.filterNot { it.id == layerId }
     val updatedPage = page.copy(layers = remaining)
     val updatedPages = state.pages.toMutableList().apply { set(pageIndex, updatedPage) }
     val nextActiveId = if (state.activeLayerId == layerId) remaining.last().id else state.activeLayerId
+    val nextStrokes = state.layerStrokes - layerId
 
     _uiState.update {
       it.copy(
         pages = updatedPages,
         activeLayerId = nextActiveId,
-        layerStrokes = it.layerStrokes - layerId,
+        layerStrokes = nextStrokes,
         canRestoreLayer = true,
       )
     }
-    resetHistory(updatedPage.id, nextActiveId, state.layerStrokes[nextActiveId].orEmpty())
+    resetPageHistory(updatedPage, nextActiveId, nextStrokes, state.pageObjects)
     persistDocument()
   }
 
   fun restoreLastDeletedLayer() {
-    val backup = lastDeletedLayer ?: return
+    val backup = historyManager.lastDeletedLayer ?: return
     val state = _uiState.value
     val pageIndex = state.pages.indexOfFirst { it.id == backup.pageId }
     if (pageIndex < 0) return
     val page = state.pages[pageIndex]
     if (page.layers.size >= PageMeta.MAX_LAYERS) return
 
-    lastDeletedLayer = null
+    historyManager.lastDeletedLayer = null
     val updatedPage = page.copy(layers = page.layers + backup.layer)
     val updatedPages = state.pages.toMutableList().apply { set(pageIndex, updatedPage) }
+    val updatedStrokes = if (state.currentPageIndex == pageIndex) {
+      state.layerStrokes + (backup.layer.id to backup.strokes)
+    } else {
+      state.layerStrokes
+    }
 
     _uiState.update {
       it.copy(
         pages = updatedPages,
         currentPageIndex = pageIndex,
         activeLayerId = backup.layer.id,
-        layerStrokes = if (state.currentPageIndex == pageIndex) {
-          it.layerStrokes + (backup.layer.id to backup.strokes)
-        } else {
-          it.layerStrokes
-        },
+        layerStrokes = updatedStrokes,
         canRestoreLayer = false,
       )
+    }
+    if (state.currentPageIndex == pageIndex) {
+      resetPageHistory(updatedPage, backup.layer.id, updatedStrokes, state.pageObjects)
     }
     persistDocument()
     persistLayer(backup.pageId, backup.layer.id, backup.strokes)
@@ -1073,26 +1194,34 @@ class EditorViewModel(
     val insertIndex = (state.currentPageIndex + 1).coerceAtMost(state.pages.size)
     val updatedPages = state.pages.toMutableList().apply { add(insertIndex, newPage) }
     val layerId = newPage.layers.first().id
+    val emptyStrokes = mapOf(layerId to emptyList<TimedStroke>())
+    val emptyObjects = PageObjects()
 
     _uiState.update {
       it.copy(
         pages = updatedPages,
         currentPageIndex = insertIndex,
         activeLayerId = layerId,
-        layerStrokes = mapOf(layerId to emptyList()),
-        pageObjects = PageObjects(),
+        layerStrokes = emptyStrokes,
+        pageObjects = emptyObjects,
         pdfBitmap = null,
       )
     }
     clearLassoSelection()
-    resetHistory(newPage.id, layerId, emptyList())
+    resetPageHistory(newPage, layerId, emptyStrokes, emptyObjects)
     persistDocument()
   }
 
-  fun selectPage(index: Int) {
+  fun selectPage(index: Int, targetCamera: CanvasCamera? = null) {
     val state = _uiState.value
     val meta = state.meta ?: return
-    if (index !in state.pages.indices || index == state.currentPageIndex) return
+    if (index !in state.pages.indices) return
+    if (index == state.currentPageIndex) {
+      if (targetCamera != null) {
+        _uiState.update { it.copy(camera = targetCamera) }
+      }
+      return
+    }
     val targetPage = state.pages[index]
     viewModelScope.launch {
       val loadedStrokes = loadPageStrokes(targetPage)
@@ -1106,10 +1235,11 @@ class EditorViewModel(
           layerStrokes = loadedStrokes,
           pageObjects = loadedObjects,
           pdfBitmap = pdfBmp,
+          camera = targetCamera ?: it.camera,
         )
       }
       clearLassoSelection()
-      resetHistory(targetPage.id, firstLayerId, loadedStrokes[firstLayerId].orEmpty())
+      resetPageHistory(targetPage, firstLayerId, loadedStrokes, loadedObjects)
     }
   }
 
@@ -1211,9 +1341,11 @@ class EditorViewModel(
     if (_uiState.value.audioState.activeClipId == clipId) {
       audioSyncManager.stopPlayback()
     }
-    repository.getAudioFile(notebookId, clip.fileName).delete()
     _uiState.update {
       it.copy(audioClips = it.audioClips.filterNot { c -> c.id == clipId })
+    }
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.getAudioFile(notebookId, clip.fileName).delete()
     }
     persistDocument()
   }

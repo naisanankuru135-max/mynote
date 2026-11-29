@@ -1,0 +1,23 @@
+# kotlinx.serialization
+-keepattributes *Annotation*, InnerClasses
+-dontnote kotlinx.serialization.AnnotationsKt
+-keepclassmembers class kotlinx.serialization.json.** {
+    *** Companion;
+}
+-keepclasseswithmembers class kotlinx.serialization.json.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class com.mynote.app.data.**$$serializer { *; }
+-keepclassmembers class com.mynote.app.data.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.mynote.app.data.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class com.mynote.app.NavigationKeysKt { *; }
+-keep,includedescriptorclasses class com.mynote.app.Main** { *; }
+-keep,includedescriptorclasses class com.mynote.app.Editor** { *; }
+
+# AndroidX Ink native JNI hooks
+-keep class androidx.ink.** { *; }
+-dontwarn androidx.ink.**

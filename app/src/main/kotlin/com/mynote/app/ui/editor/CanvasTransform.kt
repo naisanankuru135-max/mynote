@@ -69,6 +69,23 @@ data class CanvasCamera(
   }
 
   /**
+   * Returns a camera with the same zoom centered on [world] inside the given viewport.
+   */
+  fun centerOnWorldPoint(
+    world: Offset,
+    viewportWidthPx: Float,
+    viewportHeightPx: Float,
+    density: Float,
+  ): CanvasCamera {
+    if (viewportWidthPx <= 0f || viewportHeightPx <= 0f || density <= 0f) return this
+    val scale = zoom * density
+    return copy(
+      panX = viewportWidthPx / 2f - world.x * scale,
+      panY = viewportHeightPx / 2f - world.y * scale,
+    )
+  }
+
+  /**
    * Applies a focal-point zoom and pan delta while clamping zoom to [MIN_ZOOM]..[MAX_ZOOM].
    */
   fun transformBy(

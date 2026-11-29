@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 data class AudioPlaybackState(
@@ -37,6 +38,7 @@ class AudioSyncManager(
   private var recorder: MediaRecorder? = null
   private var player: MediaPlayer? = null
   private var tickerJob: Job? = null
+  private var playPrepareJob: Job? = null
   private var recordingStartEpochMs: Long = 0L
   private var recordingFile: File? = null
 
@@ -51,15 +53,23 @@ class AudioSyncManager(
       @Suppress("DEPRECATION")
       MediaRecorder()
     }
-    mediaRecorder.apply {
-      setAudioSource(MediaRecorder.AudioSource.MIC)
-      setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-      setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-      setAudioSamplingRate(44100)
-      setAudioEncodingBitRate(96000)
-      setOutputFile(outputFile.absolutePath)
-      prepare()
-      start()
+    try {
+      mediaRecorder.apply {
+        setAudioSource(MediaRecorder.AudioSource.MIC)
+        setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+        setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+        setAudioSamplingRate(44100)
+        setAudioEncodingBitRate(96000)
+        setOutputFile(outputFile.absolutePath)
+        prepare()
+        start()
+      }
+    } catch (e: Exception) {
+      try {
+        mediaRecorder.release()
+      } catch (_: Exception) {
+      }
+      throw e
     }
 
     recorder = mediaRecorder
@@ -112,38 +122,59 @@ class AudioSyncManager(
   }
 
   fun playClip(clipId: String, file: File, startAtMs: Long = 0L) {
-    if (!file.exists()) return
     stopPlayback()
+    playPrepareJob = scope.launch {
+      val prepared = withContext(Dispatchers.IO) {
+        if (!file.exists()) return@withContext null
+        val mp = MediaPlayer()
+        try {
+          mp.setDataSource(file.absolutePath)
+          mp.prepare()
+          mp
+        } catch (_: Exception) {
+          try {
+            mp.release()
+          } catch (_: Exception) {
+          }
+          null
+        }
+      } ?: return@launch
 
-    val mp = MediaPlayer().apply {
-      setDataSource(file.absolutePath)
-      prepare()
-      if (startAtMs > 0L) seekTo(startAtMs.toInt())
-      start()
-      setOnCompletionListener {
-        _state.value = _state.value.copy(isPlaying = false, playbackPositionMs = duration.toLong())
+      if (!isActive) {
+        try {
+          prepared.release()
+        } catch (_: Exception) {
+        }
+        return@launch
+      }
+
+      prepared.setOnCompletionListener {
+        _state.value = _state.value.copy(isPlaying = false, playbackPositionMs = prepared.duration.toLong())
         tickerJob?.cancel()
       }
-    }
-    player = mp
-    _state.value = AudioPlaybackState(
-      activeClipId = clipId,
-      isPlaying = true,
-      playbackPositionMs = startAtMs,
-      playbackDurationMs = mp.duration.toLong(),
-    )
+      if (startAtMs > 0L) prepared.seekTo(startAtMs.toInt())
+      prepared.start()
 
-    tickerJob?.cancel()
-    tickerJob = scope.launch(Dispatchers.Main) {
-      while (isActive && player != null) {
-        val currentPlayer = player ?: break
-        if (currentPlayer.isPlaying) {
-          _state.value = _state.value.copy(
-            playbackPositionMs = currentPlayer.currentPosition.toLong(),
-            playbackDurationMs = currentPlayer.duration.toLong(),
-          )
+      player = prepared
+      _state.value = AudioPlaybackState(
+        activeClipId = clipId,
+        isPlaying = true,
+        playbackPositionMs = startAtMs,
+        playbackDurationMs = prepared.duration.toLong(),
+      )
+
+      tickerJob?.cancel()
+      tickerJob = scope.launch(Dispatchers.Main) {
+        while (isActive && player === prepared) {
+          val currentPlayer = player ?: break
+          if (currentPlayer.isPlaying) {
+            _state.value = _state.value.copy(
+              playbackPositionMs = currentPlayer.currentPosition.toLong(),
+              playbackDurationMs = currentPlayer.duration.toLong(),
+            )
+          }
+          delay(100L)
         }
-        delay(100L)
       }
     }
   }
@@ -167,6 +198,8 @@ class AudioSyncManager(
   }
 
   fun stopPlayback() {
+    playPrepareJob?.cancel()
+    playPrepareJob = null
     tickerJob?.cancel()
     try {
       player?.apply {

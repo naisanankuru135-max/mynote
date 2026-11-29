@@ -68,7 +68,8 @@ data class LayerRenderData(
  * Flicker-free multi-layer Ink drawing surface supporting:
  * - Wet/dry stroke handoff without 1-frame flicker
  * - Up to 20 layers with individual visibility and opacity
- * - Highlighter [BlendMode.Multiply] compositing
+ * - Highlighter [BlendMode.Multiply] compositing (only allocating offscreen layers when needed)
+ * - Optional stylus-only drawing mode (finger touch pans the canvas while stylus writes)
  * - Audio-to-Ink Sync progressive stroke highlight during audio playback
  * - Pan/zoom transforms, geometry eraser, lasso, shape/tape drag, vertical space, laser pointer
  */
@@ -82,6 +83,7 @@ fun DrawingSurface(
   activeTool: EditorTool,
   camera: CanvasCamera,
   smartInversion: Boolean,
+  stylusOnlyDrawing: Boolean,
   audioSyncWindowEndMs: Long?,
   onCameraTransform: (centroid: Offset, panDelta: Offset, zoomChange: Float) -> Unit,
   onStrokesFinished: (List<Stroke>) -> Unit,
@@ -130,12 +132,13 @@ fun DrawingSurface(
   }
   val identityComposeMatrix = remember { Matrix() }
 
+  val layerPaint = remember { Paint() }
   val multiplyPaint = remember { Paint().apply { blendMode = BlendMode.Multiply } }
-  val srcOverPaint = remember { Paint().apply { blendMode = BlendMode.SrcOver } }
   val dimmedPaint = remember { Paint().apply { alpha = 0.22f } }
 
   val currentBrushState by rememberUpdatedState(currentBrush)
   val currentCamera by rememberUpdatedState(camera)
+  val currentStylusOnly by rememberUpdatedState(stylusOnlyDrawing)
   val currentOnCameraTransform by rememberUpdatedState(onCameraTransform)
   val currentOnEraseStart by rememberUpdatedState(onEraseStart)
   val currentOnEraseDrag by rememberUpdatedState(onEraseDrag)
@@ -162,6 +165,44 @@ fun DrawingSurface(
       val nativeCanvas = drawContext.canvas.nativeCanvas
       val bounds = drawContext.size.toRect()
 
+      fun drawLayerStrokes(combined: List<TimedStroke>) {
+        combined.fastForEach { timed ->
+          val stroke = timed.stroke
+          val isFutureDuringSync = audioSyncWindowEndMs != null && timed.timestampMs > audioSyncWindowEndMs
+          val needsMultiply = !isFutureDuringSync &&
+            stroke.brush.family == StockBrushes.highlighter() &&
+            !smartInversion
+
+          if (isFutureDuringSync || needsMultiply) {
+            val specialPaint = if (isFutureDuringSync) dimmedPaint else multiplyPaint
+            drawContext.canvas.withSaveLayer(bounds, specialPaint) {
+              nativeCanvas.save()
+              try {
+                canvasStrokeRenderer.draw(
+                  canvas = nativeCanvas,
+                  stroke = stroke,
+                  strokeToScreenTransform = worldToScreenAndroidMatrix,
+                )
+              } finally {
+                nativeCanvas.restore()
+              }
+            }
+          } else {
+            // Fast path: draw regular opaque/translucent strokes directly without saveLayer overhead
+            nativeCanvas.save()
+            try {
+              canvasStrokeRenderer.draw(
+                canvas = nativeCanvas,
+                stroke = stroke,
+                strokeToScreenTransform = worldToScreenAndroidMatrix,
+              )
+            } finally {
+              nativeCanvas.restore()
+            }
+          }
+        }
+      }
+
       layers.fastForEach { layer ->
         if (!layer.isVisible) return@fastForEach
         val baseList = layer.strokes
@@ -174,31 +215,14 @@ fun DrawingSurface(
         }
         if (combined.isEmpty()) return@fastForEach
 
-        val layerPaint = Paint().apply { alpha = layer.opacity.coerceIn(0f, 1f) }
-        drawContext.canvas.withSaveLayer(bounds, layerPaint) {
-          combined.fastForEach { timed ->
-            val stroke = timed.stroke
-            val isFutureDuringSync = audioSyncWindowEndMs != null && timed.timestampMs > audioSyncWindowEndMs
-            val isHighlighter = stroke.brush.family == StockBrushes.highlighter()
-            val strokePaint = when {
-              isFutureDuringSync -> dimmedPaint
-              isHighlighter && !smartInversion -> multiplyPaint
-              else -> srcOverPaint
-            }
-
-            drawContext.canvas.withSaveLayer(bounds, strokePaint) {
-              nativeCanvas.save()
-              try {
-                canvasStrokeRenderer.draw(
-                  canvas = nativeCanvas,
-                  stroke = stroke,
-                  strokeToScreenTransform = worldToScreenAndroidMatrix,
-                )
-              } finally {
-                nativeCanvas.restore()
-              }
-            }
+        val clampedOpacity = layer.opacity.coerceIn(0f, 1f)
+        if (clampedOpacity < 0.999f) {
+          layerPaint.alpha = clampedOpacity
+          drawContext.canvas.withSaveLayer(bounds, layerPaint) {
+            drawLayerStrokes(combined)
           }
+        } else {
+          drawLayerStrokes(combined)
         }
       }
     }
@@ -347,7 +371,8 @@ fun DrawingSurface(
           },
         )
 
-        // Placed AFTER InProgressStrokes so multi-finger gestures & stylus eraser tips are observed first
+        // Placed AFTER InProgressStrokes so multi-finger gestures, stylus-only finger pan,
+        // and stylus eraser tips are observed in PointerEventPass.Initial first.
         Box(
           modifier = Modifier
             .fillMaxSize()
@@ -359,7 +384,7 @@ fun DrawingSurface(
                 var erasingWithStylus = false
 
                 while (true) {
-                  val event = awaitPointerEvent()
+                  val event = awaitPointerEvent(PointerEventPass.Initial)
                   val pressedChanges = event.changes.filter { it.pressed }
                   val pressedCount = pressedChanges.size
                   if (pressedCount > maxPointers) maxPointers = pressedCount
@@ -377,8 +402,9 @@ fun DrawingSurface(
                     currentOnEraseEnd()
                   }
 
-                  if (pressedCount >= 2) {
-                    val zoom = event.calculateZoom()
+                  val allTouch = pressedCount > 0 && pressedChanges.all { it.type == PointerType.Touch }
+                  if (pressedCount >= 2 || (currentStylusOnly && allTouch)) {
+                    val zoom = if (pressedCount >= 2) event.calculateZoom() else 1f
                     val pan = event.calculatePan()
                     val centroid = event.calculateCentroid(useCurrent = true)
                     totalMovement += abs(pan.x) + abs(pan.y) + abs(1f - zoom) * 100f

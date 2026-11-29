@@ -31,6 +31,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -88,15 +90,19 @@ fun CanvasObjectsOverlay(
   onToggleTapeReveal: (String) -> Unit,
   onDeleteTape: (String) -> Unit,
   onMoveTextBox: (String, Float, Float) -> Unit,
+  onMoveTextBoxEnd: () -> Unit,
   onEditTextBox: (TextBoxItem) -> Unit,
   onMoveStickyNote: (String, Float, Float) -> Unit,
+  onMoveStickyNoteEnd: () -> Unit,
   onToggleStickyExpand: (String) -> Unit,
   onEditStickyNote: (StickyNoteItem) -> Unit,
   onMoveTable: (String, Float, Float) -> Unit,
+  onMoveTableEnd: () -> Unit,
   onEditTableCell: (tableId: String, row: Int, col: Int) -> Unit,
   onDeleteTable: (String) -> Unit,
   onDeleteShape: (String) -> Unit,
   onMoveLassoSelection: (dxDp: Float, dyDp: Float) -> Unit,
+  onMoveLassoSelectionEnd: () -> Unit,
   onDuplicateLassoSelection: () -> Unit,
   onDeleteLassoSelection: () -> Unit,
   onClearLassoSelection: () -> Unit,
@@ -104,6 +110,9 @@ fun CanvasObjectsOverlay(
 ) {
   val density = LocalDensity.current.density
   val scale = camera.zoom * density
+  val currentScale by rememberUpdatedState(scale)
+  val currentOnMoveLasso by rememberUpdatedState(onMoveLassoSelection)
+  val currentOnMoveLassoEnd by rememberUpdatedState(onMoveLassoSelectionEnd)
 
   Box(modifier = modifier.fillMaxSize()) {
     // 1. Vector Shapes, Preview Shape, Preview Tape, Lasso Path, Selection Box, Vertical Space Guide, Laser
@@ -207,6 +216,7 @@ fun CanvasObjectsOverlay(
         interactive = !isReadingMode && (activeTool == EditorTool.PAN || activeTool == EditorTool.ERASER || activeTool == EditorTool.LASSO),
         isEraser = activeTool == EditorTool.ERASER,
         onMove = { dxDp, dyDp -> onMoveTable(table.id, dxDp, dyDp) },
+        onMoveEnd = onMoveTableEnd,
         onEditCell = { r, c -> onEditTableCell(table.id, r, c) },
         onDelete = { onDeleteTable(table.id) },
       )
@@ -220,6 +230,7 @@ fun CanvasObjectsOverlay(
         density = density,
         canEdit = !isReadingMode && activeTool != EditorTool.PEN,
         onMove = { dxDp, dyDp -> onMoveTextBox(tb.id, dxDp, dyDp) },
+        onMoveEnd = onMoveTextBoxEnd,
         onClick = { onEditTextBox(tb) },
       )
     }
@@ -231,6 +242,7 @@ fun CanvasObjectsOverlay(
         camera = camera,
         density = density,
         onMove = { dxDp, dyDp -> onMoveStickyNote(sn.id, dxDp, dyDp) },
+        onMoveEnd = onMoveStickyNoteEnd,
         onToggleExpand = { onToggleStickyExpand(sn.id) },
         onEdit = { onEditStickyNote(sn) },
       )
@@ -281,11 +293,15 @@ fun CanvasObjectsOverlay(
         modifier = Modifier
           .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
           .size(width = (boxW / density).dp, height = (boxH / density).dp)
-          .pointerInput(selectedStrokeBoundsWorld) {
-            detectDragGestures { change, dragAmount ->
-              change.consume()
-              onMoveLassoSelection(dragAmount.x / scale, dragAmount.y / scale)
-            }
+          .pointerInput(Unit) {
+            detectDragGestures(
+              onDragEnd = { currentOnMoveLassoEnd() },
+              onDragCancel = { currentOnMoveLassoEnd() },
+              onDrag = { change, dragAmount ->
+                change.consume()
+                currentOnMoveLasso(dragAmount.x / currentScale, dragAmount.y / currentScale)
+              },
+            )
           },
       )
 
@@ -367,7 +383,6 @@ private fun TapeOverlayItem(
   isEraser: Boolean,
   onTap: () -> Unit,
 ) {
-  val scale = camera.zoom * density
   val tl = camera.worldToScreenPoint(Offset(tape.x, tape.y), density)
   val wDp = (tape.widthDp * camera.zoom).dp
   val hDp = (tape.heightDp * camera.zoom).dp
@@ -402,9 +417,12 @@ private fun TextBoxOverlayItem(
   density: Float,
   canEdit: Boolean,
   onMove: (Float, Float) -> Unit,
+  onMoveEnd: () -> Unit,
   onClick: () -> Unit,
 ) {
-  val scale = camera.zoom * density
+  val currentScale by rememberUpdatedState(camera.zoom * density)
+  val currentOnMove by rememberUpdatedState(onMove)
+  val currentOnMoveEnd by rememberUpdatedState(onMoveEnd)
   val tl = camera.worldToScreenPoint(Offset(item.x, item.y), density)
   val bg = if ((item.backgroundColorHex ushr 24) > 0) Color(item.backgroundColorHex) else Color.Transparent
 
@@ -418,10 +436,14 @@ private fun TextBoxOverlayItem(
           Modifier
             .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
             .pointerInput(item.id) {
-              detectDragGestures { change, drag ->
-                change.consume()
-                onMove(drag.x / scale, drag.y / scale)
-              }
+              detectDragGestures(
+                onDragEnd = { currentOnMoveEnd() },
+                onDragCancel = { currentOnMoveEnd() },
+                onDrag = { change, drag ->
+                  change.consume()
+                  currentOnMove(drag.x / currentScale, drag.y / currentScale)
+                },
+              )
             }
             .clickable(onClick = onClick)
         } else Modifier,
@@ -443,10 +465,13 @@ private fun StickyNoteOverlayItem(
   camera: CanvasCamera,
   density: Float,
   onMove: (Float, Float) -> Unit,
+  onMoveEnd: () -> Unit,
   onToggleExpand: () -> Unit,
   onEdit: () -> Unit,
 ) {
-  val scale = camera.zoom * density
+  val currentScale by rememberUpdatedState(camera.zoom * density)
+  val currentOnMove by rememberUpdatedState(onMove)
+  val currentOnMoveEnd by rememberUpdatedState(onMoveEnd)
   val tl = camera.worldToScreenPoint(Offset(item.x, item.y), density)
 
   Surface(
@@ -458,10 +483,14 @@ private fun StickyNoteOverlayItem(
       .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
       .widthIn(min = 120.dp, max = if (item.isExpanded) 260.dp else 180.dp)
       .pointerInput(item.id) {
-        detectDragGestures { change, drag ->
-          change.consume()
-          onMove(drag.x / scale, drag.y / scale)
-        }
+        detectDragGestures(
+          onDragEnd = { currentOnMoveEnd() },
+          onDragCancel = { currentOnMoveEnd() },
+          onDrag = { change, drag ->
+            change.consume()
+            currentOnMove(drag.x / currentScale, drag.y / currentScale)
+          },
+        )
       },
   ) {
     Column(modifier = Modifier.padding(8.dp)) {
@@ -501,10 +530,13 @@ private fun TableOverlayItem(
   interactive: Boolean,
   isEraser: Boolean,
   onMove: (Float, Float) -> Unit,
+  onMoveEnd: () -> Unit,
   onEditCell: (Int, Int) -> Unit,
   onDelete: () -> Unit,
 ) {
-  val scale = camera.zoom * density
+  val currentScale by rememberUpdatedState(camera.zoom * density)
+  val currentOnMove by rememberUpdatedState(onMove)
+  val currentOnMoveEnd by rememberUpdatedState(onMoveEnd)
   val tl = camera.worldToScreenPoint(Offset(table.x, table.y), density)
   val cellW = (table.cellWidthDp * camera.zoom).dp
   val cellH = (table.cellHeightDp * camera.zoom).dp
@@ -519,10 +551,14 @@ private fun TableOverlayItem(
           shape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp),
           color = MaterialTheme.colorScheme.secondaryContainer,
           modifier = Modifier.pointerInput(table.id) {
-            detectDragGestures { change, drag ->
-              change.consume()
-              onMove(drag.x / scale, drag.y / scale)
-            }
+            detectDragGestures(
+              onDragEnd = { currentOnMoveEnd() },
+              onDragCancel = { currentOnMoveEnd() },
+              onDrag = { change, drag ->
+                change.consume()
+                currentOnMove(drag.x / currentScale, drag.y / currentScale)
+              },
+            )
           },
         ) {
           Row(

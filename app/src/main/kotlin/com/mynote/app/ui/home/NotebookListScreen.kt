@@ -639,6 +639,7 @@ private fun AppSettingsDialog(
   var newPin by remember { mutableStateOf("") }
   var clearPin by remember { mutableStateOf(false) }
   var syncDark by remember(settings) { mutableStateOf(settings.syncSmartInversionWithOs) }
+  var stylusOnly by remember(settings) { mutableStateOf(settings.stylusOnlyDrawing) }
   var laserMs by remember(settings) { mutableFloatStateOf(settings.laserDurationMs.toFloat()) }
 
   AlertDialog(
@@ -687,6 +688,11 @@ private fun AppSettingsDialog(
           Switch(checked = syncDark, onCheckedChange = { syncDark = it })
         }
 
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text("スタイラスのみで描画（指は移動専用）", modifier = Modifier.weight(1f))
+          Switch(checked = stylusOnly, onCheckedChange = { stylusOnly = it })
+        }
+
         Column {
           Text("レーザーポインター残光時間: ${(laserMs / 1000f * 10).roundToInt() / 10f}秒")
           Slider(value = laserMs, onValueChange = { laserMs = it }, valueRange = 500f..4000f)
@@ -707,6 +713,7 @@ private fun AppSettingsDialog(
               geminiModel = model.ifBlank { "gemini-2.5-flash" },
               pinHashSha256 = nextPinHash,
               syncSmartInversionWithOs = syncDark,
+              stylusOnlyDrawing = stylusOnly,
               laserDurationMs = laserMs.toLong(),
             ),
           )

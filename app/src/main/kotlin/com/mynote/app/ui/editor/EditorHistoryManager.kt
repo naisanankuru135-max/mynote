@@ -1,0 +1,71 @@
+package com.mynote.app.ui.editor
+
+import com.mynote.app.data.LayerMeta
+import com.mynote.app.data.PageMargin
+import com.mynote.app.data.PageObjects
+import com.mynote.app.data.TimedStroke
+
+/**
+ * Full-page Undo/Redo snapshot capturing all layer strokes, structured objects,
+ * and page margins so multi-layer actions (such as Vertical Space insertion and
+ * margin adjustments) can be cleanly undone and redone.
+ */
+data class PageUndoSnapshot(
+  val pageId: String,
+  val activeLayerId: String,
+  val layerStrokes: Map<String, List<TimedStroke>>,
+  val pageObjects: PageObjects,
+  val pageMargin: PageMargin,
+)
+
+data class DeletedLayerBackup(
+  val pageId: String,
+  val layer: LayerMeta,
+  val strokes: List<TimedStroke>,
+)
+
+/**
+ * Encapsulates bounded Undo/Redo history and deleted-layer recovery for [EditorViewModel].
+ */
+class EditorHistoryManager(private val maxHistorySize: Int = 50) {
+  private val history = mutableListOf<PageUndoSnapshot>()
+  private var historyIndex = -1
+
+  var lastDeletedLayer: DeletedLayerBackup? = null
+
+  val canUndo: Boolean get() = historyIndex > 0
+  val canRedo: Boolean get() = historyIndex < history.size - 1
+  val canRestoreLayer: Boolean get() = lastDeletedLayer != null
+
+  fun current(): PageUndoSnapshot? = history.getOrNull(historyIndex)
+
+  fun reset(snapshot: PageUndoSnapshot) {
+    history.clear()
+    history.add(snapshot)
+    historyIndex = 0
+  }
+
+  fun push(snapshot: PageUndoSnapshot) {
+    if (historyIndex < history.size - 1) {
+      history.subList(historyIndex + 1, history.size).clear()
+    }
+    history.add(snapshot)
+    historyIndex++
+    while (history.size > maxHistorySize) {
+      history.removeAt(0)
+      historyIndex--
+    }
+  }
+
+  fun undo(): PageUndoSnapshot? {
+    if (!canUndo) return null
+    historyIndex--
+    return history[historyIndex]
+  }
+
+  fun redo(): PageUndoSnapshot? {
+    if (!canRedo) return null
+    historyIndex++
+    return history[historyIndex]
+  }
+}

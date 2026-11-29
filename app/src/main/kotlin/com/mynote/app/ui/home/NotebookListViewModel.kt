@@ -198,7 +198,7 @@ class NotebookListViewModel(
 
   fun verifyPin(pin: String): Boolean {
     val savedHash = uiState.value.settings.pinHashSha256 ?: return true
-    return FileNotebookRepository.hashPin(pin) == savedHash
+    return FileNotebookRepository.verifyPin(pin, savedHash)
   }
 
   private fun resolveFileName(context: Context, uri: Uri): String {

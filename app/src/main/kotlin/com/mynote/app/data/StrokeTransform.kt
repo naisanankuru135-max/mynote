@@ -11,6 +11,7 @@ import androidx.ink.strokes.StrokeInput
  * Pure vector geometry transformations for [TimedStroke] and [PageObjects]:
  * - Translating & scaling lasso-selected strokes
  * - Recoloring strokes
+ * - Translating all strokes & objects when page margins change
  * - Shifting strokes & objects below a horizontal line for "Insert Vertical Space"
  */
 object StrokeTransform {
@@ -53,6 +54,46 @@ object StrokeTransform {
     }
     return timedStroke.copy(
       stroke = Stroke(brush = nextBrush, inputs = batch.toImmutable()),
+    )
+  }
+
+  /**
+   * Translates all strokes in [strokes] by ([dxDp], [dyDp]), e.g. when expanding/trimming page margins.
+   */
+  fun translateStrokes(
+    strokes: List<TimedStroke>,
+    dxDp: Float,
+    dyDp: Float,
+  ): List<TimedStroke> {
+    if (dxDp == 0f && dyDp == 0f) return strokes
+    return strokes.map { transform(it, dx = dxDp, dy = dyDp) }
+  }
+
+  /**
+   * Translates all structured [PageObjects] by ([dxDp], [dyDp]), e.g. when expanding/trimming page margins.
+   */
+  fun translateObjects(
+    objects: PageObjects,
+    dxDp: Float,
+    dyDp: Float,
+  ): PageObjects {
+    if (dxDp == 0f && dyDp == 0f) return objects
+    return PageObjects(
+      shapes = objects.shapes.map { s ->
+        s.copy(x1 = s.x1 + dxDp, y1 = s.y1 + dyDp, x2 = s.x2 + dxDp, y2 = s.y2 + dyDp)
+      },
+      tapes = objects.tapes.map { t ->
+        t.copy(x = t.x + dxDp, y = t.y + dyDp)
+      },
+      textBoxes = objects.textBoxes.map { tb ->
+        tb.copy(x = tb.x + dxDp, y = tb.y + dyDp)
+      },
+      stickyNotes = objects.stickyNotes.map { sn ->
+        sn.copy(x = sn.x + dxDp, y = sn.y + dyDp)
+      },
+      tables = objects.tables.map { tbl ->
+        tbl.copy(x = tbl.x + dxDp, y = tbl.y + dyDp)
+      },
     )
   }
 

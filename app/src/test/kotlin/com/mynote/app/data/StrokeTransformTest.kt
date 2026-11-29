@@ -43,4 +43,30 @@ class StrokeTransformTest {
     assertEquals(475f, shifted.stickyNotes[0].y, 0.01f)
     assertEquals(575f, shifted.tables[0].y, 0.01f)
   }
+
+  @Test
+  fun translateObjects_shiftsAllItemsByMarginDelta() {
+    val objects = PageObjects(
+      shapes = listOf(ShapeItem(id = "s1", type = ShapeType.LINE, x1 = 10f, y1 = 20f, x2 = 50f, y2 = 60f)),
+      tapes = listOf(TapeItem(id = "t1", x = 30f, y = 40f, widthDp = 80f, heightDp = 24f)),
+      textBoxes = listOf(TextBoxItem(id = "tb1", x = 15f, y = 25f, text = "メモ")),
+      stickyNotes = listOf(StickyNoteItem(id = "sn1", x = 40f, y = 50f, title = "付箋")),
+      tables = listOf(TableItem(id = "tbl1", x = 60f, y = 70f, rows = 1, cols = 1, cells = listOf("A"))),
+    )
+
+    val moved = StrokeTransform.translateObjects(objects, dxDp = 25f, dyDp = -10f)
+
+    assertEquals(35f, moved.shapes[0].x1, 0.01f)
+    assertEquals(10f, moved.shapes[0].y1, 0.01f)
+    assertEquals(75f, moved.shapes[0].x2, 0.01f)
+    assertEquals(50f, moved.shapes[0].y2, 0.01f)
+    assertEquals(55f, moved.tapes[0].x, 0.01f)
+    assertEquals(30f, moved.tapes[0].y, 0.01f)
+    assertEquals(40f, moved.textBoxes[0].x, 0.01f)
+    assertEquals(15f, moved.textBoxes[0].y, 0.01f)
+    assertEquals(65f, moved.stickyNotes[0].x, 0.01f)
+    assertEquals(40f, moved.stickyNotes[0].y, 0.01f)
+    assertEquals(85f, moved.tables[0].x, 0.01f)
+    assertEquals(60f, moved.tables[0].y, 0.01f)
+  }
 }

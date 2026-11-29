@@ -69,4 +69,23 @@ class CanvasTransformTest {
     assertTrue(camera.panX > 0f)
     assertTrue(camera.panY >= 40f)
   }
+
+  @Test
+  fun centerOnWorldPoint_placesTargetAtViewportCenter() {
+    val camera = CanvasCamera(zoom = 2.0f, panX = 0f, panY = 0f)
+    val density = 2.0f
+    val target = Offset(150f, 300f)
+
+    val centered = camera.centerOnWorldPoint(
+      world = target,
+      viewportWidthPx = 1200f,
+      viewportHeightPx = 800f,
+      density = density,
+    )
+    val screen = centered.worldToScreenPoint(target, density)
+
+    assertEquals(600f, screen.x, 0.01f)
+    assertEquals(400f, screen.y, 0.01f)
+    assertEquals(2.0f, centered.zoom, 0.001f)
+  }
 }
