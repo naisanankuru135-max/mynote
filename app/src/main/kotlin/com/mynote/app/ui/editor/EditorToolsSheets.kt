@@ -79,8 +79,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.mynote.app.data.AmbientSoundMode
+import com.mynote.app.data.AssetGalleryCatalog
 import com.mynote.app.data.AudioClipMeta
 import com.mynote.app.data.AudioPlaybackState
+import com.mynote.app.data.CsvTableStamp
 import com.mynote.app.data.ExcerptBookmark
 import com.mynote.app.data.LayerMeta
 import com.mynote.app.data.PageMargin
@@ -352,6 +355,9 @@ fun InsertAndPageToolsSheet(
   onJumpToBookmark: (ExcerptBookmark) -> Unit,
   onDeleteBookmark: (String) -> Unit,
   onUpdateMargin: (PageMargin) -> Unit,
+  customCsvStamps: List<CsvTableStamp> = emptyList(),
+  onInsertCsvTable: (CsvTableStamp) -> Unit = {},
+  onInsertBackgroundSvg: (String, Float, Float) -> Unit = { _, _, _ -> },
 ) {
   var tableRows by remember { mutableIntStateOf(3) }
   var tableCols by remember { mutableIntStateOf(3) }
@@ -409,6 +415,40 @@ fun InsertAndPageToolsSheet(
           onDismiss()
           onAddTable(tableRows, tableCols)
         }) { Text("挿入") }
+      }
+
+      Text("CSV表スタンプ（時間割・単語表・比較表）", style = MaterialTheme.typography.labelLarge)
+      Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        (AssetGalleryCatalog.BUILTIN_CSV_TABLE_STAMPS + customCsvStamps).forEach { stamp ->
+          FilledTonalButton(
+            onClick = {
+              onDismiss()
+              onInsertCsvTable(stamp)
+            },
+          ) {
+            Text("${stamp.name} (${stamp.rows}×${stamp.cols})")
+          }
+        }
+      }
+
+      Text("背景デコ・学習枠スタンプを背景レイヤーへ配置", style = MaterialTheme.typography.labelLarge)
+      Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        AssetGalleryCatalog.LEARNING_STICKER_PRESETS.forEach { preset ->
+          OutlinedButton(
+            onClick = {
+              onDismiss()
+              onInsertBackgroundSvg(preset.svgContent, preset.widthDp, preset.heightDp)
+            },
+          ) {
+            Text(preset.name)
+          }
+        }
       }
 
       // Shape picker
@@ -729,6 +769,7 @@ fun ColorPickerSheet(
   currentColorHex: Long,
   onDismiss: () -> Unit,
   onColorSelected: (Long) -> Unit,
+  onApplyHarmonyPalette: ((List<Long>) -> Unit)? = null,
 ) {
   var selectedHex by remember(currentColorHex) {
     mutableLongStateOf(0xFF000000L or (currentColorHex and 0xFFFFFFL))
@@ -741,10 +782,48 @@ fun ColorPickerSheet(
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
         .padding(horizontal = 20.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
       Text("その他の色を選択", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+      if (onApplyHarmonyPalette != null) {
+        Text("調和5色パレット（左下5色ドックを一括切替）", style = MaterialTheme.typography.labelLarge)
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          AssetGalleryCatalog.HARMONY_COLOR_PALETTES.forEach { preset ->
+            Surface(
+              shape = RoundedCornerShape(14.dp),
+              tonalElevation = 2.dp,
+              modifier = Modifier.clickable {
+                onApplyHarmonyPalette(preset.colors)
+                onDismiss()
+              },
+            ) {
+              Column(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Text(preset.name, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                  preset.colors.forEach { c ->
+                    Box(
+                      modifier = Modifier
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(Color(c)),
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+        HorizontalDivider()
+      }
 
       FlowRow(
         modifier = Modifier.fillMaxWidth(),
@@ -823,6 +902,8 @@ fun ExportSheet(
   onExportBackup: () -> Unit,
   onSharePdfToDrive: (includeBg: Boolean, includeTapes: Boolean, quality: Int) -> Unit,
   onShareBackupToDrive: () -> Unit,
+  onExportEditableInkPdf: () -> Unit = {},
+  onMirrorPdfToDriveNow: () -> Unit = {},
 ) {
   var includeBg by remember { mutableStateOf(true) }
   var includeTapes by remember { mutableStateOf(false) }
@@ -861,6 +942,15 @@ fun ExportSheet(
         Icon(Icons.Default.FileDownload, contentDescription = null)
         Spacer(Modifier.width(6.dp))
         Text("ベクターPDFとして保存（全ページ）")
+      }
+      OutlinedButton(
+        onClick = {
+          onDismiss()
+          onExportEditableInkPdf()
+        },
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Text("外部編集可能な/Ink注釈付きPDFで保存")
       }
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
         FilledTonalButton(
@@ -913,6 +1003,17 @@ fun ExportSheet(
           Text("バックアップ送信")
         }
       }
+      OutlinedButton(
+        onClick = {
+          onDismiss()
+          onMirrorPdfToDriveNow()
+        },
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("Google DriveへPDFミラー同期（上書き更新）")
+      }
       Spacer(Modifier.height(16.dp))
     }
   }
@@ -926,6 +1027,8 @@ fun PomodoroTimerPill(
   onReset: (Int) -> Unit,
   onHide: () -> Unit,
   modifier: Modifier = Modifier,
+  ambientMode: AmbientSoundMode = AmbientSoundMode.OFF,
+  onCycleAmbientMode: () -> Unit = {},
 ) {
   val label = when {
     state.isStopwatchMode -> formatSeconds(state.elapsedStopwatchSeconds)
@@ -942,7 +1045,9 @@ fun PomodoroTimerPill(
     shadowElevation = 6.dp,
   ) {
     Row(
-      modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+      modifier = Modifier
+        .horizontalScroll(rememberScrollState())
+        .padding(horizontal = 10.dp, vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -956,6 +1061,12 @@ fun PomodoroTimerPill(
       }
       IconButton(onClick = { onReset(state.presetMinutes) }, modifier = Modifier.size(28.dp)) {
         Icon(Icons.Default.Refresh, contentDescription = "リセット", modifier = Modifier.size(16.dp))
+      }
+      TextButton(onClick = onCycleAmbientMode, modifier = Modifier.heightIn(min = 24.dp)) {
+        Text(
+          "♪${if (ambientMode == AmbientSoundMode.OFF) "無音" else ambientMode.displayName}",
+          style = MaterialTheme.typography.labelSmall,
+        )
       }
       TextButton(onClick = onHide, modifier = Modifier.heightIn(min = 24.dp)) {
         Text("隠す", style = MaterialTheme.typography.labelSmall)
@@ -975,6 +1086,7 @@ fun EditTextBoxDialog(
   var text by remember(item.id) { mutableStateOf(item.text) }
   var fontSize by remember(item.id) { mutableFloatStateOf(item.fontSizeSp) }
   var fontName by remember(item.id) { mutableStateOf(item.customFontFileName) }
+  var decorationUnderline by remember(item.id) { mutableStateOf(item.decorationUnderline) }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -989,6 +1101,10 @@ fun EditTextBoxDialog(
         )
         Text("文字サイズ: ${fontSize.roundToInt()}sp")
         Slider(value = fontSize, onValueChange = { fontSize = it }, valueRange = 10f..36f)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text("蛍光マーカー風下線デコ", modifier = Modifier.weight(1f))
+          Switch(checked = decorationUnderline, onCheckedChange = { decorationUnderline = it })
+        }
         if (availableFonts.isNotEmpty()) {
           Text("フォント", style = MaterialTheme.typography.labelLarge)
           Row(
@@ -1012,7 +1128,18 @@ fun EditTextBoxDialog(
       }
     },
     confirmButton = {
-      TextButton(onClick = { onSave(item.copy(text = text, fontSizeSp = fontSize, customFontFileName = fontName)) }) { Text("保存") }
+      TextButton(
+        onClick = {
+          onSave(
+            item.copy(
+              text = text,
+              fontSizeSp = fontSize,
+              customFontFileName = fontName,
+              decorationUnderline = decorationUnderline,
+            ),
+          )
+        },
+      ) { Text("保存") }
     },
     dismissButton = {
       Row {

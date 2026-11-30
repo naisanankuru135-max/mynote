@@ -262,6 +262,22 @@ object GeminiApiClient {
   }
 
   /**
+   * Generates a plain Japanese text response using Gemini text models.
+   */
+  suspend fun generateText(
+    apiKey: String,
+    model: String,
+    prompt: String,
+  ): Result<String> = withContext(Dispatchers.IO) {
+    val cleanKey = apiKey.trim()
+    if (cleanKey.isBlank()) {
+      return@withContext Result.failure(IllegalStateException("Gemini APIキーが未設定です。設定から入力してください。"))
+    }
+    val parts = JSONArray().put(JSONObject().put("text", prompt))
+    callGemini(cleanKey, model, parts)
+  }
+
+  /**
    * Generates a clean, sanitized SVG diagram or custom A4 paper template using Gemini text models.
    */
   suspend fun generateSvg(

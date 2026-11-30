@@ -310,4 +310,56 @@ class FileNotebookRepositoryTest {
     assertTrue(md.contains("# Quick Start Guide"))
     assertTrue(md.contains("暗記テープ"))
   }
+
+  @Test
+  fun v3Features_folderEmoji_csvStamps_fsrsTapes_crossSnippets_and_documentMode() = runTest {
+    val repo = FileNotebookRepository(tempFolder.newFolder("mynote_v3_features"))
+
+    val folder = repo.createFolder("英語長文", 0xFF0284C7, iconEmoji = "🗣️")
+    assertEquals("🗣️", folder.iconEmoji)
+    repo.updateFolderStyle(folder.id, "英語演習", 0xFF7C3AED, "📚")
+    val updatedFolder = repo.folders.first().first { it.id == folder.id }
+    assertEquals("英語演習", updatedFolder.name)
+    assertEquals("📚", updatedFolder.iconEmoji)
+
+    val customCsv = CsvTableStamp(name = "自作表", rows = 2, cols = 2, cells = listOf("A", "B", "1", "2"))
+    repo.saveCsvTableStamps(listOf(customCsv))
+    assertEquals(1, repo.loadCsvTableStamps().size)
+
+    val meta = repo.createNotebook("単語復習", NotebookMode.PAGED, PaperTemplate.GRID, 0xFF3949AB)
+    val doc = repo.loadNotebookDocument(meta.id)!!
+    val pageId = doc.pages.first().id
+    val tape = TapeItem(x = 20f, y = 20f, widthDp = 100f, heightDp = 30f, label = "photosynthesis")
+    repo.savePageObjects(
+      meta.id,
+      pageId,
+      PageObjects(
+        tapes = listOf(tape),
+        textBoxes = listOf(TextBoxItem(x = 10f, y = 10f, text = "光合成の仕組みについて")),
+      ),
+    )
+
+    val dueBefore = repo.loadDueFsrsTapes()
+    assertEquals(1, dueBefore.size)
+    repo.gradeTapeReview(meta.id, pageId, tape.id, remembered = true)
+    assertTrue(repo.loadDueFsrsTapes().isEmpty())
+
+    val snippets = repo.collectCrossNotebookSnippets("光合成")
+    assertEquals(1, snippets.size)
+    assertEquals("単語復習", snippets.first().notebookTitle)
+
+    val docMode = repo.createNotebook("研究メモ", NotebookMode.DOCUMENT, PaperTemplate.BLANK, 0xFF0F766E)
+    val docLoaded = repo.loadNotebookDocument(docMode.id)!!
+    repo.saveNotebookDocument(
+      docLoaded.copy(
+        documentBlocks = listOf(
+          DocumentBlock(type = DocumentBlockType.HEADING_1, text = "第1章"),
+          DocumentBlock(type = DocumentBlockType.CHECKLIST, text = "実験確認", checked = true),
+        ),
+      ),
+    )
+    val exportedMd = PdfHelper.exportNotebookToMarkdown(repo, repo.loadNotebookDocument(docMode.id)!!)
+    assertTrue(exportedMd.contains("# 第1章"))
+    assertTrue(exportedMd.contains("- [x] 実験確認"))
+  }
 }

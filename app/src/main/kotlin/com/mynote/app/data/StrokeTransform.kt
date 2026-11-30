@@ -97,6 +97,8 @@ object StrokeTransform {
       images = objects.images.map { img ->
         img.copy(x = img.x + dxDp, y = img.y + dyDp)
       },
+      pdfTextEdits = objects.pdfTextEdits,
+      backgroundDecors = objects.backgroundDecors,
     )
   }
 
@@ -147,6 +149,8 @@ object StrokeTransform {
       images = objects.images.map { img ->
         if (img.y >= splitYDp) img.copy(y = img.y + deltaYDp) else img
       },
+      pdfTextEdits = objects.pdfTextEdits,
+      backgroundDecors = objects.backgroundDecors,
     )
   }
 

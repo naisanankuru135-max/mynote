@@ -31,6 +31,21 @@ import java.util.zip.ZipOutputStream
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
+data class DueTapeItem(
+  val notebookId: String,
+  val notebookTitle: String,
+  val pageIndex: Int,
+  val pageId: String,
+  val tape: TapeItem,
+)
+
+data class CrossNotebookSnippet(
+  val notebookId: String,
+  val notebookTitle: String,
+  val pageIndex: Int,
+  val text: String,
+)
+
 /**
  * Local-first storage repository saving notebook manifests, per-layer stroke binaries,
  * page objects, PDFs, audio recordings, and user preferences under `filesDir/mynote/`.
@@ -75,8 +90,10 @@ interface NotebookRepository {
     name: String,
     colorHex: Long = COVER_COLOR_PRESETS[0],
     parentId: String? = null,
+    iconEmoji: String = "📁",
   ): NotebookFolder
   suspend fun renameFolder(folderId: String, newName: String)
+  suspend fun updateFolderStyle(folderId: String, name: String, colorHex: Long, iconEmoji: String)
   suspend fun deleteFolder(folderId: String)
   suspend fun moveNotebookToFolder(notebookId: String, folderId: String?)
   suspend fun moveNotebooksToFolder(notebookIds: Set<String>, folderId: String?)
@@ -132,6 +149,11 @@ interface NotebookRepository {
   suspend fun saveCustomStamps(stamps: List<CustomStamp>)
   suspend fun loadCustomTemplates(): List<CustomTemplateItem>
   suspend fun saveCustomTemplates(templates: List<CustomTemplateItem>)
+  suspend fun loadCsvTableStamps(): List<CsvTableStamp>
+  suspend fun saveCsvTableStamps(stamps: List<CsvTableStamp>)
+  suspend fun loadDueFsrsTapes(nowMs: Long = System.currentTimeMillis()): List<DueTapeItem>
+  suspend fun gradeTapeReview(notebookId: String, pageId: String, tapeId: String, remembered: Boolean)
+  suspend fun collectCrossNotebookSnippets(query: String, maxSnippets: Int = 24): List<CrossNotebookSnippet>
   suspend fun loadClipboardHistory(): List<ClipboardEntry>
   suspend fun pushClipboardEntry(text: String)
   suspend fun loadStudyStats(): List<DailyStudyMetric>
@@ -186,6 +208,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   private val penCasesFile: File get() = File(rootDir, "pen_cases.json")
   private val stampsFile: File get() = File(rootDir, "custom_stamps.json")
   private val templatesFile: File get() = File(rootDir, "custom_templates.json")
+  private val csvTableStampsFile: File get() = File(rootDir, "csv_table_stamps.json")
   private val clipboardFile: File get() = File(rootDir, "clipboard_history.json")
   private val studyStatsFile: File get() = File(rootDir, "study_stats.json")
   private val settingsFile: File get() = File(rootDir, "settings.json")
@@ -419,11 +442,17 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     return meta
   }
 
-  override suspend fun createFolder(name: String, colorHex: Long, parentId: String?): NotebookFolder {
+  override suspend fun createFolder(
+    name: String,
+    colorHex: Long,
+    parentId: String?,
+    iconEmoji: String,
+  ): NotebookFolder {
     val folder = NotebookFolder(
       name = name.trim().ifBlank { "新しいフォルダ" },
       colorHex = colorHex,
       parentId = parentId,
+      iconEmoji = iconEmoji.ifBlank { "📁" },
     )
     val updated = withContext(Dispatchers.IO) {
       ioMutex.withLock {
@@ -445,6 +474,32 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         ensureRoot()
         val next = readFoldersLocked().map {
           if (it.id == folderId) it.copy(name = trimmed) else it
+        }
+        writeFoldersLocked(next)
+        next
+      }
+    }
+    _folders.value = updated
+  }
+
+  override suspend fun updateFolderStyle(
+    folderId: String,
+    name: String,
+    colorHex: Long,
+    iconEmoji: String,
+  ) {
+    val trimmed = name.trim()
+    val updated = withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        val next = readFoldersLocked().map {
+          if (it.id == folderId) {
+            it.copy(
+              name = trimmed.ifBlank { it.name },
+              colorHex = colorHex,
+              iconEmoji = iconEmoji.ifBlank { it.iconEmoji },
+            )
+          } else it
         }
         writeFoldersLocked(next)
         next
@@ -909,6 +964,118 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         ensureRoot()
         atomicWrite(templatesFile, json.encodeToString(templates))
       }
+    }
+  }
+
+  override suspend fun loadCsvTableStamps(): List<CsvTableStamp> = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      ensureRoot()
+      if (!csvTableStampsFile.exists()) return@withLock emptyList()
+      runCatching { json.decodeFromString<List<CsvTableStamp>>(csvTableStampsFile.readText()) }.getOrDefault(emptyList())
+    }
+  }
+
+  override suspend fun saveCsvTableStamps(stamps: List<CsvTableStamp>) {
+    withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        atomicWrite(csvTableStampsFile, json.encodeToString(stamps))
+      }
+    }
+  }
+
+  override suspend fun loadDueFsrsTapes(nowMs: Long): List<DueTapeItem> = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      ensureRoot()
+      val due = mutableListOf<DueTapeItem>()
+      val activeNotebooks = readIndexLocked().filter { it.deletedAtMs == null && !it.isLocked }
+      for (meta in activeNotebooks) {
+        val doc = readDocumentLocked(meta.id) ?: continue
+        doc.pages.forEachIndexed { pageIdx, page ->
+          val objsFile = objectsFile(meta.id, page.id)
+          if (!objsFile.exists()) return@forEachIndexed
+          val objs = runCatching { json.decodeFromString<PageObjects>(objsFile.readText()) }.getOrNull() ?: return@forEachIndexed
+          objs.tapes.forEach { tape ->
+            if (FsrsScheduler.isDue(tape, nowMs)) {
+              due.add(DueTapeItem(meta.id, meta.title, pageIdx, page.id, tape))
+            }
+          }
+        }
+      }
+      due.sortedBy { it.tape.nextReviewAtMs }.take(40)
+    }
+  }
+
+  override suspend fun gradeTapeReview(
+    notebookId: String,
+    pageId: String,
+    tapeId: String,
+    remembered: Boolean,
+  ) {
+    withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        val f = objectsFile(notebookId, pageId)
+        if (!f.exists()) return@withLock
+        val objs = runCatching { json.decodeFromString<PageObjects>(f.readText()) }.getOrNull() ?: return@withLock
+        val nextTapes = objs.tapes.map { t ->
+          if (t.id == tapeId) FsrsScheduler.scheduleReview(t, remembered) else t
+        }
+        atomicWrite(f, json.encodeToString(objs.copy(tapes = nextTapes)))
+      }
+    }
+  }
+
+  override suspend fun collectCrossNotebookSnippets(
+    query: String,
+    maxSnippets: Int,
+  ): List<CrossNotebookSnippet> = withContext(Dispatchers.IO) {
+    val keywords = query.lowercase()
+      .split(Regex("[\\s、。,．,.?!？!「」()（）]+"))
+      .map { it.trim() }
+      .filter { it.length >= 2 }
+    ioMutex.withLock {
+      ensureRoot()
+      val scored = mutableListOf<Pair<Int, CrossNotebookSnippet>>()
+      val active = readIndexLocked().filter { it.deletedAtMs == null && !it.isLocked }
+      for (meta in active) {
+        val doc = readDocumentLocked(meta.id) ?: continue
+        if (doc.documentBlocks.isNotEmpty()) {
+          val docText = doc.documentBlocks.joinToString("\n") { it.text }.trim()
+          if (docText.isNotEmpty()) {
+            val score = keywords.count { kw -> docText.contains(kw, ignoreCase = true) || meta.title.contains(kw, ignoreCase = true) }
+            scored.add(score to CrossNotebookSnippet(meta.id, meta.title, 0, docText.take(600)))
+          }
+        }
+        doc.pages.forEachIndexed { idx, page ->
+          val sb = StringBuilder()
+          if (page.recognizedHandwritingText.isNotBlank()) {
+            sb.append(page.recognizedHandwritingText).append('\n')
+          }
+          val objsFile = objectsFile(meta.id, page.id)
+          if (objsFile.exists()) {
+            val objs = runCatching { json.decodeFromString<PageObjects>(objsFile.readText()) }.getOrNull()
+            objs?.textBoxes?.forEach { if (it.text.isNotBlank()) sb.append(it.text).append('\n') }
+            objs?.stickyNotes?.forEach { sb.append(it.title).append(' ').append(it.body).append('\n') }
+            objs?.tables?.forEach { tbl ->
+              val cells = tbl.cells.filter { it.isNotBlank() }.joinToString(" | ")
+              if (cells.isNotBlank()) sb.append(cells).append('\n')
+            }
+          }
+          doc.audioClips.filter { it.pageIndex == idx }.forEach { clip ->
+            if (clip.aiSummary.isNotBlank()) sb.append(clip.aiSummary).append('\n')
+            if (clip.transcript.isNotBlank()) sb.append(clip.transcript).append('\n')
+          }
+          val text = sb.toString().trim()
+          if (text.isNotEmpty()) {
+            val score = keywords.count { kw -> text.contains(kw, ignoreCase = true) || meta.title.contains(kw, ignoreCase = true) }
+            scored.add(score to CrossNotebookSnippet(meta.id, meta.title, idx, text.take(500)))
+          }
+        }
+      }
+      scored.sortedByDescending { it.first }
+        .take(maxSnippets)
+        .map { it.second }
     }
   }
 

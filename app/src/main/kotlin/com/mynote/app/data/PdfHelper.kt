@@ -282,10 +282,15 @@ object PdfHelper {
 
     val pdfDoc = PdfDocument()
     try {
-      document.pages.forEachIndexed { index, page ->
+      var pageCounter = 0
+      if (document.meta.mode == NotebookMode.DOCUMENT && document.documentBlocks.isNotEmpty()) {
+        pageCounter += exportDocumentBlocksToPdf(pdfDoc, document, pageCounter)
+      }
+      document.pages.forEach { page ->
         val pageWidthPt = page.totalWidthDp.roundToInt().coerceAtLeast(200)
         val pageHeightPt = page.totalHeightDp.roundToInt().coerceAtLeast(200)
-        val pageInfo = PdfDocument.PageInfo.Builder(pageWidthPt, pageHeightPt, index + 1).create()
+        pageCounter += 1
+        val pageInfo = PdfDocument.PageInfo.Builder(pageWidthPt, pageHeightPt, pageCounter).create()
         val pdfPage = pdfDoc.startPage(pageInfo)
         drawPageOntoCanvas(
           canvas = pdfPage.canvas,
@@ -306,6 +311,96 @@ object PdfHelper {
     } finally {
       pdfDoc.close()
     }
+  }
+
+  private fun exportDocumentBlocksToPdf(
+    pdfDoc: PdfDocument,
+    document: NotebookDocument,
+    startPageNumber: Int,
+  ): Int {
+    val pageW = 595
+    val pageH = 842
+    val marginX = 48f
+    val maxWidth = (pageW - marginX * 2).roundToInt()
+    var pageIndex = 0
+    var currentPdfPage = pdfDoc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, startPageNumber + 1).create())
+    currentPdfPage.canvas.drawColor(Color.WHITE)
+    var curY = 56f
+
+    fun nextPage() {
+      pdfDoc.finishPage(currentPdfPage)
+      pageIndex += 1
+      currentPdfPage = pdfDoc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, startPageNumber + pageIndex + 1).create())
+      currentPdfPage.canvas.drawColor(Color.WHITE)
+      curY = 56f
+    }
+
+    val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.rgb(24, 28, 36)
+      textSize = 22f
+      isFakeBoldText = true
+    }
+    val titleLayout = StaticLayout.Builder.obtain(document.meta.title, 0, document.meta.title.length, titlePaint, maxWidth).build()
+    currentPdfPage.canvas.withSave {
+      translate(marginX, curY)
+      titleLayout.draw(this)
+    }
+    curY += titleLayout.height + 16f
+
+    for (block in document.documentBlocks) {
+      val displayText = when (block.type) {
+        DocumentBlockType.HEADING_1 -> block.text
+        DocumentBlockType.HEADING_2 -> block.text
+        DocumentBlockType.BULLET -> "• ${block.text}"
+        DocumentBlockType.CHECKLIST -> "${if (block.checked) "☑" else "☐"} ${block.text}"
+        DocumentBlockType.QUOTE -> "│ ${block.text}"
+        DocumentBlockType.TABLE -> block.tableRows.takeIf { it.isNotEmpty() }
+          ?.joinToString("\n") { row -> row.joinToString(" | ") }
+          ?: block.text.ifBlank { "[表ブロック]" }
+        DocumentBlockType.PARAGRAPH -> block.text
+      }
+      val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = when (block.type) {
+          DocumentBlockType.QUOTE -> Color.rgb(88, 96, 108)
+          else -> Color.rgb(32, 36, 44)
+        }
+        textSize = when (block.type) {
+          DocumentBlockType.HEADING_1 -> 18f
+          DocumentBlockType.HEADING_2 -> 15f
+          else -> 12f
+        }
+        isFakeBoldText = block.type == DocumentBlockType.HEADING_1 || block.type == DocumentBlockType.HEADING_2
+      }
+      val padLeft = if (block.type == DocumentBlockType.QUOTE) 10f else 0f
+      val layout = StaticLayout.Builder.obtain(
+        displayText,
+        0,
+        displayText.length,
+        tp,
+        (maxWidth - padLeft * 2).roundToInt().coerceAtLeast(40),
+      ).build()
+      if (curY + layout.height + 16f > pageH - 48f) {
+        nextPage()
+      }
+      if (block.type == DocumentBlockType.TABLE) {
+        val boxPaint = Paint().apply { color = Color.rgb(243, 244, 246) }
+        currentPdfPage.canvas.drawRect(
+          marginX,
+          curY - 4f,
+          pageW - marginX,
+          curY + layout.height + 6f,
+          boxPaint,
+        )
+      }
+      currentPdfPage.canvas.withSave {
+        translate(marginX + padLeft, curY)
+        layout.draw(this)
+      }
+      curY += layout.height + 10f
+    }
+
+    pdfDoc.finishPage(currentPdfPage)
+    return pageIndex + 1
   }
 
   private suspend fun exportWithPdfBoxDirectEdits(
@@ -433,6 +528,36 @@ object PdfHelper {
       sb.append("## 目次\n")
       outlineBookmarks.forEach { bm ->
         sb.append("- ${bm.label} (P.${bm.pageIndex + 1})\n")
+      }
+      sb.append("\n")
+    }
+
+    if (document.meta.mode == NotebookMode.DOCUMENT && document.documentBlocks.isNotEmpty()) {
+      document.documentBlocks.forEach { block ->
+        when (block.type) {
+          DocumentBlockType.HEADING_1 -> sb.append("# ${block.text}\n\n")
+          DocumentBlockType.HEADING_2 -> sb.append("## ${block.text}\n\n")
+          DocumentBlockType.BULLET -> sb.append("- ${block.text}\n")
+          DocumentBlockType.CHECKLIST -> sb.append("- [${if (block.checked) "x" else " "}] ${block.text}\n")
+          DocumentBlockType.QUOTE -> sb.append("> ${block.text.replace("\n", "\n> ")}\n\n")
+          DocumentBlockType.TABLE -> {
+            val rows = block.tableRows
+            if (rows.isNotEmpty()) {
+              val cols = rows.maxOf { it.size }.coerceAtLeast(1)
+              rows.forEachIndexed { rIdx, r ->
+                val line = (0 until cols).joinToString(" | ") { c -> r.getOrNull(c).orEmpty().replace("|", "\\|") }
+                sb.append("| ").append(line).append(" |\n")
+                if (rIdx == 0) {
+                  sb.append("| ").append(List(cols) { "---" }.joinToString(" | ")).append(" |\n")
+                }
+              }
+              sb.append("\n")
+            } else {
+              sb.append("${block.text}\n\n")
+            }
+          }
+          DocumentBlockType.PARAGRAPH -> sb.append("${block.text}\n\n")
+        }
       }
       sb.append("\n")
     }
@@ -589,6 +714,7 @@ object PdfHelper {
   ) {
     val wPx = page.totalWidthDp * scalePxPerDp
     val hPx = page.totalHeightDp * scalePxPerDp
+    drawBackgroundDecors(canvas, repository, notebookId, objects.backgroundDecors, wPx, hPx, scalePxPerDp)
     val renderer = CanvasStrokeRenderer.create()
     val strokeMatrix = Matrix().apply { setScale(scalePxPerDp, scalePxPerDp) }
     val multiplyPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY) }
@@ -714,6 +840,56 @@ object PdfHelper {
         }
       }
       PaperTemplate.BLANK -> Unit
+    }
+  }
+
+  private fun drawBackgroundDecors(
+    canvas: Canvas,
+    repository: NotebookRepository,
+    notebookId: String,
+    decors: List<BackgroundDecorItem>,
+    wPx: Float,
+    hPx: Float,
+    scale: Float,
+  ) {
+    if (decors.isEmpty()) return
+    for (decor in decors) {
+      val dst = RectF(
+        decor.x * scale,
+        decor.y * scale,
+        (decor.x + decor.widthDp) * scale,
+        (decor.y + decor.heightDp) * scale,
+      )
+      canvas.withSave {
+        if (decor.clipToPageBounds) {
+          clipRect(0f, 0f, wPx, hPx)
+        }
+        val svgInline = decor.svgContent
+        if (svgInline.isNotBlank()) {
+          val saveAlpha = if (decor.opacity < 0.99f) {
+            saveLayerAlpha(dst, (decor.opacity * 255).roundToInt().coerceIn(10, 255))
+          } else {
+            -1
+          }
+          try {
+            SvgRenderer.renderToCanvas(this, svgInline, dst)
+          } finally {
+            if (saveAlpha >= 0) restoreToCount(saveAlpha)
+          }
+        } else if (!decor.fileName.isNullOrBlank()) {
+          val file = repository.getMediaFile(notebookId, decor.fileName)
+          if (file.exists()) {
+            val bmp = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+            if (bmp != null) {
+              val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                alpha = (decor.opacity * 255).roundToInt().coerceIn(10, 255)
+              }
+              drawBitmap(bmp, null, dst, paint)
+              bmp.recycle()
+            }
+          }
+        }
+      }
     }
   }
 
@@ -875,6 +1051,17 @@ object PdfHelper {
           }
         }
       }
+      if (s.labelText.isNotBlank()) {
+        val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+          color = s.strokeColorHex.toInt()
+          textSize = 13f * scale
+          isFakeBoldText = true
+          textAlign = Paint.Align.CENTER
+        }
+        val fm = labelPaint.fontMetrics
+        val baseline = rect.centerY() - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(s.labelText, rect.centerX(), baseline, labelPaint)
+      }
     }
 
     // Tables
@@ -943,6 +1130,28 @@ object PdfHelper {
           tb.y * scale + layout.height + 4f * scale,
           bgPaint,
         )
+      }
+      if (tb.decorationUnderline) {
+        val ulPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+          color = tb.underlineColorHex.toInt()
+          style = Paint.Style.FILL
+        }
+        val baseX = tb.x * scale
+        val baseY = tb.y * scale
+        for (lineIdx in 0 until layout.lineCount) {
+          val lineLeft = baseX + layout.getLineLeft(lineIdx)
+          val lineRight = baseX + layout.getLineRight(lineIdx)
+          val lineBottom = baseY + layout.getLineBottom(lineIdx).toFloat()
+          canvas.drawRoundRect(
+            lineLeft - 2f * scale,
+            lineBottom - 5f * scale,
+            lineRight + 2f * scale,
+            lineBottom + 1f * scale,
+            3f * scale,
+            3f * scale,
+            ulPaint,
+          )
+        }
       }
       canvas.withSave {
         translate(tb.x * scale, tb.y * scale)

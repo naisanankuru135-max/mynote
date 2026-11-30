@@ -169,6 +169,88 @@ object GoogleDriveClient {
           name = obj.optString("name", fileName),
           modifiedTime = obj.optString("modifiedTime"),
           sizeBytes = obj.optString("size").toLongOrNull() ?: zipFile.length(),
+          mimeType = mimeType,
+        ),
+      )
+    } catch (e: Exception) {
+      Result.failure(e)
+    } finally {
+      conn?.disconnect()
+    }
+  }
+
+  /**
+   * Updates an existing file in `MyNote_Backups` with matching [fileName], or uploads a new one
+   * if none exists yet (used for idempotent PDF mirroring in v3.0).
+   */
+  suspend fun uploadOrReplaceFile(
+    accessToken: String,
+    fileName: String,
+    file: File,
+    mimeType: String = "application/pdf",
+  ): Result<DriveBackupFile> = withContext(Dispatchers.IO) {
+    val cleanToken = accessToken.trim()
+    if (cleanToken.isBlank()) {
+      return@withContext Result.failure(IllegalStateException("Google Drive アクセストークンが未設定です。"))
+    }
+    if (!file.exists() || file.length() <= 0L) {
+      return@withContext Result.failure(IllegalStateException("アップロードするファイルが見つかりません。"))
+    }
+    val existing = listBackupFiles(cleanToken).getOrNull()?.firstOrNull { it.name == fileName }
+    if (existing == null || !isValidDriveFileId(existing.id)) {
+      return@withContext uploadBackupFile(
+        accessToken = cleanToken,
+        fileName = fileName,
+        zipFile = file,
+        mimeType = mimeType,
+      )
+    }
+
+    val boundary = "MyNotePatch_${UUID.randomUUID().toString().replace("-", "")}"
+    val metadataJson = JSONObject().put("name", fileName).toString()
+    val prefix = buildString {
+      append("--").append(boundary).append("\r\n")
+      append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
+      append(metadataJson).append("\r\n")
+      append("--").append(boundary).append("\r\n")
+      append("Content-Type: ").append(mimeType).append("\r\n\r\n")
+    }.toByteArray(Charsets.UTF_8)
+    val suffix = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+    val totalLength = prefix.size.toLong() + file.length() + suffix.size.toLong()
+
+    var conn: HttpURLConnection? = null
+    try {
+      val patchUrl = "https://www.googleapis.com/upload/drive/v3/files/${existing.id}?uploadType=multipart&fields=id,name,modifiedTime,size"
+      conn = (URL(patchUrl).openConnection() as HttpURLConnection).apply {
+        requestMethod = "PATCH"
+        connectTimeout = 20_000
+        readTimeout = 120_000
+        doOutput = true
+        setFixedLengthStreamingMode(totalLength)
+        setRequestProperty("Authorization", "Bearer $cleanToken")
+        setRequestProperty("Content-Type", "multipart/related; boundary=$boundary")
+      }
+      conn.outputStream.use { out ->
+        out.write(prefix)
+        file.inputStream().buffered().use { input ->
+          input.copyTo(out, bufferSize = 32 * 1024)
+        }
+        out.write(suffix)
+      }
+      val code = conn.responseCode
+      val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+      val resp = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+      if (code !in 200..299) {
+        return@withContext Result.failure(driveHttpException(resp, code))
+      }
+      val obj = JSONObject(resp)
+      Result.success(
+        DriveBackupFile(
+          id = obj.optString("id", existing.id),
+          name = obj.optString("name", fileName),
+          modifiedTime = obj.optString("modifiedTime"),
+          sizeBytes = obj.optString("size").toLongOrNull() ?: file.length(),
+          mimeType = mimeType,
         ),
       )
     } catch (e: Exception) {

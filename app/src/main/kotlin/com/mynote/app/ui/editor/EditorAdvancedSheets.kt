@@ -807,6 +807,7 @@ fun EditorMoreMenuSheet(
   onTogglePresentationMirror: () -> Unit,
   isPresentationActive: Boolean,
   onToggleToolbarPosition: () -> Unit,
+  onSetToolbarPosition: (ToolbarPosition) -> Unit = {},
   onToggleToolLabels: () -> Unit,
   onToggleOneHandedBar: () -> Unit,
   onOpenGeminiStudio: () -> Unit,
@@ -901,10 +902,17 @@ fun EditorMoreMenuSheet(
 
       // Toolbar Customization
       Text("ツールバー設定", style = MaterialTheme.typography.labelLarge)
-      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("ツールバー位置: ${uiState.settings.toolbarPosition.displayName}", modifier = Modifier.weight(1f))
-        TextButton(onClick = onToggleToolbarPosition) {
-          Text(if (uiState.settings.toolbarPosition == ToolbarPosition.TOP) "下部へ移動" else "上部へ移動")
+      Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        ToolbarPosition.entries.forEach { pos ->
+          FilterChip(
+            selected = uiState.settings.toolbarPosition == pos,
+            onClick = { onSetToolbarPosition(pos) },
+            label = { Text(pos.displayName) },
+          )
         }
       }
       Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

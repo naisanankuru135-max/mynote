@@ -113,6 +113,7 @@ fun MainNavigation(
         NotebookListScreen(
           repository = repository,
           onOpenNotebook = { notebookId -> backStack.add(Editor(notebookId)) },
+          onOpenNotebookAtPage = { notebookId, pageIndex -> backStack.add(Editor(notebookId, pageIndex)) },
         )
       }
       entry<Editor> { key ->
@@ -121,7 +122,11 @@ fun MainNavigation(
           initialPageIndex = key.initialPageIndex,
           repository = repository,
           onOpenNotebook = { targetId, targetPage ->
-            backStack.add(Editor(targetId, targetPage))
+            if (backStack.lastOrNull() is Editor) {
+              backStack[backStack.lastIndex] = Editor(targetId, targetPage)
+            } else {
+              backStack.add(Editor(targetId, targetPage))
+            }
           },
           onBack = { backStack.removeLastOrNull() },
         )

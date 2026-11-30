@@ -25,17 +25,24 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.filled.StickyNote2
+import androidx.compose.material.icons.automirrored.filled.WrapText
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
@@ -52,6 +59,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -69,11 +77,15 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mynote.app.data.BackgroundDecorItem
+import com.mynote.app.data.EditorEditLayerMode
 import com.mynote.app.data.ImageItem
 import com.mynote.app.data.PageObjects
+import com.mynote.app.data.PdfHyperlinkRect
 import com.mynote.app.data.ShapeItem
 import com.mynote.app.data.ShapeType
 import com.mynote.app.data.StickyNoteItem
@@ -155,6 +167,25 @@ fun CanvasObjectsOverlay(
   onAnalyzeLassoWithAi: (String) -> Unit = {},
   onSearchLassoInGoogle: () -> Unit = {},
   onSaveLassoAsStamp: () -> Unit = {},
+  editLayerMode: EditorEditLayerMode = EditorEditLayerMode.CONTENT,
+  selectedBackgroundDecorId: String? = null,
+  pageHyperlinks: List<PdfHyperlinkRect> = emptyList(),
+  onSelectBackgroundDecor: (String?) -> Unit = {},
+  onMoveBackgroundDecor: (String, Float, Float) -> Unit = { _, _, _ -> },
+  onMoveBackgroundDecorEnd: () -> Unit = {},
+  onResizeBackgroundDecor: (String, Float) -> Unit = { _, _ -> },
+  onUpdateBackgroundDecorOpacity: (String, Float) -> Unit = { _, _ -> },
+  onToggleBackgroundDecorClip: (String) -> Unit = {},
+  onDeleteBackgroundDecor: (String) -> Unit = {},
+  onEditShapeLabel: (ShapeItem) -> Unit = {},
+  onGradeTape: (String, Boolean) -> Unit = { _, _ -> },
+  onTapHyperlink: (PdfHyperlinkRect) -> Unit = {},
+  onAlignLasso: () -> Unit = {},
+  onReflowLasso: () -> Unit = {},
+  onRestyleLasso: () -> Unit = {},
+  onSpellCheckLasso: () -> Unit = {},
+  onTranslateLasso: () -> Unit = {},
+  onExtractLassoToMindMap: () -> Unit = {},
 ) {
   val density = LocalDensity.current.density
   val scale = camera.zoom * density
@@ -163,7 +194,29 @@ fun CanvasObjectsOverlay(
   val currentOnMoveLassoEnd by rememberUpdatedState(onMoveLassoSelectionEnd)
   val currentOnMoveRuler by rememberUpdatedState(onMoveRuler)
 
-  Box(modifier = modifier.fillMaxSize()) {
+  Box(modifier = modifier.fillMaxSize().clipToBounds()) {
+    // 0. Background Decor Layer (interactive in BACKGROUND mode, auto-locked in CONTENT mode)
+    objects.backgroundDecors.forEach { decor ->
+      BackgroundDecorOverlayItem(
+        decor = decor,
+        mediaFile = decor.fileName?.let(resolveMediaFile),
+        camera = camera,
+        density = density,
+        isEditable = !isReadingMode && editLayerMode == EditorEditLayerMode.BACKGROUND,
+        isSelected = selectedBackgroundDecorId == decor.id && editLayerMode == EditorEditLayerMode.BACKGROUND,
+        onSelect = { onSelectBackgroundDecor(decor.id) },
+        onMove = { dx, dy -> onMoveBackgroundDecor(decor.id, dx, dy) },
+        onMoveEnd = onMoveBackgroundDecorEnd,
+        onResizeScale = { factor -> onResizeBackgroundDecor(decor.id, factor) },
+        onToggleOpacity = {
+          val nextAlpha = if (decor.opacity > 0.65f) 0.45f else 0.92f
+          onUpdateBackgroundDecorOpacity(decor.id, nextAlpha)
+        },
+        onToggleClip = { onToggleBackgroundDecorClip(decor.id) },
+        onDelete = { onDeleteBackgroundDecor(decor.id) },
+      )
+    }
+
     // 1. Vector Shapes, Snap Guides, Preview Shape/Tape, Lasso Path, Selection Box, Vertical Space, Laser
     Canvas(modifier = Modifier.fillMaxSize()) {
       objects.shapes.forEach { shape ->
@@ -342,7 +395,7 @@ fun CanvasObjectsOverlay(
       )
     }
 
-    // 5. Memorization Tapes
+    // 5. Memorization Tapes (with FSRS ○/× active recall grading when revealed)
     objects.tapes.forEach { tape ->
       TapeOverlayItem(
         tape = tape,
@@ -352,7 +405,62 @@ fun CanvasObjectsOverlay(
         onTap = {
           if (activeTool == EditorTool.ERASER) onDeleteTape(tape.id) else onToggleTapeReveal(tape.id)
         },
+        onGrade = { remembered -> onGradeTape(tape.id, remembered) },
       )
+    }
+
+    // 5b. PDF Hyperlinks (clickable internal page jumps or external URLs)
+    if (pageHyperlinks.isNotEmpty() && (isReadingMode || activeTool == EditorTool.PAN)) {
+      pageHyperlinks.forEach { link ->
+        val sx = pageWidthDp / link.pageWidthPt.coerceAtLeast(1f)
+        val wx = link.leftPt * sx
+        val wy = link.topPt * sx
+        val ww = ((link.rightPt - link.leftPt) * sx).coerceAtLeast(16f)
+        val wh = ((link.bottomPt - link.topPt) * sx).coerceAtLeast(14f)
+        val tl = camera.worldToScreenPoint(Offset(wx, wy), density)
+        Box(
+          modifier = Modifier
+            .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
+            .size(width = (ww * camera.zoom).dp, height = (wh * camera.zoom).dp)
+            .background(Color(0xFF2563EB).copy(alpha = 0.08f), RoundedCornerShape(4.dp))
+            .border(1.dp, Color(0xFF2563EB).copy(alpha = 0.35f), RoundedCornerShape(4.dp))
+            .clickable { onTapHyperlink(link) },
+        )
+      }
+    }
+
+    // 5c. Shape Labels & Click-to-Edit Label overlay
+    objects.shapes.forEach { shape ->
+      val midWorld = Offset((shape.x1 + shape.x2) / 2f, (shape.y1 + shape.y2) / 2f)
+      val sp = camera.worldToScreenPoint(midWorld, density)
+      if (shape.labelText.isNotBlank() || allowObjectEdit) {
+        if (shape.labelText.isNotBlank()) {
+          Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+            modifier = Modifier
+              .offset { IntOffset((sp.x - 42f * density).roundToInt(), (sp.y - 12f * density).roundToInt()) }
+              .then(if (allowObjectEdit) Modifier.clickable { onEditShapeLabel(shape) } else Modifier),
+          ) {
+            Text(
+              shape.labelText,
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.SemiBold,
+              color = Color(shape.strokeColorHex),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+          }
+        } else if (allowObjectEdit && shape.type != ShapeType.LINE) {
+          Box(
+            modifier = Modifier
+              .offset { IntOffset((sp.x - 16f * density).roundToInt(), (sp.y - 16f * density).roundToInt()) }
+              .size(32.dp)
+              .clickable { onEditShapeLabel(shape) },
+          )
+        }
+      }
     }
 
     // 6. Shape delete chip in Eraser mode, or Polygon Vertex Handles in Pan/Shape/Lasso mode
@@ -449,6 +557,28 @@ fun CanvasObjectsOverlay(
             Icon(Icons.Default.TextFields, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(3.dp))
             Text("活字化", style = MaterialTheme.typography.labelSmall)
+          }
+          TextButton(onClick = onAlignLasso) {
+            Icon(Icons.AutoMirrored.Filled.FormatAlignLeft, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(2.dp))
+            Text("整列", style = MaterialTheme.typography.labelSmall)
+          }
+          TextButton(onClick = onReflowLasso) {
+            Icon(Icons.AutoMirrored.Filled.WrapText, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(2.dp))
+            Text("折返", style = MaterialTheme.typography.labelSmall)
+          }
+          IconButton(onClick = onRestyleLasso, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Default.Brush, contentDescription = "選択ペン色で変更", modifier = Modifier.size(18.dp))
+          }
+          IconButton(onClick = onSpellCheckLasso, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Default.Spellcheck, contentDescription = "スペルチェック", modifier = Modifier.size(18.dp))
+          }
+          IconButton(onClick = onTranslateLasso, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Default.Translate, contentDescription = "日本語翻訳", modifier = Modifier.size(18.dp))
+          }
+          IconButton(onClick = onExtractLassoToMindMap, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Default.AccountTree, contentDescription = "マップへ抜粋", modifier = Modifier.size(18.dp))
           }
           TextButton(onClick = { onAnalyzeLassoWithAi("この選択範囲の手書き・図解をわかりやすく解説してください。") }) {
             Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -759,30 +889,52 @@ private fun TapeOverlayItem(
   density: Float,
   isEraser: Boolean,
   onTap: () -> Unit,
+  onGrade: (Boolean) -> Unit = {},
 ) {
   val tl = camera.worldToScreenPoint(Offset(tape.x, tape.y), density)
   val wDp = (tape.widthDp * camera.zoom).dp
   val hDp = (tape.heightDp * camera.zoom).dp
   val color = Color(tape.colorHex)
 
-  Surface(
-    onClick = onTap,
-    shape = RoundedCornerShape(6.dp),
-    color = if (tape.isRevealed) color.copy(alpha = 0.14f) else color.copy(alpha = 0.94f),
-    border = if (tape.isRevealed || isEraser) {
-      BorderStroke(1.5.dp, if (isEraser) Color.Red else color)
-    } else null,
-    modifier = Modifier
-      .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
-      .size(width = wDp, height = hDp),
-  ) {
-    Box(contentAlignment = Alignment.CenterEnd, modifier = Modifier.padding(horizontal = 4.dp)) {
-      Icon(
-        imageVector = if (isEraser) Icons.Default.Close else if (tape.isRevealed) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-        contentDescription = null,
-        tint = if (tape.isRevealed) color else Color.White.copy(alpha = 0.85f),
-        modifier = Modifier.size(14.dp),
-      )
+  Box(modifier = Modifier.offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }) {
+    Surface(
+      onClick = onTap,
+      shape = RoundedCornerShape(6.dp),
+      color = if (tape.isRevealed) color.copy(alpha = 0.14f) else color.copy(alpha = 0.94f),
+      border = if (tape.isRevealed || isEraser) {
+        BorderStroke(1.5.dp, if (isEraser) Color.Red else color)
+      } else null,
+      modifier = Modifier.size(width = wDp, height = hDp),
+    ) {
+      Box(contentAlignment = Alignment.CenterEnd, modifier = Modifier.padding(horizontal = 4.dp)) {
+        Icon(
+          imageVector = if (isEraser) Icons.Default.Close else if (tape.isRevealed) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+          contentDescription = null,
+          tint = if (tape.isRevealed) color else Color.White.copy(alpha = 0.85f),
+          modifier = Modifier.size(14.dp),
+        )
+      }
+    }
+    if (tape.isRevealed && !isEraser) {
+      Row(
+        modifier = Modifier.offset { IntOffset(0, (hDp.value * density + 2f).roundToInt()) },
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        Surface(
+          onClick = { onGrade(true) },
+          shape = RoundedCornerShape(8.dp),
+          color = Color(0xFF10B981),
+        ) {
+          Text("○", style = MaterialTheme.typography.labelSmall, color = Color.White, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
+        }
+        Surface(
+          onClick = { onGrade(false) },
+          shape = RoundedCornerShape(8.dp),
+          color = Color(0xFFEF4444),
+        ) {
+          Text("×", style = MaterialTheme.typography.labelSmall, color = Color.White, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
+        }
+      }
     }
   }
 }
@@ -809,7 +961,7 @@ private fun TextBoxOverlayItem(
     }
   }
 
-  Box(
+  Column(
     modifier = Modifier
       .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
       .widthIn(min = 60.dp, max = (item.widthDp * camera.zoom).dp)
@@ -833,6 +985,14 @@ private fun TextBoxOverlayItem(
       )
       .padding(6.dp),
   ) {
+    if (item.isTranslationOverlay) {
+      Text(
+        "翻訳ノート",
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.Bold,
+        color = Color(0xFFB45309),
+      )
+    }
     Text(
       text = item.text,
       color = Color(item.textColorHex),
@@ -840,6 +1000,118 @@ private fun TextBoxOverlayItem(
       fontSize = (item.fontSizeSp * camera.zoom).coerceIn(8f, 48f).sp,
       lineHeight = (item.fontSizeSp * 1.35f * camera.zoom).coerceIn(11f, 64f).sp,
     )
+    if (item.decorationUnderline) {
+      Box(
+        modifier = Modifier
+          .padding(top = 2.dp)
+          .widthIn(min = 48.dp, max = ((item.widthDp - 12f) * camera.zoom).coerceAtLeast(48f).dp)
+          .size(height = (4f * camera.zoom).coerceIn(2f, 8f).dp, width = ((item.widthDp - 16f) * camera.zoom).coerceAtLeast(48f).dp)
+          .background(Color(item.underlineColorHex), RoundedCornerShape(3.dp)),
+      )
+    }
+  }
+}
+
+@Composable
+private fun BackgroundDecorOverlayItem(
+  decor: BackgroundDecorItem,
+  mediaFile: File?,
+  camera: CanvasCamera,
+  density: Float,
+  isEditable: Boolean,
+  isSelected: Boolean,
+  onSelect: () -> Unit,
+  onMove: (Float, Float) -> Unit,
+  onMoveEnd: () -> Unit,
+  onResizeScale: (Float) -> Unit,
+  onToggleOpacity: () -> Unit,
+  onToggleClip: () -> Unit,
+  onDelete: () -> Unit,
+) {
+  val currentScale by rememberUpdatedState(camera.zoom * density)
+  val currentOnMove by rememberUpdatedState(onMove)
+  val currentOnMoveEnd by rememberUpdatedState(onMoveEnd)
+  val tl = camera.worldToScreenPoint(Offset(decor.x, decor.y), density)
+  val wDp = (decor.widthDp * camera.zoom).coerceAtLeast(40f).dp
+  val hDp = (decor.heightDp * camera.zoom).coerceAtLeast(32f).dp
+
+  val renderBmp = remember(decor.id, decor.svgContent, mediaFile?.absolutePath, decor.widthDp, decor.heightDp) {
+    val inline = decor.svgContent
+    if (inline.isNotBlank()) {
+      runCatching {
+        SvgRenderer.renderToBitmap(
+          inline,
+          (decor.widthDp * 2f).roundToInt().coerceIn(64, 1200),
+          (decor.heightDp * 2f).roundToInt().coerceIn(64, 1200),
+        ).asImageBitmap()
+      }.getOrNull()
+    } else if (mediaFile != null && mediaFile.exists()) {
+      runCatching { BitmapFactory.decodeFile(mediaFile.absolutePath)?.asImageBitmap() }.getOrNull()
+    } else null
+  }
+
+  Box(
+    modifier = Modifier
+      .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
+      .size(width = wDp, height = hDp)
+      .then(
+        if (isEditable) {
+          Modifier
+            .border(
+              width = if (isSelected) 2.dp else 1.dp,
+              color = if (isSelected) Color(0xFF0EA5E9) else Color(0xFF0EA5E9).copy(alpha = 0.45f),
+              shape = RoundedCornerShape(6.dp),
+            )
+            .clickable(onClick = onSelect)
+            .pointerInput(decor.id) {
+              detectDragGestures(
+                onDragEnd = { currentOnMoveEnd() },
+                onDragCancel = { currentOnMoveEnd() },
+                onDrag = { change, drag ->
+                  change.consume()
+                  currentOnMove(drag.x / currentScale, drag.y / currentScale)
+                },
+              )
+            }
+        } else Modifier,
+      ),
+  ) {
+    if (renderBmp != null) {
+      Image(
+        bitmap = renderBmp,
+        contentDescription = null,
+        contentScale = ContentScale.Fit,
+        alpha = decor.opacity.coerceIn(0.1f, 1f),
+        modifier = Modifier.fillMaxSize(),
+      )
+    }
+    if (isEditable && isSelected) {
+      Row(
+        modifier = Modifier
+          .align(Alignment.TopEnd)
+          .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f), RoundedCornerShape(10.dp))
+          .padding(horizontal = 4.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
+        IconButton(onClick = { onResizeScale(1.15f) }, modifier = Modifier.size(26.dp)) {
+          Icon(Icons.Default.OpenInFull, contentDescription = "拡大", modifier = Modifier.size(14.dp))
+        }
+        IconButton(onClick = onToggleOpacity, modifier = Modifier.size(26.dp)) {
+          Icon(Icons.Default.Visibility, contentDescription = "透明度切替", modifier = Modifier.size(14.dp))
+        }
+        IconButton(onClick = onToggleClip, modifier = Modifier.size(26.dp)) {
+          Icon(
+            Icons.Default.Crop,
+            contentDescription = "ページ内クリップ",
+            tint = if (decor.clipToPageBounds) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(14.dp),
+          )
+        }
+        IconButton(onClick = onDelete, modifier = Modifier.size(26.dp)) {
+          Icon(Icons.Default.Delete, contentDescription = "削除", modifier = Modifier.size(14.dp))
+        }
+      }
+    }
   }
 }
 

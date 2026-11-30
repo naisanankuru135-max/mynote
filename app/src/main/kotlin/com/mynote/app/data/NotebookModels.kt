@@ -16,6 +16,7 @@ import java.util.UUID
 enum class NotebookMode(val displayName: String) {
   PAGED("ページ形式"),
   INFINITE("無限キャンバス"),
+  DOCUMENT("ドキュメント形式"),
 }
 
 /**
@@ -101,6 +102,22 @@ enum class EraserMode(val displayName: String) {
 enum class ToolbarPosition(val displayName: String) {
   TOP("上部"),
   BOTTOM("下部"),
+  LEFT("左端"),
+  RIGHT("右端"),
+}
+
+@Serializable
+enum class EditorEditLayerMode(val displayName: String) {
+  CONTENT("本文編集"),
+  BACKGROUND("背景編集"),
+}
+
+@Serializable
+enum class AmbientSoundMode(val displayName: String) {
+  OFF("OFF"),
+  RAIN("雨音"),
+  WHITE_NOISE("ホワイトノイズ"),
+  CAFE("カフェ環境音"),
 }
 
 @Serializable
@@ -108,6 +125,7 @@ enum class PageLayoutMode(val displayName: String) {
   SINGLE("単ページ"),
   TWO_PAGE_SPREAD("見開き2ページ"),
   VERTICAL_CONTINUOUS("縦スクロール"),
+  FOUR_PAGE_GRID("4ページ俯瞰"),
 }
 
 @Serializable
@@ -146,6 +164,8 @@ data class PenSlot(
   val colorHex: Long,
   val sizeDp: Float,
   val alpha: Float = toolType.defaultAlpha,
+  val stabilization: Float = 0f,
+  val pressureGamma: Float = 1f,
 ) {
   fun toBrush(): Brush {
     val safeSize = sizeDp.coerceIn(0.5f, 64f)
@@ -263,6 +283,10 @@ data class ShapeItem(
   val fillColorHex: Long = 0xFF42A5F5,
   val fillAlpha: Float = 0.15f,
   val points: List<NormalizedPoint> = emptyList(),
+  val labelText: String = "",
+  val isConnector: Boolean = false,
+  val fromShapeId: String? = null,
+  val toShapeId: String? = null,
 )
 
 /**
@@ -295,6 +319,12 @@ data class TapeItem(
   val colorHex: Long = 0xFF26A69A,
   val isRevealed: Boolean = false,
   val label: String = "",
+  val correctCount: Int = 0,
+  val wrongCount: Int = 0,
+  val fsrsStabilityDays: Float = 1f,
+  val fsrsDifficulty: Float = 5f,
+  val nextReviewAtMs: Long = 0L,
+  val lastReviewedAtMs: Long = 0L,
 )
 
 /**
@@ -311,6 +341,23 @@ data class TextBoxItem(
   val textColorHex: Long = 0xFF1A1C1E,
   val backgroundColorHex: Long = 0x00000000,
   val customFontFileName: String? = null,
+  val decorationUnderline: Boolean = false,
+  val underlineColorHex: Long = 0x80FDE047L,
+  val isTranslationOverlay: Boolean = false,
+)
+
+@Serializable
+data class BackgroundDecorItem(
+  val id: String = UUID.randomUUID().toString(),
+  val svgContent: String = "",
+  val fileName: String? = null,
+  val x: Float = 20f,
+  val y: Float = 20f,
+  val widthDp: Float = 240f,
+  val heightDp: Float = 240f,
+  val opacity: Float = 0.28f,
+  val tintColorHex: Long = 0xFF334155L,
+  val clipToPageBounds: Boolean = true,
 )
 
 /**
@@ -381,6 +428,7 @@ data class PageObjects(
   val tables: List<TableItem> = emptyList(),
   val images: List<ImageItem> = emptyList(),
   val pdfTextEdits: List<PdfDirectEditRecord> = emptyList(),
+  val backgroundDecors: List<BackgroundDecorItem> = emptyList(),
 )
 
 /**
@@ -416,12 +464,55 @@ data class AudioClipMeta(
 )
 
 @Serializable
+enum class DocumentBlockType(val displayName: String) {
+  HEADING_1("見出し1"),
+  HEADING_2("見出し2"),
+  PARAGRAPH("本文"),
+  BULLET("箇条書き"),
+  CHECKLIST("チェックリスト"),
+  QUOTE("引用"),
+  TABLE("表"),
+}
+
+@Serializable
+data class DocumentBlock(
+  val id: String = UUID.randomUUID().toString(),
+  val type: DocumentBlockType = DocumentBlockType.PARAGRAPH,
+  val text: String = "",
+  val checked: Boolean = false,
+  val tableRows: List<List<String>> = emptyList(),
+)
+
+@Serializable
+data class MindMapNode(
+  val id: String = UUID.randomUUID().toString(),
+  val title: String,
+  val excerptText: String = "",
+  val sourcePageIndex: Int = 0,
+  val sourceWorldY: Float = 0f,
+  val x: Float = 80f,
+  val y: Float = 80f,
+  val colorHex: Long = 0xFFE0F2FEL,
+  val parentId: String? = null,
+)
+
+@Serializable
+data class CsvTableStamp(
+  val id: String = UUID.randomUUID().toString(),
+  val name: String,
+  val rows: Int,
+  val cols: Int,
+  val cells: List<String>,
+)
+
+@Serializable
 data class NotebookFolder(
   val id: String = UUID.randomUUID().toString(),
   val name: String,
   val colorHex: Long = COVER_COLOR_PRESETS.first(),
   val createdAtMs: Long = System.currentTimeMillis(),
   val parentId: String? = null,
+  val iconEmoji: String = "📁",
 )
 
 /**
@@ -450,6 +541,7 @@ data class NotebookMeta(
   val paperOrientation: PaperOrientation = PaperOrientation.PORTRAIT,
   val paperBackgroundColorHex: Long = 0xFFFFFEFB,
   val paperTexture: PaperTexture = PaperTexture.PLAIN,
+  val defaultHandwritingFontFileName: String? = null,
 )
 
 /**
@@ -462,6 +554,8 @@ data class NotebookDocument(
   val bookmarks: List<ExcerptBookmark> = emptyList(),
   val audioClips: List<AudioClipMeta> = emptyList(),
   val deletedPages: List<PageMeta> = emptyList(),
+  val documentBlocks: List<DocumentBlock> = emptyList(),
+  val mindMapNodes: List<MindMapNode> = emptyList(),
 )
 
 @Serializable
@@ -532,6 +626,15 @@ data class AppSettings(
   val hasCreatedSampleNotebook: Boolean = false,
   val imageGenModel: String = DEFAULT_IMAGE_GEN_MODEL,
   val activePenCaseId: String = "default",
+  val personalDictionary: List<String> = emptyList(),
+  val drivePdfAutoMirror: Boolean = false,
+  val eyeCareFilterEnabled: Boolean = false,
+  val eyeCareStrength: Float = 0.22f,
+  val readingRulerEnabled: Boolean = false,
+  val ambientSoundMode: AmbientSoundMode = AmbientSoundMode.OFF,
+  val snapToGridEnabled: Boolean = false,
+  val openNotebookTabIds: List<String> = emptyList(),
+  val defaultHandwritingFontFileName: String? = null,
 )
 
 const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"

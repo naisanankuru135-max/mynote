@@ -11,8 +11,8 @@ android {
     applicationId = "com.mynote.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 6
-    versionName = "2.1.0"
+    versionCode = 7
+    versionName = "3.0.0"
   }
 
   buildTypes {

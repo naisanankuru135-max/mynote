@@ -65,6 +65,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.mynote.app.data.DailyStudyMetric
+import com.mynote.app.data.DueTapeItem
 import com.mynote.app.data.NotebookDocument
 import com.mynote.app.data.NotebookMeta
 import kotlinx.coroutines.launch
@@ -80,6 +81,7 @@ import java.util.Locale
 fun QuickCreateTileSheet(
   onDismiss: () -> Unit,
   onQuickCanvas: () -> Unit,
+  onQuickDocument: () -> Unit = {},
   onQuickText: () -> Unit,
   onQuickAudio: () -> Unit,
   onImportPdf: () -> Unit,
@@ -101,6 +103,7 @@ fun QuickCreateTileSheet(
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         QuickTileItem(Icons.Default.Draw, "自由に描く") { onDismiss(); onQuickCanvas() }
+        QuickTileItem(Icons.Default.TextFields, "ドキュメント形式") { onDismiss(); onQuickDocument() }
         QuickTileItem(Icons.Default.TextFields, "詳細作成") { onDismiss(); onQuickText() }
         QuickTileItem(Icons.Default.Mic, "音声録音ノート") { onDismiss(); onQuickAudio() }
         QuickTileItem(Icons.Default.PictureAsPdf, "PDF読込") { onDismiss(); onImportPdf() }
@@ -626,6 +629,93 @@ fun EditTagsDialog(
     },
     dismissButton = {
       TextButton(onClick = onDismiss) { Text("キャンセル") }
+    },
+  )
+}
+
+/**
+ * Item 05: FSRS Today's Due Tape Review dialog accessible from the compact Home banner.
+ */
+@Composable
+fun FsrsReviewDialog(
+  dueTapes: List<DueTapeItem>,
+  onGrade: (DueTapeItem, remembered: Boolean) -> Unit,
+  onJumpToPage: (notebookId: String, pageIndex: Int) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val current = dueTapes.firstOrNull()
+  var answerRevealed by remember(current?.tape?.id) { mutableStateOf(false) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("今日の復習 (FSRS・残り${dueTapes.size}件)") },
+    text = {
+      if (current == null) {
+        Text("本日の復習予定テープはすべて完了しました！")
+      } else {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Text(
+            "${current.notebookTitle} — P.${current.pageIndex + 1}",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+          )
+          Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Text(
+                text = if (answerRevealed) {
+                  current.tape.label.ifBlank { "(ラベル未入力の暗記テープ — ページで確認できます)" }
+                } else {
+                  "この箇所の内容を思い出してみましょう"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (answerRevealed) FontWeight.SemiBold else FontWeight.Normal,
+              )
+              Text(
+                "正解 ${current.tape.correctCount}回 / 要復習 ${current.tape.wrongCount}回",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!answerRevealed) {
+              FilledTonalButton(onClick = { answerRevealed = true }) {
+                Text("ラベル・答えを表示")
+              }
+            }
+            TextButton(onClick = {
+              onDismiss()
+              onJumpToPage(current.notebookId, current.pageIndex)
+            }) {
+              Text("ノートで開く")
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      if (current != null) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          FilledTonalButton(onClick = { onGrade(current, false) }) {
+            Text("もう一度 (×)")
+          }
+          Button(onClick = { onGrade(current, true) }) {
+            Text("覚えた (○)")
+          }
+        }
+      } else {
+        TextButton(onClick = onDismiss) { Text("完了") }
+      }
+    },
+    dismissButton = {
+      if (current != null) {
+        TextButton(onClick = onDismiss) { Text("あとで") }
+      }
     },
   )
 }

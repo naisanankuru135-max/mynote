@@ -11,15 +11,22 @@ import androidx.lifecycle.viewModelScope
 import com.mynote.app.data.AppSettings
 import com.mynote.app.data.COVER_COLOR_PRESETS
 import com.mynote.app.data.CoverStyle
+import com.mynote.app.data.CsvTableStamp
+import com.mynote.app.data.CustomStamp
 import com.mynote.app.data.DailyStudyMetric
 import com.mynote.app.data.DriveAuthManager
 import com.mynote.app.data.DriveAuthOutcome
 import com.mynote.app.data.DriveBackupFile
+import com.mynote.app.data.DueTapeItem
 import com.mynote.app.data.FileNotebookRepository
+import com.mynote.app.data.GalleryCoverPreset
+import com.mynote.app.data.GalleryPaperPreset
+import com.mynote.app.data.GalleryStickerPreset
 import com.mynote.app.data.GeminiApiClient
 import com.mynote.app.data.GoogleDriveClient
 import com.mynote.app.data.GoogleDriveShareHelper
 import com.mynote.app.data.ImageItem
+import com.mynote.app.data.MyNoteAiAgent
 import com.mynote.app.data.NotebookDocument
 import com.mynote.app.data.NotebookFolder
 import com.mynote.app.data.NotebookMeta
@@ -54,6 +61,7 @@ enum class NotebookFilter(val label: String) {
   UNTAGGED("タグなし"),
   PAGED("ページ形式"),
   INFINITE("無限キャンバス"),
+  DOCUMENT("ドキュメント"),
   PDF("PDF"),
   TRASH("ゴミ箱"),
 }
@@ -81,6 +89,11 @@ data class NotebookListUiState(
   val isGeneratingCover: Boolean = false,
   val studyStats: List<DailyStudyMetric> = emptyList(),
   val customFonts: List<String> = emptyList(),
+  val dueFsrsTapes: List<DueTapeItem> = emptyList(),
+  val customCsvStamps: List<CsvTableStamp> = emptyList(),
+  val isAskingCrossAi: Boolean = false,
+  val crossAiAnswer: String? = null,
+  val crossAiError: String? = null,
   val isLoading: Boolean = true,
   val statusMessage: String? = null,
 ) {
@@ -111,6 +124,11 @@ private data class HomeRemoteState(
   val isGeneratingCover: Boolean = false,
   val studyStats: List<DailyStudyMetric> = emptyList(),
   val customFonts: List<String> = emptyList(),
+  val dueFsrsTapes: List<DueTapeItem> = emptyList(),
+  val customCsvStamps: List<CsvTableStamp> = emptyList(),
+  val isAskingCrossAi: Boolean = false,
+  val crossAiAnswer: String? = null,
+  val crossAiError: String? = null,
   val isReady: Boolean = false,
   val statusMessage: String? = null,
 )
@@ -164,6 +182,7 @@ class NotebookListViewModel(
         NotebookFilter.UNTAGGED -> meta.tags.isEmpty()
         NotebookFilter.PAGED -> meta.mode == NotebookMode.PAGED && !meta.hasPdf
         NotebookFilter.INFINITE -> meta.mode == NotebookMode.INFINITE
+        NotebookFilter.DOCUMENT -> meta.mode == NotebookMode.DOCUMENT
         NotebookFilter.PDF -> meta.hasPdf
       }
       matchesFolder && matchesTag && matchesQuery && matchesFilter
@@ -204,6 +223,11 @@ class NotebookListViewModel(
       isGeneratingCover = rs.isGeneratingCover,
       studyStats = rs.studyStats,
       customFonts = rs.customFonts,
+      dueFsrsTapes = rs.dueFsrsTapes,
+      customCsvStamps = rs.customCsvStamps,
+      isAskingCrossAi = rs.isAskingCrossAi,
+      crossAiAnswer = rs.crossAiAnswer,
+      crossAiError = rs.crossAiError,
       isLoading = !rs.isReady,
       statusMessage = rs.statusMessage,
     )
@@ -219,7 +243,17 @@ class NotebookListViewModel(
       repository.createQuickStartSampleNotebookIfNeeded()
       val stats = repository.loadStudyStats()
       val fonts = repository.getFontDir().listFiles()?.map { it.name }?.sorted().orEmpty()
-      remoteState.update { it.copy(isReady = true, studyStats = stats, customFonts = fonts) }
+      val dueTapes = repository.loadDueFsrsTapes()
+      val csvStamps = repository.loadCsvTableStamps()
+      remoteState.update {
+        it.copy(
+          isReady = true,
+          studyStats = stats,
+          customFonts = fonts,
+          dueFsrsTapes = dueTapes,
+          customCsvStamps = csvStamps,
+        )
+      }
     }
   }
 
@@ -227,7 +261,16 @@ class NotebookListViewModel(
     viewModelScope.launch {
       val stats = repository.loadStudyStats()
       val fonts = repository.getFontDir().listFiles()?.map { it.name }?.sorted().orEmpty()
-      remoteState.update { it.copy(studyStats = stats, customFonts = fonts) }
+      val dueTapes = repository.loadDueFsrsTapes()
+      val csvStamps = repository.loadCsvTableStamps()
+      remoteState.update {
+        it.copy(
+          studyStats = stats,
+          customFonts = fonts,
+          dueFsrsTapes = dueTapes,
+          customCsvStamps = csvStamps,
+        )
+      }
     }
   }
 
@@ -278,10 +321,23 @@ class NotebookListViewModel(
     name: String,
     colorHex: Long = COVER_COLOR_PRESETS.first(),
     parentId: String? = uiState.value.selectedFolderId,
+    iconEmoji: String = "📁",
   ) {
     viewModelScope.launch {
-      val created = repository.createFolder(name, colorHex, parentId)
-      reportStatus("フォルダ「${created.name}」を作成しました")
+      val created = repository.createFolder(name, colorHex, parentId, iconEmoji)
+      reportStatus("フォルダ「${created.iconEmoji} ${created.name}」を作成しました")
+    }
+  }
+
+  fun updateFolderStyle(
+    folderId: String,
+    name: String,
+    colorHex: Long,
+    iconEmoji: String,
+  ) {
+    viewModelScope.launch {
+      repository.updateFolderStyle(folderId, name, colorHex, iconEmoji)
+      reportStatus("フォルダスタイルを更新しました")
     }
   }
 
@@ -955,6 +1011,116 @@ class NotebookListViewModel(
   suspend fun verifyPinAsync(pin: String): Boolean = withContext(Dispatchers.Default) {
     val savedHash = uiState.value.settings.pinHashSha256 ?: return@withContext true
     FileNotebookRepository.verifyPin(pin, savedHash)
+  }
+
+  // --- v3.0 Gallery, FSRS Review, Cross-Notebook AI ---
+
+  fun getFontDir(): File = repository.getFontDir()
+
+  fun gradeFsrsTape(item: DueTapeItem, remembered: Boolean) {
+    viewModelScope.launch {
+      repository.gradeTapeReview(item.notebookId, item.pageId, item.tape.id, remembered)
+      val remaining = repository.loadDueFsrsTapes()
+      remoteState.update { it.copy(dueFsrsTapes = remaining) }
+      reportStatus(if (remembered) "「覚えた」を記録しました（次の復習間隔を延長）" else "要復習として短い間隔にリセットしました")
+    }
+  }
+
+  fun createNotebookFromGalleryCover(
+    preset: GalleryCoverPreset,
+    onCreated: (String) -> Unit,
+  ) {
+    createNotebook(
+      title = preset.name,
+      mode = NotebookMode.PAGED,
+      template = preset.paperTemplate,
+      coverColorHex = preset.coverColorHex,
+      coverStyle = preset.style,
+      onCreated = onCreated,
+    )
+  }
+
+  fun createNotebookFromGalleryPaper(
+    preset: GalleryPaperPreset,
+    onCreated: (String) -> Unit,
+  ) {
+    val targetFolderId = uiState.value.selectedFolderId
+    viewModelScope.launch {
+      val created = repository.createNotebook(
+        title = preset.name,
+        mode = NotebookMode.PAGED,
+        template = PaperTemplate.BLANK,
+        coverColorHex = COVER_COLOR_PRESETS[2],
+        folderId = targetFolderId,
+      )
+      val doc = repository.loadNotebookDocument(created.id)
+      if (doc != null && doc.pages.isNotEmpty()) {
+        val updatedPages = doc.pages.mapIndexed { idx, p ->
+          if (idx == 0) p.copy(customSvgTemplate = preset.svgContent) else p
+        }
+        repository.saveNotebookDocument(doc.copy(pages = updatedPages))
+      }
+      onCreated(created.id)
+    }
+  }
+
+  fun saveStickerFromGallery(preset: GalleryStickerPreset) {
+    viewModelScope.launch {
+      val existing = repository.loadCustomStamps()
+      if (existing.none { it.name == preset.name }) {
+        val next = existing + CustomStamp(
+          name = preset.name,
+          svgContent = preset.svgContent,
+          widthDp = preset.widthDp,
+          heightDp = preset.heightDp,
+        )
+        repository.saveCustomStamps(next)
+      }
+    }
+  }
+
+  fun saveCsvTableStamp(stamp: CsvTableStamp) {
+    viewModelScope.launch {
+      val existing = repository.loadCsvTableStamps()
+      val next = (existing + stamp).distinctBy { it.id }
+      repository.saveCsvTableStamps(next)
+      remoteState.update { it.copy(customCsvStamps = next) }
+    }
+  }
+
+  fun setDefaultHandwritingFont(fileName: String) {
+    viewModelScope.launch {
+      val cur = repository.loadSettings()
+      repository.saveSettings(cur.copy(defaultHandwritingFontFileName = fileName))
+      refreshStatsAndFonts()
+    }
+  }
+
+  fun askCrossNotebookAi(question: String) {
+    val settings = uiState.value.settings
+    viewModelScope.launch {
+      remoteState.update { it.copy(isAskingCrossAi = true, crossAiError = null) }
+      val snippets = repository.collectCrossNotebookSnippets(question, maxSnippets = 24)
+      MyNoteAiAgent.askAcrossAllNotebooks(
+        apiKey = settings.geminiApiKey,
+        model = settings.geminiModel,
+        question = question,
+        snippets = snippets,
+      ).onSuccess { answer ->
+        remoteState.update { it.copy(isAskingCrossAi = false, crossAiAnswer = answer) }
+      }.onFailure { err ->
+        remoteState.update {
+          it.copy(
+            isAskingCrossAi = false,
+            crossAiError = err.localizedMessage ?: "横断検索に失敗しました",
+          )
+        }
+      }
+    }
+  }
+
+  fun clearCrossNotebookAi() {
+    remoteState.update { it.copy(isAskingCrossAi = false, crossAiAnswer = null, crossAiError = null) }
   }
 
   private fun resolveFileName(context: Context, uri: Uri): String {

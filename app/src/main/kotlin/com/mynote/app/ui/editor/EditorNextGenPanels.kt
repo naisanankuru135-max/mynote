@@ -1,0 +1,740 @@
+package com.mynote.app.ui.editor
+
+import android.annotation.SuppressLint
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DragIndicator
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.mynote.app.data.MindMapNode
+import kotlin.math.roundToInt
+
+/**
+ * Item 08: Draggable pop-up mini scratchpad floating over the current page.
+ */
+@Composable
+fun PopupMiniNoteOverlay(
+  noteText: String,
+  onTextChange: (String) -> Unit,
+  onInsertAsTextBox: () -> Unit,
+  onClose: () -> Unit,
+) {
+  var offsetX by remember { mutableFloatStateOf(24f) }
+  var offsetY by remember { mutableFloatStateOf(160f) }
+
+  Surface(
+    shape = RoundedCornerShape(16.dp),
+    tonalElevation = 6.dp,
+    shadowElevation = 10.dp,
+    color = MaterialTheme.colorScheme.surface,
+    modifier = Modifier
+      .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+      .width(290.dp),
+  ) {
+    Column(modifier = Modifier.padding(10.dp)) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+          .fillMaxWidth()
+          .pointerInput(Unit) {
+            detectDragGestures { change, drag ->
+              change.consume()
+              offsetX = (offsetX + drag.x).coerceIn(0f, 600f)
+              offsetY = (offsetY + drag.y).coerceIn(60f, 900f)
+            }
+          },
+      ) {
+        Icon(Icons.Default.DragIndicator, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.width(4.dp))
+        Text(
+          "ミニ暗記・メモ窓",
+          style = MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.Bold,
+          modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
+          Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(18.dp))
+        }
+      }
+      Spacer(modifier = Modifier.height(4.dp))
+      OutlinedTextField(
+        value = noteText,
+        onValueChange = onTextChange,
+        placeholder = { Text("公式・用語のメモを書き留める…") },
+        minLines = 3,
+        maxLines = 6,
+        modifier = Modifier.fillMaxWidth(),
+      )
+      Spacer(modifier = Modifier.height(6.dp))
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+      ) {
+        FilledTonalButton(
+          onClick = onInsertAsTextBox,
+          enabled = noteText.isNotBlank(),
+        ) {
+          Text("本文へ貼付")
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Item 20: Dedicated split-screen Mind Map attached to each PDF/notebook.
+ * Every node carries a backlink to its source page for one-tap jumping.
+ */
+@Composable
+fun PdfMindMapSidePanel(
+  nodes: List<MindMapNode>,
+  currentPageIndex: Int,
+  onJumpToSource: (Int, Float) -> Unit,
+  onAddNode: (title: String, excerpt: String, pageIndex: Int, parentId: String?) -> Unit,
+  onDeleteNode: (String) -> Unit,
+  onClose: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  var titleInput by remember { mutableStateOf("") }
+  var excerptInput by remember { mutableStateOf("") }
+  var selectedParentId by remember { mutableStateOf<String?>(null) }
+
+  Surface(
+    tonalElevation = 3.dp,
+    shadowElevation = 6.dp,
+    modifier = modifier
+      .fillMaxHeight()
+      .border(1.dp, MaterialTheme.colorScheme.outlineVariant),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(top = 68.dp, start = 12.dp, end = 12.dp, bottom = 14.dp),
+    ) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.AccountTree, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+          "付属マインドマップ (${nodes.size})",
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.Bold,
+          modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = onClose) {
+          Icon(Icons.Default.Close, contentDescription = "閉じる")
+        }
+      }
+      Text(
+        "ノードをタップすると元ページの該当箇所へジャンプします",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Spacer(modifier = Modifier.height(8.dp))
+
+      LazyColumn(
+        modifier = Modifier
+          .fillMaxWidth()
+          .weight(1f),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        if (nodes.isEmpty()) {
+          item {
+            Text(
+              "投げ縄選択から「マップへ抜粋」または下のフォームからカードを追加できます。",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.padding(vertical = 12.dp),
+            )
+          }
+        }
+        items(nodes, key = { it.id }) { node ->
+          val parentTitle = nodes.firstOrNull { it.id == node.parentId }?.title
+          Surface(
+            color = Color(node.colorHex),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { onJumpToSource(node.sourcePageIndex, node.sourceWorldY) },
+          ) {
+            Column(modifier = Modifier.padding(10.dp)) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                  "P.${node.sourcePageIndex + 1}",
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.Bold,
+                  color = Color(0xFF1E3A8A),
+                  modifier = Modifier
+                    .background(Color.White.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+                if (!parentTitle.isNullOrBlank()) {
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text(
+                    "↳ $parentTitle",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF334155),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                  )
+                } else {
+                  Spacer(modifier = Modifier.weight(1f))
+                }
+                IconButton(
+                  onClick = { selectedParentId = if (selectedParentId == node.id) null else node.id },
+                  modifier = Modifier.size(26.dp),
+                ) {
+                  Icon(
+                    Icons.Default.Add,
+                    contentDescription = "親ノードにする",
+                    tint = if (selectedParentId == node.id) Color(0xFF1D4ED8) else Color(0xFF475569),
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
+                IconButton(
+                  onClick = { onDeleteNode(node.id) },
+                  modifier = Modifier.size(26.dp),
+                ) {
+                  Icon(
+                    Icons.Default.Delete,
+                    contentDescription = "削除",
+                    tint = Color(0xFF475569),
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
+              }
+              Spacer(modifier = Modifier.height(4.dp))
+              Text(
+                node.title,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF0F172A),
+              )
+              if (node.excerptText.isNotBlank()) {
+                Text(
+                  node.excerptText,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = Color(0xFF334155),
+                  maxLines = 3,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+          }
+        }
+      }
+
+      HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+      if (selectedParentId != null) {
+        val pName = nodes.firstOrNull { it.id == selectedParentId }?.title.orEmpty()
+        Text(
+          "親ノード: $pName (タップして解除)",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.primary,
+          modifier = Modifier
+            .clickable { selectedParentId = null }
+            .padding(bottom = 4.dp),
+        )
+      }
+      OutlinedTextField(
+        value = titleInput,
+        onValueChange = { titleInput = it },
+        label = { Text("見出し (P.${currentPageIndex + 1}に紐付け)") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+      )
+      Spacer(modifier = Modifier.height(4.dp))
+      OutlinedTextField(
+        value = excerptInput,
+        onValueChange = { excerptInput = it },
+        label = { Text("抜粋メモ（任意）") },
+        maxLines = 2,
+        modifier = Modifier.fillMaxWidth(),
+      )
+      Spacer(modifier = Modifier.height(6.dp))
+      Button(
+        onClick = {
+          if (titleInput.isNotBlank()) {
+            onAddNode(titleInput.trim(), excerptInput.trim(), currentPageIndex, selectedParentId)
+            titleInput = ""
+            excerptInput = ""
+          }
+        },
+        enabled = titleInput.isNotBlank(),
+        modifier = Modifier.align(Alignment.End),
+      ) {
+        Text("ノード追加")
+      }
+    }
+  }
+}
+
+/**
+ * Item 23: Integrated split-screen mini browser inside the editor.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun MiniBrowserSidePanel(
+  initialQueryOrUrl: String,
+  onPasteUrlToNote: (String) -> Unit,
+  onClose: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val normalizeTarget: (String) -> String = { raw ->
+    val trimmed = raw.trim()
+    when {
+      trimmed.isBlank() -> "https://ja.wikipedia.org/"
+      trimmed.startsWith("http://") || trimmed.startsWith("https://") -> trimmed
+      trimmed.contains('.') && !trimmed.contains(' ') -> "https://$trimmed"
+      else -> "https://www.google.com/search?q=${java.net.URLEncoder.encode(trimmed, "UTF-8")}"
+    }
+  }
+
+  var urlInput by remember(initialQueryOrUrl) { mutableStateOf(normalizeTarget(initialQueryOrUrl)) }
+  var currentUrl by remember(initialQueryOrUrl) { mutableStateOf(normalizeTarget(initialQueryOrUrl)) }
+  var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+  Surface(
+    tonalElevation = 3.dp,
+    shadowElevation = 6.dp,
+    modifier = modifier
+      .fillMaxHeight()
+      .border(1.dp, MaterialTheme.colorScheme.outlineVariant),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(top = 64.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        IconButton(
+          onClick = { webViewRef?.goBack() },
+          modifier = Modifier.size(32.dp),
+        ) {
+          Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る", modifier = Modifier.size(18.dp))
+        }
+        OutlinedTextField(
+          value = urlInput,
+          onValueChange = { urlInput = it },
+          singleLine = true,
+          placeholder = { Text("URLまたは検索語") },
+          modifier = Modifier.weight(1f),
+        )
+        IconButton(
+          onClick = {
+            val dest = normalizeTarget(urlInput)
+            currentUrl = dest
+            webViewRef?.loadUrl(dest)
+          },
+          modifier = Modifier.size(32.dp),
+        ) {
+          Icon(Icons.Default.Refresh, contentDescription = "開く", modifier = Modifier.size(18.dp))
+        }
+        IconButton(
+          onClick = { onPasteUrlToNote(webViewRef?.url ?: currentUrl) },
+          modifier = Modifier.size(32.dp),
+        ) {
+          Icon(Icons.Default.ContentCopy, contentDescription = "URLをノートへ貼付", modifier = Modifier.size(18.dp))
+        }
+        IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+          Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(18.dp))
+        }
+      }
+
+      AndroidView(
+        factory = { ctx ->
+          WebView(ctx).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            webViewClient = object : WebViewClient() {
+              override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val u = request?.url?.toString().orEmpty()
+                if (u.startsWith("http://") || u.startsWith("https://")) {
+                  urlInput = u
+                  currentUrl = u
+                  return false
+                }
+                return true
+              }
+
+              override fun onPageFinished(view: WebView?, url: String?) {
+                if (!url.isNullOrBlank()) {
+                  urlInput = url
+                  currentUrl = url
+                }
+              }
+            }
+            loadUrl(currentUrl)
+            webViewRef = this
+          }
+        },
+        modifier = Modifier
+          .fillMaxWidth()
+          .weight(1f),
+      )
+    }
+  }
+}
+
+/**
+ * Item 32: On-device real-time Speech-to-Text caption panel with one-tap insertion and AI summary.
+ */
+@Composable
+fun LiveCaptionSummaryPanel(
+  isListening: Boolean,
+  transcript: String,
+  isSummarizing: Boolean,
+  onStartStop: () -> Unit,
+  onClear: () -> Unit,
+  onInsertTranscriptToPage: () -> Unit,
+  onSummarizeWithAi: () -> Unit,
+  onClose: () -> Unit,
+) {
+  Surface(
+    shape = RoundedCornerShape(16.dp),
+    tonalElevation = 6.dp,
+    shadowElevation = 8.dp,
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(horizontal = 16.dp, vertical = 10.dp),
+  ) {
+    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+          Icons.Default.Mic,
+          contentDescription = null,
+          tint = if (isListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+          if (isListening) "リアルタイム文字起こし中…" else "リアルタイム文字起こし（端末内・無料）",
+          fontWeight = FontWeight.Bold,
+          modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
+          Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(18.dp))
+        }
+      }
+
+      Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(min = 68.dp, max = 140.dp),
+      ) {
+        Text(
+          transcript.ifBlank { "開始を押して話すとここに文字起こしが表示されます…" },
+          style = MaterialTheme.typography.bodySmall,
+          color = if (transcript.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+          modifier = Modifier
+            .verticalScroll(rememberScrollState())
+            .padding(10.dp),
+        )
+      }
+
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilledTonalButton(onClick = onStartStop) {
+          Icon(
+            if (isListening) Icons.Default.Stop else Icons.Default.Mic,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(modifier = Modifier.width(4.dp))
+          Text(if (isListening) "停止" else "開始")
+        }
+        OutlinedButton(onClick = onInsertTranscriptToPage, enabled = transcript.isNotBlank()) {
+          Text("ページへ貼付")
+        }
+        Button(
+          onClick = onSummarizeWithAi,
+          enabled = transcript.isNotBlank() && !isSummarizing,
+        ) {
+          if (isSummarizing) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+          } else {
+            Text("AI要約")
+          }
+        }
+        if (transcript.isNotBlank()) {
+          TextButton(onClick = onClear) { Text("クリア") }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Item 33: In-app AI Assistant bottom sheet powered by Gemini Function Calling.
+ * Destructive actions require explicit confirmation; other executed actions support Undo.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun AiAgentChatSheet(
+  isRunning: Boolean,
+  replyLog: List<String>,
+  pendingDeleteConfirmation: Boolean,
+  onSendPrompt: (String) -> Unit,
+  onConfirmDeletePage: () -> Unit,
+  onCancelDeletePage: () -> Unit,
+  onUndoLast: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var prompt by remember { mutableStateOf("") }
+  val quickSuggestions = listOf(
+    "赤いペンに切り替えて",
+    "次のページを方眼で挿入",
+    "3行4列の表を作成",
+    "ポモドーロ25分開始",
+    "暗記テープを切り替え",
+  )
+
+  ModalBottomSheet(onDismissRequest = onDismiss) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .heightIn(min = 320.dp, max = 560.dp)
+        .padding(horizontal = 20.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        Spacer(modifier = Modifier.width(8.dp))
+        Text("AI操作アシスタント", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        TextButton(onClick = onUndoLast) {
+          Text("直前をUndo")
+        }
+      }
+
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        quickSuggestions.forEach { chip ->
+          AssistChip(
+            onClick = { onSendPrompt(chip) },
+            label = { Text(chip, maxLines = 1) },
+          )
+        }
+      }
+
+      LazyColumn(
+        modifier = Modifier
+          .fillMaxWidth()
+          .weight(1f)
+          .background(MaterialTheme.colorScheme.surfaceContainerLowest, RoundedCornerShape(12.dp))
+          .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        if (replyLog.isEmpty()) {
+          item {
+            Text(
+              "自然言語でアプリ内のツール切替・ページ追加・表挿入・分割検索などを実行できます。",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+        items(replyLog) { entry ->
+          Text(entry, style = MaterialTheme.typography.bodySmall)
+        }
+      }
+
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        OutlinedTextField(
+          value = prompt,
+          onValueChange = { prompt = it },
+          placeholder = { Text("例: 2カラム比較の表を作って") },
+          singleLine = true,
+          modifier = Modifier.weight(1f),
+        )
+        Button(
+          onClick = {
+            if (prompt.isNotBlank()) {
+              onSendPrompt(prompt.trim())
+              prompt = ""
+            }
+          },
+          enabled = prompt.isNotBlank() && !isRunning,
+        ) {
+          if (isRunning) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+          } else {
+            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "送信")
+          }
+        }
+      }
+      Spacer(modifier = Modifier.height(10.dp))
+    }
+  }
+
+  if (pendingDeleteConfirmation) {
+    AlertDialog(
+      onDismissRequest = onCancelDeletePage,
+      title = { Text("ページ削除の確認") },
+      text = { Text("AIアシスタントが「現在ページの削除」を提案しています。実行してよろしいですか？") },
+      confirmButton = {
+        Button(onClick = onConfirmDeletePage) { Text("削除する") }
+      },
+      dismissButton = {
+        TextButton(onClick = onCancelDeletePage) { Text("キャンセル") }
+      },
+    )
+  }
+}
+
+/**
+ * Item 21: Cross-Notebook AI QA Dialog searching across all notebooks & PDFs with page citations.
+ */
+@Composable
+fun CrossNotebookAiSheet(
+  isQuerying: Boolean,
+  answerText: String?,
+  errorMessage: String?,
+  onAskQuestion: (String) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var question by remember { mutableStateOf("") }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        Spacer(modifier = Modifier.width(6.dp))
+        Text("全ノート横断AI質問")
+      }
+    },
+    text = {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(max = 420.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        OutlinedTextField(
+          value = question,
+          onValueChange = { question = it },
+          label = { Text("全ノート・PDFから質問する") },
+          placeholder = { Text("例: 微分と積分の違いをまとめたページは？") },
+          minLines = 2,
+          maxLines = 3,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        errorMessage?.let {
+          Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        if (isQuerying) {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            Text("全ノートを検索して回答を生成中…", style = MaterialTheme.typography.bodySmall)
+          }
+        }
+        answerText?.let { ans ->
+          Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .weight(1f, fill = false)
+              .heightIn(max = 220.dp),
+          ) {
+            Text(
+              ans,
+              style = MaterialTheme.typography.bodySmall,
+              modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(10.dp),
+            )
+          }
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = { if (question.isNotBlank()) onAskQuestion(question.trim()) },
+        enabled = question.isNotBlank() && !isQuerying,
+      ) {
+        Text("質問する")
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("閉じる") }
+    },
+  )
+}
