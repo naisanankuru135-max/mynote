@@ -31,6 +31,7 @@ import com.mynote.app.data.CustomStamp
 import com.mynote.app.data.CustomTemplateItem
 import com.mynote.app.data.EraserMode
 import com.mynote.app.data.ExcerptBookmark
+import com.mynote.app.data.ExtractedPdfParagraph
 import com.mynote.app.data.FingerTouchMode
 import com.mynote.app.data.GeminiApiClient
 import com.mynote.app.data.HandwritingRecognizer
@@ -39,6 +40,7 @@ import com.mynote.app.data.LayerMeta
 import com.mynote.app.data.NormalizedPoint
 import com.mynote.app.data.NotebookDocument
 import com.mynote.app.data.NotebookMeta
+import com.mynote.app.data.NotebookMode
 import com.mynote.app.data.NotebookRepository
 import com.mynote.app.data.PageLayoutMode
 import com.mynote.app.data.PageMargin
@@ -46,6 +48,9 @@ import com.mynote.app.data.PageMeta
 import com.mynote.app.data.PageObjects
 import com.mynote.app.data.PaperTemplate
 import com.mynote.app.data.PaperTexture
+import com.mynote.app.data.PdfDirectEditRecord
+import com.mynote.app.data.PdfDirectTextEditor
+import com.mynote.app.data.PdfEditPreviewCache
 import com.mynote.app.data.PdfHelper
 import com.mynote.app.data.PenCaseProfile
 import com.mynote.app.data.PenSlot
@@ -78,6 +83,8 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.OutputStream
@@ -135,8 +142,16 @@ data class EditorUiState(
   val rulerYDp: Float = 320f,
   val isZoomBoxVisible: Boolean = false,
   val zoomBoxWorldRect: Rect = Rect(40f, 120f, 340f, 220f),
-  val pageLayoutMode: PageLayoutMode = PageLayoutMode.SINGLE,
+  val pageLayoutMode: PageLayoutMode = PageLayoutMode.VERTICAL_CONTINUOUS,
   val camera: CanvasCamera = CanvasCamera(),
+  val visibleStripRange: IntRange = 0..0,
+  val stripPdfBitmaps: Map<String, Bitmap> = emptyMap(),
+  val stripLayerStrokes: Map<String, Map<String, List<TimedStroke>>> = emptyMap(),
+  val stripPageObjects: Map<String, PageObjects> = emptyMap(),
+  val strokeRenderGeneration: Long = 0L,
+  val extractedPdfParagraphsByPage: Map<String, List<ExtractedPdfParagraph>> = emptyMap(),
+  val activePdfEditSession: ActivePdfTextEditSession? = null,
+  val isRebuildingPdfPreview: Boolean = false,
   val smartInversion: Boolean = false,
   val isReadingMode: Boolean = false,
   val canUndo: Boolean = false,
@@ -198,6 +213,9 @@ class EditorViewModel(
   private var laserTickerJob: Job? = null
   private var timerJob: Job? = null
   private var pageLoadJob: Job? = null
+  private var stripLoadJob: Job? = null
+  private val stripLoadMutex = Mutex()
+  private var lastViewportMetrics: Triple<Float, Float, Float>? = null
   private var convertToTextJob: Job? = null
   private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val persistenceQueue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
@@ -253,10 +271,11 @@ class EditorViewModel(
       val startPage = pages[targetIndex]
       val loadedStrokes = loadPageStrokes(startPage)
       val loadedObjects = repository.loadPageObjects(notebookId, startPage.id)
-      val pdfBmp = loadPdfBitmapIfNeeded(doc.meta, startPage)
+      val pdfBmp = loadPdfBitmapIfNeeded(doc.meta, startPage, loadedObjects)
       val firstLayerId = startPage.layers.firstOrNull()?.id.orEmpty()
       val initialInvert = doc.meta.smartInversion
         ?: if (settings.syncSmartInversionWithOs) isSystemDark else false
+      val initRange = (targetIndex - 1).coerceAtLeast(0)..(targetIndex + 1).coerceAtMost(pages.lastIndex)
 
       _uiState.update {
         it.copy(
@@ -269,6 +288,10 @@ class EditorViewModel(
           layerStrokes = loadedStrokes,
           pageObjects = loadedObjects,
           pdfBitmap = pdfBmp,
+          visibleStripRange = initRange,
+          stripLayerStrokes = mapOf(startPage.id to loadedStrokes),
+          stripPageObjects = mapOf(startPage.id to loadedObjects),
+          stripPdfBitmaps = pdfBmp?.let { b -> mapOf(startPage.id to b) }.orEmpty(),
           bookmarks = doc.bookmarks,
           otherNotebooks = allOthers,
           audioClips = doc.audioClips,
@@ -284,6 +307,9 @@ class EditorViewModel(
       }
       resetPageHistory(startPage, firstLayerId, loadedStrokes, loadedObjects)
       prefetchAdjacentPdfPages(doc.meta, pages, targetIndex)
+      if (doc.meta.mode == NotebookMode.PAGED && _uiState.value.pageLayoutMode == PageLayoutMode.VERTICAL_CONTINUOUS) {
+        loadStripRangeAsync(doc.meta, pages, initRange)
+      }
     }
   }
 
@@ -307,15 +333,22 @@ class EditorViewModel(
     }
   }
 
-  private suspend fun loadPdfBitmapIfNeeded(meta: NotebookMeta, page: PageMeta): Bitmap? {
-    val pdfIdx = page.pdfPageIndex ?: return null
+  private suspend fun loadPdfBitmapIfNeeded(
+    meta: NotebookMeta,
+    page: PageMeta,
+    objects: PageObjects? = null,
+  ): Bitmap? {
+    if (page.pdfPageIndex == null) return null
     if (!meta.hasPdf && page.pdfSourceFileName == null) return null
-    val pdfFile = if (!page.pdfSourceFileName.isNullOrBlank()) {
-      repository.getPdfSourceFile(notebookId, page.pdfSourceFileName)
-    } else {
-      repository.getPdfFile(notebookId)
-    }
-    return PdfHelper.renderPdfPageBitmap(pdfFile, pdfIdx, 1440, page.rotationDegrees)
+    val resolvedObjs = objects ?: repository.loadPageObjects(notebookId, page.id)
+    val resolvedSource = PdfHelper.resolvePagePdfSource(
+      context = getApplication<Application>().applicationContext,
+      repository = repository,
+      notebookId = notebookId,
+      page = page,
+      objects = resolvedObjs,
+    ) ?: return null
+    return PdfHelper.renderPdfPageBitmap(resolvedSource.first, resolvedSource.second, 1440, page.rotationDegrees)
   }
 
   private fun resetPageHistory(
@@ -373,8 +406,137 @@ class EditorViewModel(
   }
 
   fun selectTool(tool: EditorTool) {
+    val prev = _uiState.value.activeTool
     if (tool != EditorTool.LASSO) clearLassoSelection()
+    if (prev == EditorTool.PDF_TEXT_EDIT && tool != EditorTool.PDF_TEXT_EDIT) {
+      _uiState.update { it.copy(activePdfEditSession = null) }
+    }
     _uiState.update { it.copy(activeTool = tool) }
+    if (tool == EditorTool.PDF_TEXT_EDIT) {
+      ensureExtractedPdfParagraphsForVisiblePages()
+    }
+  }
+
+  private fun isVerticalStrip(state: EditorUiState): Boolean =
+    state.pageLayoutMode == PageLayoutMode.VERTICAL_CONTINUOUS && state.meta?.mode == NotebookMode.PAGED
+
+  private fun stripOffsetYDp(state: EditorUiState, pageIndex: Int = state.currentPageIndex): Float {
+    if (!isVerticalStrip(state)) return 0f
+    return VerticalStripLayout.computeMetrics(state.pages).getOrNull(pageIndex)?.topYDp ?: 0f
+  }
+
+  private fun activateLoadedStripPage(targetIndex: Int): PageMeta? {
+    val state = _uiState.value
+    val targetPage = state.pages.getOrNull(targetIndex) ?: return state.currentPage
+    if (targetIndex == state.currentPageIndex) return targetPage
+    val cachedStrokes = state.stripLayerStrokes[targetPage.id] ?: emptyMap()
+    val cachedObjects = state.stripPageObjects[targetPage.id] ?: PageObjects()
+    val cachedBmp = state.stripPdfBitmaps[targetPage.id]
+    val nextLayerId = targetPage.layers.firstOrNull { it.id == state.activeLayerId }?.id
+      ?: targetPage.layers.firstOrNull()?.id.orEmpty()
+    _uiState.update {
+      it.copy(
+        currentPageIndex = targetIndex,
+        activeLayerId = nextLayerId,
+        layerStrokes = cachedStrokes,
+        pageObjects = cachedObjects,
+        pdfBitmap = cachedBmp,
+      )
+    }
+    resetPageHistory(targetPage, nextLayerId, cachedStrokes, cachedObjects)
+    return targetPage
+  }
+
+  private fun pageIndexAtStripY(state: EditorUiState, stripWorldY: Float): Int {
+    if (!isVerticalStrip(state)) return state.currentPageIndex
+    val metrics = VerticalStripLayout.computeMetrics(state.pages)
+    return VerticalStripLayout.findPageIndexAtY(metrics, stripWorldY)
+  }
+
+  private fun loadStripRangeAsync(
+    meta: NotebookMeta,
+    pages: List<PageMeta>,
+    range: IntRange,
+  ) {
+    if (range.isEmpty()) return
+    stripLoadJob?.cancel()
+    stripLoadJob = viewModelScope.launch {
+      stripLoadMutex.withLock {
+        val addedStrokes = mutableMapOf<String, Map<String, List<TimedStroke>>>()
+        val addedObjects = mutableMapOf<String, PageObjects>()
+        val addedBitmaps = mutableMapOf<String, Bitmap>()
+        val snapshot = _uiState.value
+
+        for (idx in range) {
+          val p = pages.getOrNull(idx) ?: continue
+          if (p.id !in snapshot.stripLayerStrokes) {
+            addedStrokes[p.id] = loadPageStrokes(p)
+          }
+          val objs = snapshot.stripPageObjects[p.id] ?: repository.loadPageObjects(notebookId, p.id).also {
+            addedObjects[p.id] = it
+          }
+          if ((meta.hasPdf || p.pdfSourceFileName != null) && p.pdfPageIndex != null && p.id !in snapshot.stripPdfBitmaps) {
+            loadPdfBitmapIfNeeded(meta, p, objs)?.let { bmp -> addedBitmaps[p.id] = bmp }
+          }
+        }
+
+        if (addedStrokes.isNotEmpty() || addedObjects.isNotEmpty() || addedBitmaps.isNotEmpty()) {
+          val keepIds = ((range.first - 3).coerceAtLeast(0)..(range.last + 3).coerceAtMost(pages.lastIndex))
+            .mapNotNull { pages.getOrNull(it)?.id }
+            .toSet()
+          _uiState.update { cur ->
+            val curPageId = cur.currentPage?.id
+            val nextStrokes = cur.stripLayerStrokes + addedStrokes
+            val nextObjs = cur.stripPageObjects + addedObjects
+            val nextBmps = (cur.stripPdfBitmaps + addedBitmaps).filterKeys { it in keepIds || it == curPageId }
+            cur.copy(
+              stripLayerStrokes = nextStrokes,
+              stripPageObjects = nextObjs,
+              stripPdfBitmaps = nextBmps,
+              pdfBitmap = curPageId?.let { nextBmps[it] } ?: cur.pdfBitmap,
+            )
+          }
+        }
+      }
+      if (_uiState.value.activeTool == EditorTool.PDF_TEXT_EDIT) {
+        ensureExtractedPdfParagraphsForVisiblePages()
+      }
+    }
+  }
+
+  fun updateVerticalViewport(viewportWidthPx: Float, viewportHeightPx: Float, density: Float) {
+    if (viewportWidthPx <= 0f || viewportHeightPx <= 0f || density <= 0f) return
+    lastViewportMetrics = Triple(viewportWidthPx, viewportHeightPx, density)
+    val state = _uiState.value
+    val meta = state.meta ?: return
+    if (!isVerticalStrip(state) || state.pages.isEmpty()) return
+
+    val metrics = VerticalStripLayout.computeMetrics(state.pages)
+    val scale = (state.camera.zoom * density).coerceAtLeast(1e-4f)
+    val visTop = -state.camera.panY / scale
+    val visBottom = (viewportHeightPx - state.camera.panY) / scale
+    val newRange = VerticalStripLayout.visiblePageIndices(metrics, visTop, visBottom, bufferPages = 1)
+    val centerIdx = VerticalStripLayout.centerPageIndex(metrics, (visTop + visBottom) / 2f)
+
+    val rangeChanged = newRange != state.visibleStripRange
+    val noInFlightGesture = eraseWorkingStrokes == null &&
+      shapeStartWorld == null &&
+      tapeStartWorld == null &&
+      state.verticalSpaceGuideYDp == null &&
+      state.selectedStrokeIndices.isEmpty()
+
+    if (rangeChanged) {
+      _uiState.update { it.copy(visibleStripRange = newRange) }
+      loadStripRangeAsync(meta, state.pages, newRange)
+    }
+    if (noInFlightGesture && centerIdx != state.currentPageIndex && state.pages.getOrNull(centerIdx)?.id in _uiState.value.stripLayerStrokes) {
+      activateLoadedStripPage(centerIdx)
+    }
+  }
+
+  private fun updateVerticalViewportIfKnown() {
+    val vm = lastViewportMetrics ?: return
+    updateVerticalViewport(vm.first, vm.second, vm.third)
   }
 
   fun selectShapeType(type: ShapeType) {
@@ -450,10 +612,12 @@ class EditorViewModel(
 
   fun transformCamera(centroid: Offset, panDelta: Offset, zoomChange: Float) {
     _uiState.update { it.copy(camera = it.camera.transformBy(centroid, panDelta, zoomChange)) }
+    updateVerticalViewportIfKnown()
   }
 
   fun setCamera(camera: CanvasCamera) {
     _uiState.update { it.copy(camera = camera) }
+    updateVerticalViewportIfKnown()
   }
 
   fun adjustZoom(factor: Float, viewportCenter: Offset) {
@@ -552,9 +716,32 @@ class EditorViewModel(
   }
 
   fun setPageLayoutMode(mode: PageLayoutMode) {
-    _uiState.update { it.copy(pageLayoutMode = mode) }
-    if (mode == PageLayoutMode.TWO_PAGE_SPREAD) {
-      val state = _uiState.value
+    val state = _uiState.value
+    val prevMode = state.pageLayoutMode
+    if (prevMode == mode) return
+    val density = lastViewportMetrics?.third ?: 2.5f
+    val metrics = VerticalStripLayout.computeMetrics(state.pages)
+    val pageTop = metrics.getOrNull(state.currentPageIndex)?.topYDp ?: 0f
+    val shiftPx = pageTop * state.camera.zoom * density
+
+    val nextCamera = if (state.meta?.mode == NotebookMode.PAGED) {
+      when {
+        prevMode != PageLayoutMode.VERTICAL_CONTINUOUS && mode == PageLayoutMode.VERTICAL_CONTINUOUS ->
+          state.camera.copy(panY = state.camera.panY - shiftPx)
+        prevMode == PageLayoutMode.VERTICAL_CONTINUOUS && mode != PageLayoutMode.VERTICAL_CONTINUOUS ->
+          state.camera.copy(panY = state.camera.panY + shiftPx)
+        else -> state.camera
+      }
+    } else state.camera
+
+    _uiState.update { it.copy(pageLayoutMode = mode, camera = nextCamera) }
+    if (mode == PageLayoutMode.VERTICAL_CONTINUOUS) {
+      updateVerticalViewportIfKnown()
+      state.meta?.let { m ->
+        val visRange = _uiState.value.visibleStripRange
+        loadStripRangeAsync(m, state.pages, visRange)
+      }
+    } else if (mode == PageLayoutMode.TWO_PAGE_SPREAD) {
       val meta = state.meta ?: return
       val nextPage = state.pages.getOrNull(state.currentPageIndex + 1) ?: return
       viewModelScope.launch {
@@ -667,7 +854,22 @@ class EditorViewModel(
 
   fun onStrokesFinished(newStrokes: List<Stroke>) {
     if (newStrokes.isEmpty()) return
-    val state = _uiState.value
+    var state = _uiState.value
+    if (isVerticalStrip(state)) {
+      val firstBox = newStrokes.first().shape.computeBoundingBox()
+      val centerY = if (firstBox != null) (firstBox.yMin + firstBox.yMax) / 2f else 0f
+      val targetIdx = pageIndexAtStripY(state, centerY)
+      if (targetIdx != state.currentPageIndex) {
+        activateLoadedStripPage(targetIdx)
+        state = _uiState.value
+      }
+    }
+    val offsetY = stripOffsetYDp(state, state.currentPageIndex)
+    val localizedStrokes = if (offsetY != 0f) {
+      newStrokes.map { StrokeTransform.transform(TimedStroke(it), dx = 0f, dy = -offsetY).stroke }
+    } else {
+      newStrokes
+    }
     val pageId = state.currentPage?.id ?: return
     val layerId = state.activeLayerId
     if (layerId.isEmpty() || state.activeLayer?.isLocked == true) return
@@ -676,10 +878,10 @@ class EditorViewModel(
     val existing = state.layerStrokes[layerId].orEmpty()
 
     // 1. Scratch-out zigzag erase gesture (Spec Item 23)
-    if (state.settings.scratchOutToErase && newStrokes.size == 1 &&
-      ShapeRecognizer.isScratchOutGesture(newStrokes.first())
+    if (state.settings.scratchOutToErase && localizedStrokes.size == 1 &&
+      ShapeRecognizer.isScratchOutGesture(localizedStrokes.first())
     ) {
-      val scribbleBox = newStrokes.first().shape.computeBoundingBox()
+      val scribbleBox = localizedStrokes.first().shape.computeBoundingBox()
       val survivors = if (scribbleBox != null) {
         existing.filterNot { prev ->
           prev.stroke.shape.intersects(scribbleBox, AffineTransform.IDENTITY)
@@ -688,9 +890,12 @@ class EditorViewModel(
         existing
       }
       if (survivors.size != existing.size) {
-        _uiState.update {
-          it.copy(
-            layerStrokes = it.layerStrokes + (layerId to survivors),
+        _uiState.update { cur ->
+          val nextLayerMap = cur.layerStrokes + (layerId to survivors)
+          cur.copy(
+            layerStrokes = nextLayerMap,
+            stripLayerStrokes = cur.stripLayerStrokes + (pageId to nextLayerMap),
+            strokeRenderGeneration = cur.strokeRenderGeneration + 1L,
             statusMessage = "スクラッチアウトで消去しました",
           )
         }
@@ -701,12 +906,13 @@ class EditorViewModel(
     }
 
     // 2. Hold-to-Shape automatic shape recognition (Spec Item 9)
-    if (state.settings.holdToShapeEnabled && newStrokes.size == 1 && !state.isConvertToTextPenActive) {
-      val s = newStrokes.first()
+    if (state.settings.holdToShapeEnabled && localizedStrokes.size == 1 && !state.isConvertToTextPenActive) {
+      val s = localizedStrokes.first()
       if (ShapeRecognizer.detectDwellHold(s)) {
         val recognized = ShapeRecognizer.recognizeStroke(s)
         if (recognized != null) {
           val nextObjects = state.pageObjects.copy(shapes = state.pageObjects.shapes + recognized)
+          _uiState.update { it.copy(strokeRenderGeneration = it.strokeRenderGeneration + 1L) }
           updateAndPersistObjects(pageId, nextObjects)
           _uiState.update { it.copy(statusMessage = "${recognized.type.displayName}を認識しました") }
           return
@@ -715,7 +921,7 @@ class EditorViewModel(
     }
 
     // 3. Highlighter horizontal/vertical auto-straighten (Spec Item 23)
-    val timed = newStrokes.map { stroke ->
+    val timed = localizedStrokes.map { stroke ->
       val raw = TimedStroke(stroke, now)
       if (state.settings.autoStraightenHighlighter && stroke.brush.family == StockBrushes.highlighter()) {
         ShapeRecognizer.straightenIfNearlyLinear(raw)
@@ -725,8 +931,13 @@ class EditorViewModel(
     }
 
     val nextStrokes = existing + timed
-    _uiState.update {
-      it.copy(layerStrokes = it.layerStrokes + (layerId to nextStrokes))
+    _uiState.update { cur ->
+      val nextLayerMap = cur.layerStrokes + (layerId to nextStrokes)
+      cur.copy(
+        layerStrokes = nextLayerMap,
+        stripLayerStrokes = cur.stripLayerStrokes + (pageId to nextLayerMap),
+        strokeRenderGeneration = cur.strokeRenderGeneration + 1L,
+      )
     }
     pushCurrentPageSnapshot()
     persistLayer(pageId, layerId, nextStrokes)
@@ -766,11 +977,14 @@ class EditorViewModel(
             val mergedIdx = (curPage.recognizedHandwritingText + "\n" + text).trim()
             set(latestState.currentPageIndex, curPage.copy(recognizedHandwritingText = mergedIdx))
           }
-          _uiState.update {
-            it.copy(
+          _uiState.update { cur ->
+            val nextLayerMap = cur.layerStrokes + (layerId to remaining)
+            cur.copy(
               pages = updatedPages,
-              layerStrokes = it.layerStrokes + (layerId to remaining),
+              layerStrokes = nextLayerMap,
+              stripLayerStrokes = cur.stripLayerStrokes + (curPage.id to nextLayerMap),
               pageObjects = nextObjects,
+              stripPageObjects = cur.stripPageObjects + (curPage.id to nextObjects),
             )
           }
           pushCurrentPageSnapshot()
@@ -783,24 +997,34 @@ class EditorViewModel(
 
   fun startErase() {
     previousErasePoint = null
-    val state = _uiState.value
-    eraseWorkingStrokes = state.layerStrokes[state.activeLayerId].orEmpty()
+    eraseWorkingStrokes = null
   }
 
   fun eraseDrag(screenX: Float, screenY: Float, density: Float) {
-    val state = _uiState.value
-    val layerId = state.activeLayerId
-    if (layerId.isEmpty() || state.activeLayer?.isLocked == true) return
-
+    var state = _uiState.value
     val prev = previousErasePoint
     val currentVec = MutableVec(screenX, screenY)
     if (prev == null) {
+      if (isVerticalStrip(state)) {
+        val worldPt = state.camera.screenToWorldPoint(Offset(screenX, screenY), density)
+        val hitIdx = pageIndexAtStripY(state, worldPt.y)
+        if (hitIdx != state.currentPageIndex) {
+          activateLoadedStripPage(hitIdx)
+          state = _uiState.value
+        }
+      }
       previousErasePoint = currentVec
+      eraseWorkingStrokes = state.layerStrokes[state.activeLayerId].orEmpty()
       return
     }
 
+    val layerId = state.activeLayerId
+    val pageId = state.currentPage?.id ?: return
+    if (layerId.isEmpty() || state.activeLayer?.isLocked == true) return
+
     val working = eraseWorkingStrokes ?: state.layerStrokes[layerId].orEmpty()
-    val worldToScreen: AndroidMatrix = state.camera.worldToScreenAndroidMatrix(density)
+    val pageCam = VerticalStripLayout.pageCameraFor(state.camera, stripOffsetYDp(state), density)
+    val worldToScreen: AndroidMatrix = pageCam.worldToScreenAndroidMatrix(density)
     val meshToEraser: AffineTransform = createAffineTransform(worldToScreen) ?: AffineTransform.IDENTITY
     val segment = MutableSegment(prev, currentVec)
     val eraserBox = MutableParallelogram().populateFromSegmentAndPadding(segment, eraserPaddingPx)
@@ -814,8 +1038,8 @@ class EditorViewModel(
           item.stroke.shape.intersects(eraserBox, meshToEraser)
       }
       EraserMode.PARTIAL_SEGMENT -> {
-        val worldPt = state.camera.screenToWorldPoint(Offset(screenX, screenY), density)
-        val radiusDp = (eraserPaddingPx / (state.camera.zoom * density)).coerceIn(8f, 48f)
+        val worldPt = pageCam.screenToWorldPoint(Offset(screenX, screenY), density)
+        val radiusDp = (eraserPaddingPx / (pageCam.zoom * density)).coerceIn(8f, 48f)
         working.flatMap { item ->
           if (item.stroke.shape.intersects(eraserBox, meshToEraser)) {
             StrokeTransform.erasePartialSegment(item, worldPt.x, worldPt.y, radiusDp)
@@ -828,8 +1052,12 @@ class EditorViewModel(
     previousErasePoint = currentVec
     if (survivors != working) {
       eraseWorkingStrokes = survivors
-      _uiState.update {
-        it.copy(layerStrokes = it.layerStrokes + (layerId to survivors))
+      _uiState.update { cur ->
+        val nextLayerMap = cur.layerStrokes + (layerId to survivors)
+        cur.copy(
+          layerStrokes = nextLayerMap,
+          stripLayerStrokes = cur.stripLayerStrokes + (pageId to nextLayerMap),
+        )
       }
     }
   }
@@ -887,7 +1115,9 @@ class EditorViewModel(
           pages = updatedPages,
           activeLayerId = safeActiveLayerId,
           layerStrokes = snapshot.layerStrokes,
+          stripLayerStrokes = it.stripLayerStrokes + (snapshot.pageId to snapshot.layerStrokes),
           pageObjects = snapshot.pageObjects,
+          stripPageObjects = it.stripPageObjects + (snapshot.pageId to snapshot.pageObjects),
         )
       }
 
@@ -899,6 +1129,10 @@ class EditorViewModel(
       }
       if (prevObjects != snapshot.pageObjects) {
         persistObjects(snapshot.pageId, snapshot.pageObjects)
+        if (prevObjects.pdfTextEdits != snapshot.pageObjects.pdfTextEdits) {
+          val updatedPage = updatedPages.getOrNull(pageIdx) ?: currentPage
+          syncPdfPreviewForPage(updatedPage, snapshot.pageObjects)
+        }
       }
       if (docChanged) {
         persistDocument()
@@ -911,9 +1145,18 @@ class EditorViewModel(
   // --- Magic Lasso Selection ---
 
   fun startLasso(worldPos: Offset) {
+    var state = _uiState.value
+    if (isVerticalStrip(state)) {
+      val hitIdx = pageIndexAtStripY(state, worldPos.y)
+      if (hitIdx != state.currentPageIndex) {
+        activateLoadedStripPage(hitIdx)
+        state = _uiState.value
+      }
+    }
+    val local = Offset(worldPos.x, worldPos.y - stripOffsetYDp(state))
     _uiState.update {
       it.copy(
-        lassoWorldPoints = listOf(worldPos),
+        lassoWorldPoints = listOf(local),
         selectedStrokeIndices = emptySet(),
         selectedStrokeBoundsWorld = null,
       )
@@ -921,8 +1164,10 @@ class EditorViewModel(
   }
 
   fun dragLasso(worldPos: Offset) {
+    val state = _uiState.value
+    val local = Offset(worldPos.x, worldPos.y - stripOffsetYDp(state))
     _uiState.update {
-      it.copy(lassoWorldPoints = it.lassoWorldPoints + worldPos)
+      it.copy(lassoWorldPoints = it.lassoWorldPoints + local)
     }
   }
 
@@ -1194,8 +1439,17 @@ class EditorViewModel(
   // --- Insert Vertical Space ---
 
   fun startVerticalSpace(worldYDp: Float) {
+    var state = _uiState.value
+    if (isVerticalStrip(state)) {
+      val hitIdx = pageIndexAtStripY(state, worldYDp)
+      if (hitIdx != state.currentPageIndex) {
+        activateLoadedStripPage(hitIdx)
+        state = _uiState.value
+      }
+    }
+    val localY = worldYDp - stripOffsetYDp(state)
     _uiState.update {
-      it.copy(verticalSpaceGuideYDp = worldYDp, verticalSpaceDeltaYDp = 0f)
+      it.copy(verticalSpaceGuideYDp = localY, verticalSpaceDeltaYDp = 0f)
     }
   }
 
@@ -1239,16 +1493,25 @@ class EditorViewModel(
   // --- Shapes, Memorization Tapes & Laser Pointer ---
 
   fun startShape(worldPos: Offset) {
-    shapeStartWorld = worldPos
-    val slot = _uiState.value.currentSlot
+    var state = _uiState.value
+    if (isVerticalStrip(state)) {
+      val hitIdx = pageIndexAtStripY(state, worldPos.y)
+      if (hitIdx != state.currentPageIndex) {
+        activateLoadedStripPage(hitIdx)
+        state = _uiState.value
+      }
+    }
+    val local = Offset(worldPos.x, worldPos.y - stripOffsetYDp(state))
+    shapeStartWorld = local
+    val slot = state.currentSlot
     _uiState.update {
       it.copy(
         previewShape = ShapeItem(
           type = it.selectedShapeType,
-          x1 = worldPos.x,
-          y1 = worldPos.y,
-          x2 = worldPos.x,
-          y2 = worldPos.y,
+          x1 = local.x,
+          y1 = local.y,
+          x2 = local.x,
+          y2 = local.y,
           strokeColorHex = slot.colorHex,
           strokeWidthDp = slot.sizeDp.coerceIn(1.5f, 12f),
           fillColorHex = slot.colorHex,
@@ -1260,9 +1523,11 @@ class EditorViewModel(
 
   fun dragShape(worldPos: Offset) {
     val start = shapeStartWorld ?: return
-    val preview = _uiState.value.previewShape ?: return
-    var endX = worldPos.x
-    var endY = worldPos.y
+    val state = _uiState.value
+    val preview = state.previewShape ?: return
+    val local = Offset(worldPos.x, worldPos.y - stripOffsetYDp(state))
+    var endX = local.x
+    var endY = local.y
     if (preview.type == ShapeType.LINE || preview.type == ShapeType.ARROW) {
       if (abs(endY - start.y) < 10f && abs(endX - start.x) > 30f) endY = start.y
       if (abs(endX - start.x) < 10f && abs(endY - start.y) > 30f) endX = start.x
@@ -1291,21 +1556,32 @@ class EditorViewModel(
   }
 
   fun startTape(worldPos: Offset) {
-    tapeStartWorld = worldPos
+    var state = _uiState.value
+    if (isVerticalStrip(state)) {
+      val hitIdx = pageIndexAtStripY(state, worldPos.y)
+      if (hitIdx != state.currentPageIndex) {
+        activateLoadedStripPage(hitIdx)
+        state = _uiState.value
+      }
+    }
+    val local = Offset(worldPos.x, worldPos.y - stripOffsetYDp(state))
+    tapeStartWorld = local
     _uiState.update {
-      it.copy(previewTape = Rect(worldPos.x, worldPos.y, worldPos.x, worldPos.y))
+      it.copy(previewTape = Rect(local.x, local.y, local.x, local.y))
     }
   }
 
   fun dragTape(worldPos: Offset) {
     val start = tapeStartWorld ?: return
+    val state = _uiState.value
+    val local = Offset(worldPos.x, worldPos.y - stripOffsetYDp(state))
     _uiState.update {
       it.copy(
         previewTape = Rect(
-          left = minOf(start.x, worldPos.x),
-          top = minOf(start.y, worldPos.y),
-          right = maxOf(start.x, worldPos.x),
-          bottom = maxOf(start.y, worldPos.y),
+          left = minOf(start.x, local.x),
+          top = minOf(start.y, local.y),
+          right = maxOf(start.x, local.x),
+          bottom = maxOf(start.y, local.y),
         ),
       )
     }
@@ -1367,11 +1643,13 @@ class EditorViewModel(
 
   fun pushLaserPoint(worldPos: Offset) {
     val now = System.currentTimeMillis()
-    val duration = _uiState.value.settings.laserDurationMs
-    val filtered = _uiState.value.laserPoints.filter { now - it.createdAtMs < duration }
+    val state = _uiState.value
+    val local = Offset(worldPos.x, worldPos.y - stripOffsetYDp(state))
+    val duration = state.settings.laserDurationMs
+    val filtered = state.laserPoints.filter { now - it.createdAtMs < duration }
     _uiState.update {
       it.copy(
-        laserPoints = filtered + LaserPoint(worldPos, now),
+        laserPoints = filtered + LaserPoint(local, now),
         laserNowMs = now,
       )
     }
@@ -1772,7 +2050,12 @@ class EditorViewModel(
     objects: PageObjects,
     recordHistory: Boolean = true,
   ) {
-    _uiState.update { it.copy(pageObjects = objects) }
+    _uiState.update {
+      it.copy(
+        pageObjects = objects,
+        stripPageObjects = it.stripPageObjects + (pageId to objects),
+      )
+    }
     if (recordHistory) pushCurrentPageSnapshot()
     persistObjects(pageId, objects)
   }
@@ -2063,6 +2346,17 @@ class EditorViewModel(
     val emptyStrokes = mapOf(layerId to emptyList<TimedStroke>())
     val emptyObjects = PageObjects()
 
+    val isStrip = isVerticalStrip(state)
+    val metrics = if (isStrip) VerticalStripLayout.computeMetrics(updatedPages) else emptyList()
+    val density = lastViewportMetrics?.third ?: 2.5f
+    val nextCamera = if (isStrip) {
+      val topDp = metrics.getOrNull(insertIndex)?.topYDp ?: 0f
+      state.camera.copy(panY = 48f * density - topDp * state.camera.zoom * density)
+    } else state.camera
+    val visRange = if (isStrip) {
+      (insertIndex - 1).coerceAtLeast(0)..(insertIndex + 1).coerceAtMost(updatedPages.lastIndex)
+    } else state.visibleStripRange
+
     _uiState.update {
       it.copy(
         pages = updatedPages,
@@ -2072,13 +2366,18 @@ class EditorViewModel(
         currentPageIndex = insertIndex,
         activeLayerId = layerId,
         layerStrokes = emptyStrokes,
+        stripLayerStrokes = it.stripLayerStrokes + (newPage.id to emptyStrokes),
         pageObjects = emptyObjects,
+        stripPageObjects = it.stripPageObjects + (newPage.id to emptyObjects),
+        visibleStripRange = visRange,
+        camera = nextCamera,
         pdfBitmap = null,
       )
     }
     clearLassoSelection()
     resetPageHistory(newPage, layerId, emptyStrokes, emptyObjects)
     persistDocument()
+    if (isStrip) updateVerticalViewportIfKnown()
   }
 
   /**
@@ -2210,10 +2509,22 @@ class EditorViewModel(
     val state = _uiState.value
     val meta = state.meta ?: return
     if (index !in state.pages.indices) return
+    val isStrip = isVerticalStrip(state)
+    val metrics = if (isStrip) VerticalStripLayout.computeMetrics(state.pages) else emptyList()
+    val density = lastViewportMetrics?.third ?: 2.5f
+    val computedTargetCamera = when {
+      targetCamera != null -> targetCamera
+      isStrip -> {
+        val topDp = metrics.getOrNull(index)?.topYDp ?: 0f
+        state.camera.copy(panY = 48f * density - topDp * state.camera.zoom * density)
+      }
+      else -> null
+    }
     if (!forceReload && index == state.currentPageIndex) {
       pageLoadJob?.cancel()
-      if (targetCamera != null) {
-        _uiState.update { it.copy(camera = targetCamera) }
+      if (computedTargetCamera != null) {
+        _uiState.update { it.copy(camera = computedTargetCamera) }
+        updateVerticalViewportIfKnown()
       }
       return
     }
@@ -2228,27 +2539,40 @@ class EditorViewModel(
 
       val loadedStrokes = loadPageStrokes(targetPage)
       val loadedObjects = repository.loadPageObjects(notebookId, targetPage.id)
-      val pdfBmp = loadPdfBitmapIfNeeded(meta, targetPage)
+      val pdfBmp = loadPdfBitmapIfNeeded(meta, targetPage, loadedObjects)
       val spreadNextBmp = if (state.pageLayoutMode == PageLayoutMode.TWO_PAGE_SPREAD) {
         state.pages.getOrNull(index + 1)?.let { loadPdfBitmapIfNeeded(meta, it) }
       } else null
       val resolvedLayerId = preferredActiveLayerId
         ?.takeIf { id -> targetPage.layers.any { it.id == id } }
         ?: targetPage.layers.firstOrNull()?.id.orEmpty()
-      _uiState.update {
-        it.copy(
+      val visRange = if (isStrip) {
+        (index - 1).coerceAtLeast(0)..(index + 1).coerceAtMost(state.pages.lastIndex)
+      } else {
+        state.visibleStripRange
+      }
+      _uiState.update { cur ->
+        cur.copy(
           currentPageIndex = index,
           activeLayerId = resolvedLayerId,
           layerStrokes = loadedStrokes,
+          stripLayerStrokes = cur.stripLayerStrokes + (targetPage.id to loadedStrokes),
           pageObjects = loadedObjects,
+          stripPageObjects = cur.stripPageObjects + (targetPage.id to loadedObjects),
           pdfBitmap = pdfBmp,
+          stripPdfBitmaps = if (pdfBmp != null) cur.stripPdfBitmaps + (targetPage.id to pdfBmp) else cur.stripPdfBitmaps,
+          visibleStripRange = visRange,
           spreadNextPdfBitmap = spreadNextBmp,
-          camera = targetCamera ?: it.camera,
+          camera = computedTargetCamera ?: cur.camera,
         )
       }
       clearLassoSelection()
       resetPageHistory(targetPage, resolvedLayerId, loadedStrokes, loadedObjects)
       prefetchAdjacentPdfPages(meta, state.pages, index)
+      if (isStrip) {
+        updateVerticalViewportIfKnown()
+        loadStripRangeAsync(meta, state.pages, visRange)
+      }
     }
   }
 
@@ -2864,7 +3188,15 @@ class EditorViewModel(
     viewModelScope.launch {
       try {
         outputStream.use {
-          PdfHelper.exportNotebookToPdf(repository, doc, it, includeBg, includeTapes, quality)
+          PdfHelper.exportNotebookToPdf(
+            repository = repository,
+            document = doc,
+            outputStream = it,
+            includeBackground = includeBg,
+            includeTapes = includeTapes,
+            jpegQuality = quality,
+            context = getApplication<Application>().applicationContext,
+          )
         }
         _uiState.update { it.copy(statusMessage = "PDFを書き出しました") }
         onDone(true)
@@ -2904,7 +3236,15 @@ class EditorViewModel(
     viewModelScope.launch {
       try {
         file.outputStream().use {
-          PdfHelper.exportNotebookToPdf(repository, doc, it, includeBg, includeTapes, quality)
+          PdfHelper.exportNotebookToPdf(
+            repository = repository,
+            document = doc,
+            outputStream = it,
+            includeBackground = includeBg,
+            includeTapes = includeTapes,
+            jpegQuality = quality,
+            context = getApplication<Application>().applicationContext,
+          )
         }
         onDone(true)
       } catch (e: Exception) {
@@ -2968,10 +3308,263 @@ class EditorViewModel(
     }
   }
 
+  // --- Direct PDF Content Stream Text Editing (Spec B) ---
+
+  private fun ensureExtractedPdfParagraphsForVisiblePages() {
+    val state = _uiState.value
+    val meta = state.meta ?: return
+    val indicesToLoad = if (isVerticalStrip(state)) state.visibleStripRange.toList() else listOf(state.currentPageIndex)
+    val pagesNeedingExtract = indicesToLoad.mapNotNull { idx -> state.pages.getOrNull(idx) }
+      .filter { p -> (meta.hasPdf || p.pdfSourceFileName != null) && p.pdfPageIndex != null && p.id !in state.extractedPdfParagraphsByPage }
+    if (pagesNeedingExtract.isEmpty()) return
+
+    viewModelScope.launch {
+      val newlyExtracted = mutableMapOf<String, List<ExtractedPdfParagraph>>()
+      for (p in pagesNeedingExtract) {
+        val pdfIdx = p.pdfPageIndex ?: continue
+        val pdfFile = if (!p.pdfSourceFileName.isNullOrBlank()) {
+          repository.getPdfSourceFile(notebookId, p.pdfSourceFileName)
+        } else {
+          repository.getPdfFile(notebookId)
+        }
+        val blocks = PdfDirectTextEditor.extractParagraphs(pdfFile, pdfIdx)
+        newlyExtracted[p.id] = blocks
+      }
+      if (newlyExtracted.isNotEmpty()) {
+        _uiState.update { cur ->
+          cur.copy(extractedPdfParagraphsByPage = cur.extractedPdfParagraphsByPage + newlyExtracted)
+        }
+      }
+    }
+  }
+
+  fun onPdfCanvasTap(stripWorldPos: Offset) {
+    val state = _uiState.value
+    val meta = state.meta ?: return
+    val targetIdx = if (isVerticalStrip(state)) pageIndexAtStripY(state, stripWorldPos.y) else state.currentPageIndex
+    val page = state.pages.getOrNull(targetIdx) ?: return
+    val pdfIdx = page.pdfPageIndex ?: return
+    if (!meta.hasPdf && page.pdfSourceFileName == null) return
+
+    if (targetIdx != state.currentPageIndex) {
+      activateLoadedStripPage(targetIdx)
+    }
+    val offsetY = stripOffsetYDp(state, targetIdx)
+    val localX = stripWorldPos.x
+    val localY = stripWorldPos.y - offsetY
+
+    viewModelScope.launch {
+      var paragraphs = _uiState.value.extractedPdfParagraphsByPage[page.id]
+      if (paragraphs == null) {
+        val pdfFile = if (!page.pdfSourceFileName.isNullOrBlank()) {
+          repository.getPdfSourceFile(notebookId, page.pdfSourceFileName)
+        } else {
+          repository.getPdfFile(notebookId)
+        }
+        paragraphs = PdfDirectTextEditor.extractParagraphs(pdfFile, pdfIdx)
+        _uiState.update { cur ->
+          cur.copy(extractedPdfParagraphsByPage = cur.extractedPdfParagraphsByPage + (page.id to paragraphs))
+        }
+      }
+      if (paragraphs.isEmpty()) {
+        _uiState.update {
+          it.copy(
+            activePdfEditSession = null,
+            statusMessage = "このPDFは画像形式のため直接編集できません（AI読み取りをご利用ください）",
+          )
+        }
+        return@launch
+      }
+
+      val pageObjs = _uiState.value.stripPageObjects[page.id] ?: _uiState.value.pageObjects
+      val hitPara = paragraphs.firstOrNull { para ->
+        val sx = page.effectiveWidthDp / para.pageWidthPt.coerceAtLeast(1f)
+        val sy = page.effectiveHeightDp / para.pageHeightPt.coerceAtLeast(1f)
+        val existingEdit = pageObjs.pdfTextEdits.firstOrNull { it.blockId == para.blockId }
+        val leftDp = page.margin.leftDp + (existingEdit?.boxLeftPt ?: para.leftPt) * sx
+        val topDp = page.margin.topDp + (existingEdit?.boxTopPt ?: para.topPt) * sy
+        val widthDp = ((existingEdit?.boxWidthPt ?: (para.rightPt - para.leftPt)).coerceAtLeast(24f)) * sx
+        val heightDp = (para.bottomPt - para.topPt).coerceAtLeast(16f) * sy
+        localX in (leftDp - 8f)..(leftDp + widthDp + 8f) &&
+          localY in (topDp - 8f)..(topDp + heightDp + 8f)
+      }
+
+      if (hitPara == null) {
+        _uiState.update { it.copy(activePdfEditSession = null) }
+        return@launch
+      }
+
+      val existing = pageObjs.pdfTextEdits.firstOrNull { it.blockId == hitPara.blockId }
+      val initialSession = ActivePdfTextEditSession(
+        pageIndex = targetIdx,
+        pageId = page.id,
+        paragraph = hitPara,
+        draftText = existing?.newText ?: hitPara.text,
+        boxLeftPt = existing?.boxLeftPt ?: hitPara.leftPt,
+        boxTopPt = existing?.boxTopPt ?: hitPara.topPt,
+        boxWidthPt = existing?.boxWidthPt ?: (hitPara.rightPt - hitPara.leftPt).coerceAtLeast(60f),
+        existingRecordId = existing?.id,
+      )
+      val evaluated = evaluateCollisionForSession(initialSession, paragraphs)
+      _uiState.update { it.copy(activePdfEditSession = evaluated) }
+    }
+  }
+
+  private fun evaluateCollisionForSession(
+    session: ActivePdfTextEditSession,
+    allParagraphs: List<ExtractedPdfParagraph>,
+  ): ActivePdfTextEditSession {
+    val approxCharW = (session.paragraph.fontSizePt * 0.72f).coerceAtLeast(5f)
+    val charsPerLine = (session.boxWidthPt / approxCharW).toInt().coerceAtLeast(4)
+    val totalLines = session.draftText.replace("\r\n", "\n").split('\n').sumOf { line ->
+      ((line.length + charsPerLine - 1) / charsPerLine).coerceAtLeast(1)
+    }
+    val estimatedBottomPt = session.boxTopPt + totalLines * session.paragraph.lineHeightPt
+    val collides = PdfDirectTextEditor.detectLowerBlockCollision(
+      editedBottomPt = estimatedBottomPt,
+      origBottomPt = session.paragraph.bottomPt,
+      boxLeftPt = session.boxLeftPt,
+      boxRightPt = session.boxLeftPt + session.boxWidthPt,
+      editedBlockId = session.paragraph.blockId,
+      allBlocks = allParagraphs,
+    )
+    return session.copy(hasCollisionWarning = collides)
+  }
+
+  fun updatePdfEditDraftText(newText: String) {
+    val session = _uiState.value.activePdfEditSession ?: return
+    val blocks = _uiState.value.extractedPdfParagraphsByPage[session.pageId].orEmpty()
+    val updated = evaluateCollisionForSession(session.copy(draftText = newText), blocks)
+    _uiState.update { it.copy(activePdfEditSession = updated) }
+  }
+
+  fun movePdfEditBox(dxPt: Float, dyPt: Float) {
+    val session = _uiState.value.activePdfEditSession ?: return
+    val blocks = _uiState.value.extractedPdfParagraphsByPage[session.pageId].orEmpty()
+    val nextLeft = (session.boxLeftPt + dxPt).coerceIn(0f, session.paragraph.pageWidthPt - 32f)
+    val nextTop = (session.boxTopPt + dyPt).coerceIn(0f, session.paragraph.pageHeightPt - 16f)
+    val updated = evaluateCollisionForSession(session.copy(boxLeftPt = nextLeft, boxTopPt = nextTop), blocks)
+    _uiState.update { it.copy(activePdfEditSession = updated) }
+  }
+
+  fun resizePdfEditWidth(deltaWidthPt: Float) {
+    val session = _uiState.value.activePdfEditSession ?: return
+    val blocks = _uiState.value.extractedPdfParagraphsByPage[session.pageId].orEmpty()
+    val maxW = (session.paragraph.pageWidthPt - session.boxLeftPt).coerceAtLeast(60f)
+    val nextWidth = (session.boxWidthPt + deltaWidthPt).coerceIn(48f, maxW)
+    val updated = evaluateCollisionForSession(session.copy(boxWidthPt = nextWidth), blocks)
+    _uiState.update { it.copy(activePdfEditSession = updated) }
+  }
+
+  fun cancelPdfTextEdit() {
+    _uiState.update { it.copy(activePdfEditSession = null) }
+  }
+
+  fun commitPdfTextEdit() {
+    val state = _uiState.value
+    val session = state.activePdfEditSession ?: return
+    val page = state.pages.getOrNull(session.pageIndex) ?: return
+    val para = session.paragraph
+
+    val record = PdfDirectEditRecord(
+      id = session.existingRecordId ?: UUID.randomUUID().toString(),
+      blockId = para.blockId,
+      originalText = para.text,
+      newText = session.draftText,
+      origLeftPt = para.leftPt,
+      origTopPt = para.topPt,
+      origRightPt = para.rightPt,
+      origBottomPt = para.bottomPt,
+      boxLeftPt = session.boxLeftPt,
+      boxTopPt = session.boxTopPt,
+      boxWidthPt = session.boxWidthPt,
+      fontSizePt = para.fontSizePt,
+      baseFontName = para.baseFontName,
+      colorRgbInt = para.colorRgbInt,
+      isSingleLine = para.isSingleLine,
+      lineHeightPt = para.lineHeightPt,
+      pageWidthPt = para.pageWidthPt,
+      pageHeightPt = para.pageHeightPt,
+    )
+
+    val currentObjs = state.stripPageObjects[page.id] ?: state.pageObjects
+    val nextEdits = currentObjs.pdfTextEdits.filterNot { it.blockId == para.blockId } + record
+    val nextObjs = currentObjs.copy(pdfTextEdits = nextEdits)
+    _uiState.update { it.copy(activePdfEditSession = null) }
+    updateAndPersistObjects(page.id, nextObjs)
+    syncPdfPreviewForPage(page, nextObjs)
+  }
+
+  fun revertPdfTextEdit() {
+    val state = _uiState.value
+    val session = state.activePdfEditSession ?: return
+    val page = state.pages.getOrNull(session.pageIndex) ?: return
+    val currentObjs = state.stripPageObjects[page.id] ?: state.pageObjects
+    val nextEdits = currentObjs.pdfTextEdits.filterNot { it.blockId == session.paragraph.blockId }
+    val nextObjs = currentObjs.copy(pdfTextEdits = nextEdits)
+    _uiState.update { it.copy(activePdfEditSession = null) }
+    updateAndPersistObjects(page.id, nextObjs)
+    syncPdfPreviewForPage(page, nextObjs)
+  }
+
+  private fun syncPdfPreviewForPage(page: PageMeta, objects: PageObjects) {
+    val meta = _uiState.value.meta ?: return
+    if (!meta.hasPdf && page.pdfSourceFileName == null) return
+    val pdfIdx = page.pdfPageIndex ?: return
+    val appCtx = getApplication<Application>().applicationContext
+    val srcPdf = if (!page.pdfSourceFileName.isNullOrBlank()) {
+      repository.getPdfSourceFile(notebookId, page.pdfSourceFileName)
+    } else {
+      repository.getPdfFile(notebookId)
+    }
+    val previewFile = PdfEditPreviewCache.previewFile(appCtx, notebookId, page.id)
+
+    viewModelScope.launch {
+      _uiState.update { it.copy(isRebuildingPdfPreview = true) }
+      try {
+        if (objects.pdfTextEdits.isEmpty()) {
+          PdfEditPreviewCache.deletePagePreview(appCtx, notebookId, page.id)
+          PdfHelper.clearCacheForFile(previewFile)
+          val freshBmp = PdfHelper.renderPdfPageBitmap(srcPdf, pdfIdx, 1440, page.rotationDegrees)
+          _uiState.update { cur ->
+            cur.copy(
+              pdfBitmap = if (cur.currentPage?.id == page.id) freshBmp else cur.pdfBitmap,
+              stripPdfBitmaps = if (freshBmp != null) cur.stripPdfBitmaps + (page.id to freshBmp) else cur.stripPdfBitmaps - page.id,
+              statusMessage = "PDFテキストを元に戻しました",
+            )
+          }
+        } else {
+          val ok = PdfDirectTextEditor.buildSinglePagePreviewPdf(
+            sourcePdf = srcPdf,
+            pdfPageIndex = pdfIdx,
+            edits = objects.pdfTextEdits,
+            targetPreviewFile = previewFile,
+            context = appCtx,
+            userFontDir = repository.getFontDir(),
+          )
+          PdfHelper.clearCacheForFile(previewFile)
+          val freshBmp = if (ok && previewFile.exists()) {
+            PdfHelper.renderPdfPageBitmap(previewFile, 0, 1440, page.rotationDegrees)
+          } else null
+          _uiState.update { cur ->
+            cur.copy(
+              pdfBitmap = if (cur.currentPage?.id == page.id && freshBmp != null) freshBmp else cur.pdfBitmap,
+              stripPdfBitmaps = if (freshBmp != null) cur.stripPdfBitmaps + (page.id to freshBmp) else cur.stripPdfBitmaps,
+              statusMessage = if (ok) "PDFテキストを直接更新しました" else "PDF再生成に失敗しました",
+            )
+          }
+        }
+      } finally {
+        _uiState.update { it.copy(isRebuildingPdfPreview = false) }
+      }
+    }
+  }
+
   override fun onCleared() {
     super.onCleared()
     audioSyncManager.release()
     pageLoadJob?.cancel()
+    stripLoadJob?.cancel()
     timerJob?.cancel()
     laserTickerJob?.cancel()
     convertToTextJob?.cancel()

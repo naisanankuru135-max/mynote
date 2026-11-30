@@ -25,3 +25,11 @@
 # ML Kit & Play Services
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.**
+
+# PdfBox-Android & BouncyCastle
+-keep class com.tom_roush.pdfbox.** { *; }
+-keep class com.tom_roush.fontbox.** { *; }
+-dontwarn com.tom_roush.pdfbox.**
+-dontwarn com.tom_roush.fontbox.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.apache.commons.logging.**

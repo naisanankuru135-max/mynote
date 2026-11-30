@@ -10,28 +10,38 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -39,11 +49,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import com.mynote.app.data.DailyStudyMetric
 import com.mynote.app.data.NotebookDocument
 import com.mynote.app.data.NotebookMeta
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -235,7 +247,53 @@ private fun StatSummaryCard(label: String, value: String, modifier: Modifier = M
 }
 
 /**
- * Multi-PDF / Multi-Notebook Page Extractor & Merger into one Exam Study Notebook (Spec Item 35).
+ * Parses a human page-range expression like `"1-5, 12, 18-20"` into 0-based page indices
+ * clamped to `0 until maxPages`. Supports Japanese punctuation (`、`, `，`, `〜`, `ー`, `－`).
+ */
+fun parsePageRangeExpression(input: String, maxPages: Int): Set<Int> {
+  if (maxPages <= 0 || input.isBlank()) return emptySet()
+  val normalized = input
+    .replace('、', ',')
+    .replace('，', ',')
+    .replace('；', ',')
+    .replace(';', ',')
+    .replace('〜', '-')
+    .replace('～', '-')
+    .replace('ー', '-')
+    .replace('－', '-')
+    .replace('–', '-')
+    .replace('—', '-')
+    .trim()
+  val result = linkedSetOf<Int>()
+  normalized.split(",", " ", "\t", "\n")
+    .map { it.trim() }
+    .filter { it.isNotEmpty() }
+    .forEach { token ->
+      if ('-' in token) {
+        val parts = token.split('-', limit = 2)
+        val a = parts.getOrNull(0)?.trim()?.toIntOrNull()
+        val b = parts.getOrNull(1)?.trim()?.toIntOrNull()
+        if (a != null && b != null) {
+          val start = minOf(a, b).coerceIn(1, maxPages)
+          val end = maxOf(a, b).coerceIn(1, maxPages)
+          for (p in start..end) {
+            result.add(p - 1)
+          }
+        }
+      } else {
+        val p = token.toIntOrNull()
+        if (p != null && p in 1..maxPages) {
+          result.add(p - 1)
+        }
+      }
+    }
+  return result
+}
+
+/**
+ * Multi-PDF / Multi-Notebook Page Extractor & Merger into one Exam Study Notebook (Spec Item 35 & v2.1).
+ * Supports unlimited notebooks via accordion lazy-loading, full-page horizontal chips,
+ * page-range expressions (e.g. `1-5, 12`), title search, and merge-order controls.
  */
 @Composable
 fun StudyBundleBuilderDialog(
@@ -244,24 +302,65 @@ fun StudyBundleBuilderDialog(
   onDismiss: () -> Unit,
   onCreateBundle: (title: String, selections: List<Pair<String, List<Int>>>) -> Unit,
 ) {
+  val scope = rememberCoroutineScope()
   var title by remember { mutableStateOf("試験対策まとめノート") }
+  var searchQuery by remember { mutableStateOf("") }
+  val expandedIds = remember { mutableStateMapOf<String, Boolean>() }
+  val loadingIds = remember { mutableStateMapOf<String, Boolean>() }
   val loadedDocs = remember { mutableStateMapOf<String, NotebookDocument>() }
   val selectedPages = remember { mutableStateMapOf<String, Set<Int>>() }
+  val selectionOrder = remember { mutableStateListOf<String>() }
+  val rangeInputs = remember { mutableStateMapOf<String, String>() }
 
-  LaunchedEffect(notebooks) {
-    notebooks.filter { !it.isLocked }.take(20).forEach { meta ->
-      if (!loadedDocs.containsKey(meta.id)) {
-        loadDocument(meta.id)?.let { doc -> loadedDocs[meta.id] = doc }
+  fun updateSelection(notebookId: String, nextSet: Set<Int>) {
+    selectedPages[notebookId] = nextSet
+    if (nextSet.isNotEmpty()) {
+      if (notebookId !in selectionOrder) selectionOrder.add(notebookId)
+    } else {
+      selectionOrder.remove(notebookId)
+    }
+  }
+
+  fun ensureLoaded(notebookId: String, onLoaded: ((NotebookDocument) -> Unit)? = null) {
+    val cached = loadedDocs[notebookId]
+    if (cached != null) {
+      onLoaded?.invoke(cached)
+      return
+    }
+    if (loadingIds[notebookId] == true) return
+    loadingIds[notebookId] = true
+    scope.launch {
+      try {
+        loadDocument(notebookId)?.let { doc ->
+          loadedDocs[notebookId] = doc
+          onLoaded?.invoke(doc)
+        }
+      } finally {
+        loadingIds[notebookId] = false
       }
     }
   }
+
+  val filteredNotebooks = remember(notebooks, searchQuery) {
+    val q = searchQuery.trim()
+    notebooks.filter { !it.isLocked && (q.isEmpty() || it.title.contains(q, ignoreCase = true)) }
+  }
+
+  val orderedPairs = selectionOrder.mapNotNull { id ->
+    val set = selectedPages[id].orEmpty()
+    if (set.isEmpty()) null else id to set.sorted()
+  }
+  val totalSelectedPages = orderedPairs.sumOf { it.second.size }
 
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text("複数PDF/ノートページ統合") },
     text = {
       Column(
-        modifier = Modifier.verticalScroll(rememberScrollState()),
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(max = 460.dp)
+          .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         OutlinedTextField(
@@ -271,58 +370,207 @@ fun StudyBundleBuilderDialog(
           singleLine = true,
           modifier = Modifier.fillMaxWidth(),
         )
-        Text("取り込むページを選択", style = MaterialTheme.typography.labelLarge)
-        notebooks.filter { !it.isLocked }.forEach { meta ->
+        OutlinedTextField(
+          value = searchQuery,
+          onValueChange = { searchQuery = it },
+          placeholder = { Text("ノート名で絞り込み") },
+          leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Text("取り込むページを選択（タップで展開・全ページ選択可）", style = MaterialTheme.typography.labelLarge)
+
+        if (filteredNotebooks.isEmpty()) {
+          Text(
+            "該当するノートがありません。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+
+        filteredNotebooks.forEach { meta ->
           val doc = loadedDocs[meta.id]
           val selSet = selectedPages[meta.id].orEmpty()
+          val isExpanded = expandedIds[meta.id] == true
+          val isLoading = loadingIds[meta.id] == true
+          val pageCount = (doc?.pages?.size ?: meta.pageIds.size).coerceAtLeast(1)
+          val orderIdx = selectionOrder.indexOf(meta.id)
+
           Surface(
             shape = RoundedCornerShape(10.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
             modifier = Modifier.fillMaxWidth(),
           ) {
-            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
               Row(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .clickable {
-                    val pageCount = doc?.pages?.size ?: meta.pageIds.size.coerceAtLeast(1)
-                    selectedPages[meta.id] = if (selSet.size == pageCount) {
-                      emptySet()
-                    } else {
-                      (0 until pageCount).toSet()
-                    }
-                  },
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
-                Icon(
-                  imageVector = if (selSet.isNotEmpty()) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
-                  contentDescription = null,
-                  tint = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.width(6.dp))
-                Text("${meta.title} (${doc?.pages?.size ?: meta.pageIds.size}P)", fontWeight = FontWeight.SemiBold)
-              }
-              if (doc != null && doc.pages.size > 1) {
-                Row(
-                  horizontalArrangement = Arrangement.spacedBy(4.dp),
-                  modifier = Modifier.padding(start = 24.dp),
+                IconButton(
+                  onClick = {
+                    val toggleTarget = if (selSet.size == pageCount) emptySet() else (0 until pageCount).toSet()
+                    if (doc == null) {
+                      ensureLoaded(meta.id) { loaded ->
+                        val loadedCount = loaded.pages.size.coerceAtLeast(1)
+                        updateSelection(
+                          meta.id,
+                          if (selSet.size == loadedCount) emptySet() else (0 until loadedCount).toSet(),
+                        )
+                      }
+                    } else {
+                      updateSelection(meta.id, toggleTarget)
+                    }
+                  },
+                  modifier = Modifier.size(30.dp),
                 ) {
-                  doc.pages.take(8).forEachIndexed { idx, _ ->
-                    val checked = idx in selSet
+                  Icon(
+                    imageVector = if (selSet.isNotEmpty()) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                  )
+                }
+                Spacer(Modifier.width(4.dp))
+                Column(
+                  modifier = Modifier
+                    .weight(1f)
+                    .clickable {
+                      val nextExp = !isExpanded
+                      expandedIds[meta.id] = nextExp
+                      if (nextExp) ensureLoaded(meta.id)
+                    },
+                ) {
+                  Text(
+                    text = "${meta.title} (${doc?.pages?.size ?: meta.pageIds.size}P)",
+                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.bodyMedium,
+                  )
+                  if (selSet.isNotEmpty()) {
+                    Text(
+                      text = "#${orderIdx + 1} ・ ${selSet.size}ページ選択中",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.primary,
+                    )
+                  }
+                }
+                if (orderIdx >= 0 && selectionOrder.size > 1) {
+                  IconButton(
+                    enabled = orderIdx > 0,
+                    onClick = {
+                      if (orderIdx > 0) {
+                        val tmp = selectionOrder[orderIdx - 1]
+                        selectionOrder[orderIdx - 1] = selectionOrder[orderIdx]
+                        selectionOrder[orderIdx] = tmp
+                      }
+                    },
+                    modifier = Modifier.size(26.dp),
+                  ) {
+                    Icon(Icons.Default.ArrowUpward, contentDescription = "結合順を上へ", modifier = Modifier.size(16.dp))
+                  }
+                  IconButton(
+                    enabled = orderIdx < selectionOrder.lastIndex,
+                    onClick = {
+                      if (orderIdx < selectionOrder.lastIndex) {
+                        val tmp = selectionOrder[orderIdx + 1]
+                        selectionOrder[orderIdx + 1] = selectionOrder[orderIdx]
+                        selectionOrder[orderIdx] = tmp
+                      }
+                    },
+                    modifier = Modifier.size(26.dp),
+                  ) {
+                    Icon(Icons.Default.ArrowDownward, contentDescription = "結合順を下へ", modifier = Modifier.size(16.dp))
+                  }
+                }
+                IconButton(
+                  onClick = {
+                    val nextExp = !isExpanded
+                    expandedIds[meta.id] = nextExp
+                    if (nextExp) ensureLoaded(meta.id)
+                  },
+                  modifier = Modifier.size(28.dp),
+                ) {
+                  Icon(
+                    imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (isExpanded) "折りたたむ" else "ページを展開",
+                  )
+                }
+              }
+
+              if (isExpanded) {
+                when {
+                  isLoading && doc == null -> {
                     Row(
                       verticalAlignment = Alignment.CenterVertically,
-                      modifier = Modifier.clickable {
-                        selectedPages[meta.id] = if (checked) selSet - idx else selSet + idx
-                      },
+                      horizontalArrangement = Arrangement.spacedBy(8.dp),
+                      modifier = Modifier.padding(start = 8.dp, top = 4.dp),
                     ) {
-                      Checkbox(
-                        checked = checked,
-                        onCheckedChange = { on ->
-                          selectedPages[meta.id] = if (on) selSet + idx else selSet - idx
-                        },
-                        modifier = Modifier.size(22.dp),
+                      CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                      Text("ページ情報を読み込み中...", style = MaterialTheme.typography.labelSmall)
+                    }
+                  }
+                  doc != null -> {
+                    Row(
+                      horizontalArrangement = Arrangement.spacedBy(6.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                      FilterChip(
+                        selected = selSet.size == doc.pages.size,
+                        onClick = { updateSelection(meta.id, (0 until doc.pages.size).toSet()) },
+                        label = { Text("全選択", style = MaterialTheme.typography.labelSmall) },
                       )
-                      Text("P${idx + 1}", style = MaterialTheme.typography.labelSmall)
+                      FilterChip(
+                        selected = false,
+                        onClick = { updateSelection(meta.id, emptySet()) },
+                        label = { Text("全解除", style = MaterialTheme.typography.labelSmall) },
+                      )
+                      FilterChip(
+                        selected = false,
+                        onClick = {
+                          rangeInputs[meta.id] = ""
+                          updateSelection(meta.id, emptySet())
+                        },
+                        label = { Text("クリア", style = MaterialTheme.typography.labelSmall) },
+                      )
+                    }
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                      OutlinedTextField(
+                        value = rangeInputs[meta.id].orEmpty(),
+                        onValueChange = { expr ->
+                          rangeInputs[meta.id] = expr
+                          val parsed = parsePageRangeExpression(expr, doc.pages.size)
+                          if (parsed.isNotEmpty()) {
+                            updateSelection(meta.id, parsed)
+                          }
+                        },
+                        placeholder = { Text("例: 1-5, 12, 18-20", style = MaterialTheme.typography.labelSmall) },
+                        label = { Text("ページ範囲指定", style = MaterialTheme.typography.labelSmall) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                      )
+                      TextButton(
+                        onClick = {
+                          val parsed = parsePageRangeExpression(rangeInputs[meta.id].orEmpty(), doc.pages.size)
+                          updateSelection(meta.id, parsed)
+                        },
+                      ) { Text("反映") }
+                    }
+                    val pageIndices = remember(doc.pages.size) { (0 until doc.pages.size).toList() }
+                    LazyRow(
+                      horizontalArrangement = Arrangement.spacedBy(4.dp),
+                      modifier = Modifier.fillMaxWidth(),
+                    ) {
+                      items(pageIndices, key = { it }) { idx ->
+                        val checked = idx in selSet
+                        FilterChip(
+                          selected = checked,
+                          onClick = {
+                            updateSelection(meta.id, if (checked) selSet - idx else selSet + idx)
+                          },
+                          label = { Text("P.${idx + 1}", style = MaterialTheme.typography.labelSmall) },
+                        )
+                      }
                     }
                   }
                 }
@@ -333,14 +581,11 @@ fun StudyBundleBuilderDialog(
       }
     },
     confirmButton = {
-      val pairs = selectedPages.entries
-        .filter { it.value.isNotEmpty() }
-        .map { it.key to it.value.sorted() }
       Button(
-        enabled = pairs.isNotEmpty(),
-        onClick = { onCreateBundle(title, pairs) },
+        enabled = orderedPairs.isNotEmpty(),
+        onClick = { onCreateBundle(title, orderedPairs) },
       ) {
-        Text("統合ノート作成")
+        Text("統合ノート作成（計 ${totalSelectedPages}P）")
       }
     },
     dismissButton = {

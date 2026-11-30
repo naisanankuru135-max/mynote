@@ -20,6 +20,12 @@ data class DriveBackupFile(
 )
 
 /**
+ * Thrown when Google Drive returns HTTP 401 so [DriveAuthManager] can clear the expired token,
+ * silently re-authorize, and retry the request once.
+ */
+class DriveUnauthorizedException(message: String) : IOException(message)
+
+/**
  * Lightweight Google Drive API v3 REST client using an OAuth2 Bearer access token.
  * Stores backups inside a dedicated `MyNote_Backups` folder in the user's Google Drive.
  */
@@ -58,7 +64,7 @@ object GoogleDriveClient {
       val searchStream = if (searchCode in 200..299) searchConn.inputStream else searchConn.errorStream
       val searchBody = searchStream?.bufferedReader()?.use { it.readText() }.orEmpty()
       if (searchCode !in 200..299) {
-        return@withContext Result.failure(RuntimeException(formatDriveError(searchBody, searchCode)))
+        return@withContext Result.failure(driveHttpException(searchBody, searchCode))
       }
       val files = JSONObject(searchBody).optJSONArray("files")
       val existingId = files?.optJSONObject(0)?.optString("id").orEmpty()
@@ -84,7 +90,7 @@ object GoogleDriveClient {
       val createStream = if (createCode in 200..299) createConn.inputStream else createConn.errorStream
       val createResp = createStream?.bufferedReader()?.use { it.readText() }.orEmpty()
       if (createCode !in 200..299) {
-        return@withContext Result.failure(RuntimeException(formatDriveError(createResp, createCode)))
+        return@withContext Result.failure(driveHttpException(createResp, createCode))
       }
       val createdId = JSONObject(createResp).optString("id")
       if (!isValidDriveFileId(createdId)) {
@@ -154,7 +160,7 @@ object GoogleDriveClient {
       val stream = if (code in 200..299) conn.inputStream else conn.errorStream
       val resp = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
       if (code !in 200..299) {
-        return@withContext Result.failure(RuntimeException(formatDriveError(resp, code)))
+        return@withContext Result.failure(driveHttpException(resp, code))
       }
       val obj = JSONObject(resp)
       Result.success(
@@ -193,7 +199,7 @@ object GoogleDriveClient {
       val stream = if (code in 200..299) conn.inputStream else conn.errorStream
       val resp = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
       if (code !in 200..299) {
-        return@withContext Result.failure(RuntimeException(formatDriveError(resp, code)))
+        return@withContext Result.failure(driveHttpException(resp, code))
       }
       val arr = JSONObject(resp).optJSONArray("files") ?: JSONArray()
       val items = buildList {
@@ -242,7 +248,7 @@ object GoogleDriveClient {
       val code = conn.responseCode
       if (code !in 200..299) {
         val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        return@withContext Result.failure(RuntimeException(formatDriveError(err, code)))
+        return@withContext Result.failure(driveHttpException(err, code))
       }
       targetFile.parentFile?.mkdirs()
       conn.inputStream.buffered().use { input ->
@@ -343,7 +349,7 @@ object GoogleDriveClient {
       val code = conn.responseCode
       if (code !in 200..299) {
         val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        return@withContext Result.failure(RuntimeException(formatDriveError(err, code)))
+        return@withContext Result.failure(driveHttpException(err, code))
       }
       targetFile.parentFile?.mkdirs()
       conn.inputStream.buffered().use { input ->
@@ -358,6 +364,11 @@ object GoogleDriveClient {
     } finally {
       conn?.disconnect()
     }
+  }
+
+  private fun driveHttpException(responseText: String, code: Int): Throwable {
+    val msg = formatDriveError(responseText, code)
+    return if (code == 401) DriveUnauthorizedException(msg) else RuntimeException(msg)
   }
 
   private fun formatDriveError(responseText: String, code: Int): String {

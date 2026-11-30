@@ -243,6 +243,16 @@ fun NotebookListScreen(
     }
   }
 
+  lateinit var launchDriveConsent: (android.app.PendingIntent) -> Unit
+  val driveConsentLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.StartIntentSenderForResult(),
+  ) { result ->
+    viewModel.onDriveConsentResult(context, result.data) { pending -> launchDriveConsent(pending) }
+  }
+  launchDriveConsent = { pending ->
+    driveConsentLauncher.launch(IntentSenderRequest.Builder(pending).build())
+  }
+
   val safTreeBackupLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.OpenDocumentTree(),
   ) { uri ->
@@ -966,19 +976,17 @@ fun NotebookListScreen(
       onSetupSafAutoBackup = {
         safTreeBackupLauncher.launch(null)
       },
-      onSyncApiNow = { viewModel.syncAllToGoogleDriveApi(context) },
-      onRefreshApiFiles = viewModel::refreshGoogleDriveFiles,
-      onRestoreApiFile = { file -> viewModel.restoreFromGoogleDriveApi(context, file) },
+      onSyncApiNow = { viewModel.syncAllToGoogleDriveApi(context, launchDriveConsent) },
+      onRefreshApiFiles = { viewModel.refreshGoogleDriveFiles(context, launchDriveConsent) },
+      onRestoreApiFile = { file -> viewModel.restoreFromGoogleDriveApi(context, file, launchDriveConsent) },
       onImportDriveDoc = { file ->
-        viewModel.importGoogleDocOrPdfFromDrive(context, file) { importedId ->
+        viewModel.importGoogleDocOrPdfFromDrive(context, file, launchDriveConsent) { importedId ->
           showGoogleDriveSheet = false
           onOpenNotebook(importedId)
         }
       },
-      onOpenSettings = {
-        showGoogleDriveSheet = false
-        showSettingsDialog = true
-      },
+      onConnectDrive = { viewModel.connectGoogleDrive(context, launchDriveConsent) },
+      onDisconnectDrive = { viewModel.disconnectGoogleDrive(context) },
     )
   }
 
@@ -990,6 +998,8 @@ fun NotebookListScreen(
       isFetchingModels = uiState.isFetchingModels,
       onFetchModels = viewModel::fetchGeminiModels,
       onImportFont = { customFontPickerLauncher.launch(arrayOf("font/*", "application/octet-stream", "*/*")) },
+      onConnectDrive = { viewModel.connectGoogleDrive(context, launchDriveConsent) },
+      onDisconnectDrive = { viewModel.disconnectGoogleDrive(context) },
       onDismiss = { showSettingsDialog = false },
       onVerifyPin = viewModel::verifyPinAsync,
       onSave = { updated, newPlainPin, clearPin ->
@@ -1656,7 +1666,8 @@ private fun GoogleDriveSheet(
   onRefreshApiFiles: () -> Unit,
   onRestoreApiFile: (DriveBackupFile) -> Unit,
   onImportDriveDoc: (DriveBackupFile) -> Unit,
-  onOpenSettings: () -> Unit,
+  onConnectDrive: () -> Unit,
+  onDisconnectDrive: () -> Unit,
 ) {
   ModalBottomSheet(onDismissRequest = onDismiss) {
     Column(
@@ -1728,28 +1739,35 @@ private fun GoogleDriveSheet(
 
       HorizontalDivider()
 
+      val isDriveConnected = uiState.settings.isGoogleDriveLinked || uiState.settings.googleDriveAccessToken.isNotBlank()
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        Text("Drive API 直接クラウド同期 & 資料取込", style = MaterialTheme.typography.labelLarge)
-        if (uiState.settings.googleDriveAccessToken.isNotBlank()) {
+        Text("Drive API 自動クラウド同期 & 資料取込", style = MaterialTheme.typography.labelLarge)
+        if (isDriveConnected) {
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Icon(Icons.Default.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-            Text("設定済み", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            Text("連携済み", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
           }
         }
       }
 
-      if (uiState.settings.googleDriveAccessToken.isBlank()) {
+      if (!isDriveConnected) {
         Text(
-          text = "OAuth2 アクセストークン（drive.file / drive.readonly スコープ）を設定すると、「MyNote_Backups」同期と Googleドキュメント・スライドのPDF変換取込が使えます。",
+          text = "1タップで Google アカウントと連携すると、「MyNote_Backups」自動同期と Google ドキュメント・スライドの PDF 変換取込が使えます。",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        OutlinedButton(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth()) {
-          Text("設定画面でトークンを入力する")
+        Button(
+          enabled = !uiState.isDriveBusy,
+          onClick = onConnectDrive,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Googleドライブと連携")
         }
       } else {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1765,6 +1783,12 @@ private fun GoogleDriveSheet(
             onClick = onRefreshApiFiles,
           ) {
             Icon(Icons.Default.Refresh, contentDescription = "更新", modifier = Modifier.size(18.dp))
+          }
+          TextButton(
+            enabled = !uiState.isDriveBusy,
+            onClick = onDisconnectDrive,
+          ) {
+            Text("連携解除")
           }
         }
         if (uiState.isDriveBusy) {
@@ -2114,6 +2138,8 @@ private fun AppSettingsDialog(
   isFetchingModels: Boolean,
   onFetchModels: (String) -> Unit,
   onImportFont: () -> Unit,
+  onConnectDrive: () -> Unit,
+  onDisconnectDrive: () -> Unit,
   onDismiss: () -> Unit,
   onVerifyPin: suspend (String) -> Boolean,
   onSave: (updated: AppSettings, newPlainPin: String?, clearPin: Boolean) -> Unit,
@@ -2123,7 +2149,6 @@ private fun AppSettingsDialog(
   var model by remember(settings) { mutableStateOf(settings.geminiModel) }
   var imageGenModel by remember(settings) { mutableStateOf(settings.imageGenModel) }
   var themePreset by remember(settings) { mutableStateOf(settings.themePreset) }
-  var driveToken by remember(settings) { mutableStateOf(settings.googleDriveAccessToken) }
   var currentPin by remember { mutableStateOf("") }
   var newPin by remember { mutableStateOf("") }
   var clearPin by remember { mutableStateOf(false) }
@@ -2219,14 +2244,26 @@ private fun AppSettingsDialog(
         }
 
         HorizontalDivider()
-        OutlinedTextField(
-          value = driveToken,
-          onValueChange = { driveToken = it.trim() },
-          label = { Text("Google Drive API トークン（任意・直接同期用）") },
-          visualTransformation = PasswordVisualTransformation(),
-          singleLine = true,
+        val isDriveLinked = settings.isGoogleDriveLinked || settings.googleDriveAccessToken.isNotBlank()
+        Row(
           modifier = Modifier.fillMaxWidth(),
-        )
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Google Drive 自動連携", style = MaterialTheme.typography.labelLarge)
+            Text(
+              text = if (isDriveLinked) "連携済み（自動更新・同期/資料取込有効）" else "未連携（1タップで連携可能）",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          if (isDriveLinked) {
+            TextButton(onClick = onDisconnectDrive) { Text("解除") }
+          } else {
+            FilledTonalButton(onClick = onConnectDrive) { Text("連携する") }
+          }
+        }
 
         OutlinedButton(onClick = onImportFont, modifier = Modifier.fillMaxWidth()) {
           Text("カスタムフォント読込 (.ttf/.otf) — ${customFonts.size}件")
@@ -2322,7 +2359,6 @@ private fun AppSettingsDialog(
             geminiModel = model.ifBlank { RECOMMENDED_GEMINI_MODELS.first() },
             imageGenModel = imageGenModel.ifBlank { RECOMMENDED_IMAGE_GEN_MODELS.first() },
             themePreset = themePreset,
-            googleDriveAccessToken = driveToken,
             syncSmartInversionWithOs = syncDark,
             stylusOnlyDrawing = stylusOnly,
             holdToShapeEnabled = holdToShape,

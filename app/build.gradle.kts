@@ -11,8 +11,8 @@ android {
     applicationId = "com.mynote.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 5
-    versionName = "2.0.0"
+    versionCode = 6
+    versionName = "2.1.0"
   }
 
   buildTypes {
@@ -36,7 +36,13 @@ android {
   packaging {
     resources {
       excludes += "/META-INF/{AL2.0,LGPL2.1}"
+      excludes += "/META-INF/DEPENDENCIES"
+      excludes += "/META-INF/LICENSE*"
+      excludes += "/META-INF/NOTICE*"
     }
+  }
+  testOptions {
+    unitTests.isReturnDefaultValues = true
   }
 }
 
@@ -102,4 +108,8 @@ dependencies {
   // ML Kit Digital Ink Recognition & Document Scanner
   implementation(libs.mlkit.digital.ink.recognition)
   implementation(libs.play.services.mlkit.document.scanner)
+
+  // Google Drive OAuth AuthorizationClient & PdfBox-Android (v2.1.0)
+  implementation(libs.play.services.auth)
+  implementation(libs.pdfbox.android)
 }

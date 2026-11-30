@@ -1,5 +1,6 @@
 package com.mynote.app.data
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -213,8 +214,45 @@ object PdfHelper {
   }
 
   /**
+   * Resolves the effective PDF file + 0-based page index for [page], preferring the cached
+   * single-page rewritten PDF when [objects] contains [PdfDirectEditRecord]s (rebuilding it on
+   * demand if evicted from [PdfEditPreviewCache]).
+   */
+  suspend fun resolvePagePdfSource(
+    context: Context?,
+    repository: NotebookRepository,
+    notebookId: String,
+    page: PageMeta,
+    objects: PageObjects,
+  ): Pair<File, Int>? {
+    val pdfIdx = page.pdfPageIndex ?: return null
+    val srcPdf = if (!page.pdfSourceFileName.isNullOrBlank()) {
+      repository.getPdfSourceFile(notebookId, page.pdfSourceFileName)
+    } else {
+      repository.getPdfFile(notebookId)
+    }
+    if (!srcPdf.exists()) return null
+    if (objects.pdfTextEdits.isNotEmpty() && context != null) {
+      val cached = PdfEditPreviewCache.getExistingPreview(context, notebookId, page.id)
+      if (cached != null) return cached to 0
+      val target = PdfEditPreviewCache.previewFile(context, notebookId, page.id)
+      val built = PdfDirectTextEditor.buildSinglePagePreviewPdf(
+        sourcePdf = srcPdf,
+        pdfPageIndex = pdfIdx,
+        edits = objects.pdfTextEdits,
+        targetPreviewFile = target,
+        context = context,
+        userFontDir = repository.getFontDir(),
+      )
+      if (built && target.exists()) return target to 0
+    }
+    return srcPdf to pdfIdx
+  }
+
+  /**
    * Vector PDF export: draws paper templates, ink strokes, shapes, SVG graphics, tables, and text
-   * boxes directly onto Android's [PdfDocument] vector canvas so zoom stays crisp & file size compact.
+   * boxes directly onto Android's [PdfDocument] vector canvas, OR uses PdfBox-Android when any page
+   * contains non-destructive [PdfDirectEditRecord]s so rewritten PDF text stays selectable vector text.
    */
   suspend fun exportNotebookToPdf(
     repository: NotebookRepository,
@@ -223,7 +261,25 @@ object PdfHelper {
     includeBackground: Boolean = true,
     includeTapes: Boolean = true,
     @Suppress("UNUSED_PARAMETER") jpegQuality: Int = 82,
+    context: Context? = null,
   ) = withContext(Dispatchers.IO) {
+    val pageObjectsMap = document.pages.associate { p ->
+      p.id to repository.loadPageObjects(document.meta.id, p.id)
+    }
+    val hasDirectPdfEdits = includeBackground && pageObjectsMap.values.any { it.pdfTextEdits.isNotEmpty() }
+    if (hasDirectPdfEdits) {
+      exportWithPdfBoxDirectEdits(
+        repository = repository,
+        document = document,
+        pageObjectsMap = pageObjectsMap,
+        outputStream = outputStream,
+        includeBackground = includeBackground,
+        includeTapes = includeTapes,
+        context = context,
+      )
+      return@withContext
+    }
+
     val pdfDoc = PdfDocument()
     try {
       document.pages.forEachIndexed { index, page ->
@@ -241,12 +297,118 @@ object PdfHelper {
           includeBackground = includeBackground,
           includeTapes = includeTapes,
           allowSaveLayer = true,
+          context = context,
+          preloadedObjects = pageObjectsMap[page.id],
         )
         pdfDoc.finishPage(pdfPage)
       }
       pdfDoc.writeTo(outputStream)
     } finally {
       pdfDoc.close()
+    }
+  }
+
+  private suspend fun exportWithPdfBoxDirectEdits(
+    repository: NotebookRepository,
+    document: NotebookDocument,
+    pageObjectsMap: Map<String, PageObjects>,
+    outputStream: OutputStream,
+    includeBackground: Boolean,
+    includeTapes: Boolean,
+    context: Context?,
+  ) {
+    val outDoc = com.tom_roush.pdfbox.pdmodel.PDDocument()
+    val openSrcDocs = mutableMapOf<String, com.tom_roush.pdfbox.pdmodel.PDDocument>()
+    try {
+      for (page in document.pages) {
+        val objects = pageObjectsMap[page.id] ?: PageObjects()
+        val pdfIdx = page.pdfPageIndex
+        if (includeBackground && (document.meta.hasPdf || page.pdfSourceFileName != null) && pdfIdx != null) {
+          val srcFile = if (!page.pdfSourceFileName.isNullOrBlank()) {
+            repository.getPdfSourceFile(document.meta.id, page.pdfSourceFileName)
+          } else {
+            repository.getPdfFile(document.meta.id)
+          }
+          val srcDoc = openSrcDocs.getOrPut(srcFile.absolutePath) {
+            com.tom_roush.pdfbox.pdmodel.PDDocument.load(srcFile)
+          }
+          if (pdfIdx in 0 until srcDoc.numberOfPages) {
+            val imported = outDoc.importPage(srcDoc.getPage(pdfIdx))
+            if (objects.pdfTextEdits.isNotEmpty()) {
+              PdfDirectTextEditor.rewritePageContentStream(
+                doc = outDoc,
+                page = imported,
+                edits = objects.pdfTextEdits,
+                context = context,
+                userFontDir = repository.getFontDir(),
+              )
+            }
+            // Overlay handwritten ink & canvas objects with transparent background
+            val overlayBmp = createBitmap(
+              (page.totalWidthDp * 1.5f).roundToInt().coerceIn(200, 2000),
+              (page.totalHeightDp * 1.5f).roundToInt().coerceIn(200, 2800),
+            )
+            try {
+              overlayBmp.eraseColor(Color.TRANSPARENT)
+              val overlayCanvas = Canvas(overlayBmp)
+              val sx = overlayBmp.width / page.totalWidthDp.coerceAtLeast(1f)
+              drawPageAnnotationsOnly(
+                canvas = overlayCanvas,
+                repository = repository,
+                notebookId = document.meta.id,
+                page = page,
+                objects = objects,
+                scalePxPerDp = sx,
+                isDarkBg = false,
+                includeTapes = includeTapes,
+                allowSaveLayer = true,
+              )
+              val pdImg = com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory.createFromImage(outDoc, overlayBmp)
+              val box = imported.cropBox ?: imported.mediaBox
+              com.tom_roush.pdfbox.pdmodel.PDPageContentStream(
+                outDoc,
+                imported,
+                com.tom_roush.pdfbox.pdmodel.PDPageContentStream.AppendMode.APPEND,
+                true,
+                true,
+              ).use { cs ->
+                cs.drawImage(pdImg, box.lowerLeftX, box.lowerLeftY, box.width, box.height)
+              }
+            } finally {
+              overlayBmp.recycle()
+            }
+            continue
+          }
+        }
+        // Fallback: regular non-PDF page inside the same notebook
+        val pageW = page.totalWidthDp.coerceAtLeast(200f)
+        val pageH = page.totalHeightDp.coerceAtLeast(200f)
+        val blankPage = com.tom_roush.pdfbox.pdmodel.PDPage(
+          com.tom_roush.pdfbox.pdmodel.common.PDRectangle(pageW, pageH),
+        )
+        outDoc.addPage(blankPage)
+        val bmp = renderPageToBitmap(
+          repository = repository,
+          notebookId = document.meta.id,
+          meta = document.meta,
+          page = page,
+          scalePxPerDp = 1.5f,
+          includeBackground = includeBackground,
+          includeTapes = includeTapes,
+        )
+        try {
+          val pdImg = com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory.createFromImage(outDoc, bmp)
+          com.tom_roush.pdfbox.pdmodel.PDPageContentStream(outDoc, blankPage).use { cs ->
+            cs.drawImage(pdImg, 0f, 0f, pageW, pageH)
+          }
+        } finally {
+          bmp.recycle()
+        }
+      }
+      outDoc.save(outputStream)
+    } finally {
+      openSrcDocs.values.forEach { runCatching { it.close() } }
+      outDoc.close()
     }
   }
 
@@ -344,7 +506,10 @@ object PdfHelper {
     includeBackground: Boolean,
     includeTapes: Boolean,
     allowSaveLayer: Boolean = true,
+    context: Context? = null,
+    preloadedObjects: PageObjects? = null,
   ) {
+    val objects = preloadedObjects ?: repository.loadPageObjects(notebookId, page.id)
     val wPx = page.totalWidthDp * scalePxPerDp
     val hPx = page.totalHeightDp * scalePxPerDp
     val effectiveTemplate = page.templateOverride ?: meta.template
@@ -369,17 +534,17 @@ object PdfHelper {
     if (includeBackground) {
       val pdfIdx = page.pdfPageIndex
       if ((meta.hasPdf || page.pdfSourceFileName != null) && pdfIdx != null) {
-        val pdfFile = if (!page.pdfSourceFileName.isNullOrBlank()) {
-          repository.getPdfSourceFile(notebookId, page.pdfSourceFileName)
+        val resolved = resolvePagePdfSource(context, repository, notebookId, page, objects)
+        val pdfBmp = if (resolved != null) {
+          renderPdfPageBitmap(
+            pdfFile = resolved.first,
+            pdfPageIndex = resolved.second,
+            targetWidthPx = (page.effectiveWidthDp * scalePxPerDp).roundToInt(),
+            rotationDegrees = page.rotationDegrees,
+          )
         } else {
-          repository.getPdfFile(notebookId)
+          null
         }
-        val pdfBmp = renderPdfPageBitmap(
-          pdfFile = pdfFile,
-          pdfPageIndex = pdfIdx,
-          targetWidthPx = (page.effectiveWidthDp * scalePxPerDp).roundToInt(),
-          rotationDegrees = page.rotationDegrees,
-        )
         if (pdfBmp != null) {
           val left = page.margin.leftDp * scalePxPerDp
           val top = page.margin.topDp * scalePxPerDp
@@ -398,6 +563,32 @@ object PdfHelper {
       }
     }
 
+    drawPageAnnotationsOnly(
+      canvas = canvas,
+      repository = repository,
+      notebookId = notebookId,
+      page = page,
+      objects = objects,
+      scalePxPerDp = scalePxPerDp,
+      isDarkBg = isDarkBg,
+      includeTapes = includeTapes,
+      allowSaveLayer = allowSaveLayer,
+    )
+  }
+
+  private suspend fun drawPageAnnotationsOnly(
+    canvas: Canvas,
+    repository: NotebookRepository,
+    notebookId: String,
+    page: PageMeta,
+    objects: PageObjects,
+    scalePxPerDp: Float,
+    isDarkBg: Boolean,
+    includeTapes: Boolean,
+    allowSaveLayer: Boolean,
+  ) {
+    val wPx = page.totalWidthDp * scalePxPerDp
+    val hPx = page.totalHeightDp * scalePxPerDp
     val renderer = CanvasStrokeRenderer.create()
     val strokeMatrix = Matrix().apply { setScale(scalePxPerDp, scalePxPerDp) }
     val multiplyPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY) }
@@ -437,7 +628,6 @@ object PdfHelper {
       }
     }
 
-    val objects = repository.loadPageObjects(notebookId, page.id)
     drawPageObjects(canvas, repository, notebookId, objects, scalePxPerDp, includeTapes)
   }
 

@@ -155,7 +155,11 @@ interface NotebookRepository {
 
 class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
 
-  constructor(context: Context) : this(File(context.filesDir, "mynote"))
+  private var appContext: Context? = null
+
+  constructor(context: Context) : this(File(context.filesDir, "mynote")) {
+    appContext = context.applicationContext
+  }
 
   private val json = Json {
     ignoreUnknownKeys = true
@@ -540,6 +544,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       ioMutex.withLock {
         ensureRoot()
         File(notebooksDir, notebookId).deleteRecursively()
+        appContext?.let { PdfEditPreviewCache.deleteNotebookCache(it, notebookId) }
         val current = readIndexLocked().filterNot { it.id == notebookId }
         writeIndexLocked(current)
         current
@@ -555,6 +560,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         val current = readIndexLocked()
         current.filter { it.deletedAtMs != null }.forEach { trashed ->
           File(notebooksDir, trashed.id).deleteRecursively()
+          appContext?.let { PdfEditPreviewCache.deleteNotebookCache(it, trashed.id) }
         }
         val active = current.filter { it.deletedAtMs == null }
         writeIndexLocked(active)

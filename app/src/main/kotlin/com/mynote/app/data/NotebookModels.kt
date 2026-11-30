@@ -345,6 +345,31 @@ data class TableItem(
 )
 
 /**
+ * Non-destructive PDF direct Content Stream edit record for a paragraph block on a PDF page.
+ */
+@Serializable
+data class PdfDirectEditRecord(
+  val id: String = UUID.randomUUID().toString(),
+  val blockId: String,
+  val originalText: String,
+  val newText: String,
+  val origLeftPt: Float,
+  val origTopPt: Float,
+  val origRightPt: Float,
+  val origBottomPt: Float,
+  val boxLeftPt: Float,
+  val boxTopPt: Float,
+  val boxWidthPt: Float,
+  val fontSizePt: Float,
+  val baseFontName: String,
+  val colorRgbInt: Int = 0xFF000000.toInt(),
+  val isSingleLine: Boolean = true,
+  val lineHeightPt: Float = 16f,
+  val pageWidthPt: Float = 595f,
+  val pageHeightPt: Float = 842f,
+)
+
+/**
  * Stored structured objects for a single page.
  */
 @Serializable
@@ -355,6 +380,7 @@ data class PageObjects(
   val stickyNotes: List<StickyNoteItem> = emptyList(),
   val tables: List<TableItem> = emptyList(),
   val images: List<ImageItem> = emptyList(),
+  val pdfTextEdits: List<PdfDirectEditRecord> = emptyList(),
 )
 
 /**
@@ -490,6 +516,7 @@ data class AppSettings(
   val stylusOnlyDrawing: Boolean = false,
   val recentPenColors: List<Long> = DEFAULT_RECENT_PEN_COLORS,
   val googleDriveAccessToken: String = "",
+  val isGoogleDriveLinked: Boolean = false,
   val fingerTouchMode: FingerTouchMode = FingerTouchMode.DRAW,
   val holdToShapeEnabled: Boolean = true,
   val autoStraightenHighlighter: Boolean = true,

@@ -12,6 +12,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
@@ -19,6 +20,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.util.fastForEach
 import com.mynote.app.data.NotebookMode
 import com.mynote.app.data.PageMargin
 import com.mynote.app.data.PaperTemplate
@@ -27,6 +29,76 @@ import com.mynote.app.data.SvgRenderer
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
+
+data class StripSheetRenderItem(
+  val pageId: String,
+  val topYDp: Float,
+  val template: PaperTemplate,
+  val pageWidthDp: Float,
+  val pageHeightDp: Float,
+  val pageMargin: PageMargin,
+  val pdfBitmap: Bitmap?,
+  val paperBackgroundColorHex: Long,
+  val paperTexture: PaperTexture,
+  val customSvgTemplate: String?,
+)
+
+private val SHARED_SMART_INVERT_FILTER = ColorFilter.colorMatrix(
+  ColorMatrix(
+    floatArrayOf(
+      -0.9f, 0f, 0f, 0f, 235f,
+      0f, -0.9f, 0f, 0f, 235f,
+      0f, 0f, -0.9f, 0f, 235f,
+      0f, 0f, 0f, 1f, 0f,
+    ),
+  ),
+)
+
+/**
+ * Renders visible pages of a [com.mynote.app.data.PageLayoutMode.VERTICAL_CONTINUOUS] strip
+ * inside one continuous scrollable viewport.
+ */
+@Composable
+fun VerticalStripPaperCanvas(
+  visibleSheets: List<StripSheetRenderItem>,
+  camera: CanvasCamera,
+  smartInversion: Boolean,
+  modifier: Modifier = Modifier,
+) {
+  val pdfImageMap = remember(visibleSheets) {
+    visibleSheets.associate { sheet -> sheet.pageId to sheet.pdfBitmap?.asImageBitmap() }
+  }
+  Canvas(modifier = modifier.fillMaxSize()) {
+    val density = this.density
+    val scale = camera.zoom * density
+    val first = visibleSheets.firstOrNull()
+    val firstDark = if (first != null) {
+      val baseDark = first.template.isDark || first.paperTexture == PaperTexture.CHALKBOARD
+      if (smartInversion) !baseDark else baseDark
+    } else {
+      smartInversion
+    }
+    drawRect(color = if (firstDark) Color(0xFF121417) else Color(0xFFE7EAEE))
+
+    visibleSheets.fastForEach { sheet ->
+      val pageCamera = VerticalStripLayout.pageCameraFor(camera, sheet.topYDp, density)
+      drawSingleSheet(
+        template = sheet.template,
+        pageCamera = pageCamera,
+        density = density,
+        scale = scale,
+        pageWidthDp = sheet.pageWidthDp,
+        pageHeightDp = sheet.pageHeightDp,
+        pageMargin = sheet.pageMargin,
+        pdfImageBitmap = pdfImageMap[sheet.pageId],
+        smartInversion = smartInversion,
+        paperBackgroundColorHex = sheet.paperBackgroundColorHex,
+        paperTexture = sheet.paperTexture,
+        customSvgTemplate = sheet.customSvgTemplate,
+      )
+    }
+  }
+}
 
 /**
  * Vector background renderer for finite [NotebookMode.PAGED] sheets (including imported PDFs
@@ -49,18 +121,6 @@ fun PaperBackgroundCanvas(
   customSvgTemplate: String? = null,
 ) {
   val pdfImageBitmap = remember(pdfBitmap) { pdfBitmap?.asImageBitmap() }
-  val smartInvertFilter = remember {
-    ColorFilter.colorMatrix(
-      ColorMatrix(
-        floatArrayOf(
-          -0.9f, 0f, 0f, 0f, 235f,
-          0f, -0.9f, 0f, 0f, 235f,
-          0f, 0f, -0.9f, 0f, 235f,
-          0f, 0f, 0f, 1f, 0f,
-        ),
-      ),
-    )
-  }
 
   Canvas(modifier = modifier.fillMaxSize()) {
     val density = this.density
@@ -97,76 +157,125 @@ fun PaperBackgroundCanvas(
       )
     } else {
       drawRect(color = deskColor)
-      val totalWidthDp = (pageWidthDp + pageMargin.leftDp + pageMargin.rightDp).coerceAtLeast(160f)
-      val totalHeightDp = (pageHeightDp + pageMargin.topDp + pageMargin.bottomDp).coerceAtLeast(160f)
-      val topLeft = camera.worldToScreenPoint(Offset.Zero, density)
-      val sheetSize = Size(totalWidthDp * scale, totalHeightDp * scale)
-
-      drawRect(
-        color = Color.Black.copy(alpha = if (effectiveDark) 0.45f else 0.14f),
-        topLeft = Offset(topLeft.x + 4f * density, topLeft.y + 6f * density),
-        size = sheetSize,
+      drawSingleSheet(
+        template = template,
+        pageCamera = camera,
+        density = density,
+        scale = scale,
+        pageWidthDp = pageWidthDp,
+        pageHeightDp = pageHeightDp,
+        pageMargin = pageMargin,
+        pdfImageBitmap = pdfImageBitmap,
+        smartInversion = smartInversion,
+        paperBackgroundColorHex = paperBackgroundColorHex,
+        paperTexture = paperTexture,
+        customSvgTemplate = customSvgTemplate,
       )
-      drawRect(
-        color = paperColor,
-        topLeft = topLeft,
-        size = sheetSize,
-      )
+    }
+  }
+}
 
-      clipRect(
-        left = topLeft.x,
-        top = topLeft.y,
-        right = topLeft.x + sheetSize.width,
-        bottom = topLeft.y + sheetSize.height,
-      ) {
-        if (paperTexture == PaperTexture.PAPER_GRAIN || paperTexture == PaperTexture.CRAFT) {
-          val grainStep = 28f * scale
-          if (grainStep >= 8f) {
-            var gy = topLeft.y
-            var toggle = false
-            while (gy < topLeft.y + sheetSize.height) {
-              var gx = topLeft.x + if (toggle) grainStep * 0.5f else 0f
-              while (gx < topLeft.x + sheetSize.width) {
-                drawCircle(Color.Black.copy(alpha = 0.03f), radius = 1f * density, center = Offset(gx, gy))
-                gx += grainStep
-              }
-              toggle = !toggle
-              gy += grainStep
-            }
+private fun DrawScope.drawSingleSheet(
+  template: PaperTemplate,
+  pageCamera: CanvasCamera,
+  density: Float,
+  scale: Float,
+  pageWidthDp: Float,
+  pageHeightDp: Float,
+  pageMargin: PageMargin,
+  pdfImageBitmap: ImageBitmap?,
+  smartInversion: Boolean,
+  paperBackgroundColorHex: Long,
+  paperTexture: PaperTexture,
+  customSvgTemplate: String?,
+) {
+  val effectiveDark = if (smartInversion) {
+    !(template.isDark || paperTexture == PaperTexture.CHALKBOARD)
+  } else {
+    template.isDark || paperTexture == PaperTexture.CHALKBOARD
+  }
+  val paperColor = when {
+    effectiveDark && paperTexture == PaperTexture.CHALKBOARD -> Color(0xFF1E3A2F)
+    effectiveDark -> Color(0xFF1D2026)
+    paperTexture == PaperTexture.CREAM -> Color(0xFFFDF6E3)
+    paperTexture == PaperTexture.CRAFT -> Color(0xFFF3E1C8)
+    else -> Color(paperBackgroundColorHex)
+  }
+  val lineColor = when {
+    effectiveDark -> Color(0xFF475569).copy(alpha = 0.7f)
+    paperTexture == PaperTexture.CRAFT -> Color(0xFFC5A888)
+    else -> Color(0xFFD5DCE4)
+  }
+  val accentLineColor = if (effectiveDark) Color(0xFF8E4D58) else Color(0xFFE58A94)
+
+  val totalWidthDp = (pageWidthDp + pageMargin.leftDp + pageMargin.rightDp).coerceAtLeast(160f)
+  val totalHeightDp = (pageHeightDp + pageMargin.topDp + pageMargin.bottomDp).coerceAtLeast(160f)
+  val topLeft = pageCamera.worldToScreenPoint(Offset.Zero, density)
+  val sheetSize = Size(totalWidthDp * scale, totalHeightDp * scale)
+
+  drawRect(
+    color = Color.Black.copy(alpha = if (effectiveDark) 0.45f else 0.14f),
+    topLeft = Offset(topLeft.x + 4f * density, topLeft.y + 6f * density),
+    size = sheetSize,
+  )
+  drawRect(
+    color = paperColor,
+    topLeft = topLeft,
+    size = sheetSize,
+  )
+
+  clipRect(
+    left = topLeft.x,
+    top = topLeft.y,
+    right = topLeft.x + sheetSize.width,
+    bottom = topLeft.y + sheetSize.height,
+  ) {
+    if (paperTexture == PaperTexture.PAPER_GRAIN || paperTexture == PaperTexture.CRAFT) {
+      val grainStep = 28f * scale
+      if (grainStep >= 8f) {
+        var gy = topLeft.y
+        var toggle = false
+        while (gy < topLeft.y + sheetSize.height) {
+          var gx = topLeft.x + if (toggle) grainStep * 0.5f else 0f
+          while (gx < topLeft.x + sheetSize.width) {
+            drawCircle(Color.Black.copy(alpha = 0.03f), radius = 1f * density, center = Offset(gx, gy))
+            gx += grainStep
           }
-        }
-
-        if (pdfImageBitmap != null) {
-          val dstLeft = (topLeft.x + pageMargin.leftDp * scale).roundToInt()
-          val dstTop = (topLeft.y + pageMargin.topDp * scale).roundToInt()
-          val dstW = (pageWidthDp * scale).roundToInt().coerceAtLeast(1)
-          val dstH = (pageHeightDp * scale).roundToInt().coerceAtLeast(1)
-          drawImage(
-            image = pdfImageBitmap,
-            dstOffset = IntOffset(dstLeft, dstTop),
-            dstSize = IntSize(dstW, dstH),
-            colorFilter = if (smartInversion) smartInvertFilter else null,
-          )
-        } else if (!customSvgTemplate.isNullOrBlank()) {
-          val dstRect = RectF(
-            topLeft.x,
-            topLeft.y,
-            topLeft.x + sheetSize.width,
-            topLeft.y + sheetSize.height,
-          )
-          SvgRenderer.renderToCanvas(drawContext.canvas.nativeCanvas, customSvgTemplate, dstRect)
-        } else {
-          drawPagedPattern(
-            template = template,
-            origin = topLeft,
-            pageWidthDp = totalWidthDp,
-            pageHeightDp = totalHeightDp,
-            scale = scale,
-            lineColor = lineColor,
-            accentLineColor = accentLineColor,
-          )
+          toggle = !toggle
+          gy += grainStep
         }
       }
+    }
+
+    if (pdfImageBitmap != null) {
+      val dstLeft = (topLeft.x + pageMargin.leftDp * scale).roundToInt()
+      val dstTop = (topLeft.y + pageMargin.topDp * scale).roundToInt()
+      val dstW = (pageWidthDp * scale).roundToInt().coerceAtLeast(1)
+      val dstH = (pageHeightDp * scale).roundToInt().coerceAtLeast(1)
+      drawImage(
+        image = pdfImageBitmap,
+        dstOffset = IntOffset(dstLeft, dstTop),
+        dstSize = IntSize(dstW, dstH),
+        colorFilter = if (smartInversion) SHARED_SMART_INVERT_FILTER else null,
+      )
+    } else if (!customSvgTemplate.isNullOrBlank()) {
+      val dstRect = RectF(
+        topLeft.x,
+        topLeft.y,
+        topLeft.x + sheetSize.width,
+        topLeft.y + sheetSize.height,
+      )
+      SvgRenderer.renderToCanvas(drawContext.canvas.nativeCanvas, customSvgTemplate, dstRect)
+    } else {
+      drawPagedPattern(
+        template = template,
+        origin = topLeft,
+        pageWidthDp = totalWidthDp,
+        pageHeightDp = totalHeightDp,
+        scale = scale,
+        lineColor = lineColor,
+        accentLineColor = accentLineColor,
+      )
     }
   }
 }

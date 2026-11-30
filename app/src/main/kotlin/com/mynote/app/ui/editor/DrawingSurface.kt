@@ -3,12 +3,14 @@ package com.mynote.app.ui.editor
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -56,8 +58,9 @@ enum class EditorTool(val label: String) {
   LASSO("なげなわ"),
   SHAPE("図形"),
   TAPE("暗記テープ"),
-  VERTICAL_SPACE("縦スペース"),
+  VERTICAL_SPACE("縦余白"),
   LASER("レーザー"),
+  PDF_TEXT_EDIT("PDF文字"),
   PAN("移動"),
 }
 
@@ -67,6 +70,12 @@ data class LayerRenderData(
   val opacity: Float,
   val isLocked: Boolean,
   val strokes: List<TimedStroke>,
+)
+
+data class StripPageStrokeLayer(
+  val pageId: String,
+  val topYDp: Float,
+  val layers: List<LayerRenderData>,
 )
 
 /**
@@ -115,6 +124,9 @@ fun DrawingSurface(
   isZoomLocked: Boolean = false,
   isAudioSyncTapSeekActive: Boolean = false,
   onTapStrokeForAudioSeek: (Long) -> Unit = {},
+  stripPages: List<StripPageStrokeLayer> = emptyList(),
+  strokeRenderGeneration: Long = 0L,
+  onPdfTextTap: (worldPos: Offset) -> Unit = {},
 ) {
   val density = LocalDensity.current.density
 
@@ -125,10 +137,14 @@ fun DrawingSurface(
     layers.firstOrNull { it.id == activeLayerId }?.strokes?.map { it.stroke } ?: emptyList()
   }
 
+  var lastSeenGeneration by remember(activeLayerId) { mutableLongStateOf(strokeRenderGeneration) }
   SideEffect {
-    if (pendingStrokes.isNotEmpty()) {
+    if (strokeRenderGeneration != lastSeenGeneration) {
+      lastSeenGeneration = strokeRenderGeneration
+      pendingStrokes = emptyList()
+    } else if (pendingStrokes.isNotEmpty()) {
       pendingStrokes = if (activeLayerRawStrokes.isEmpty()) {
-        emptyList()
+        pendingStrokes
       } else {
         pendingStrokes.filter { pending -> activeLayerRawStrokes.none { it === pending } }
       }
@@ -174,6 +190,7 @@ fun DrawingSurface(
   val currentOnLaserPoint by rememberUpdatedState(onLaserPoint)
   val currentOnTwoFingerTap by rememberUpdatedState(onTwoFingerTap)
   val currentOnThreeFingerTap by rememberUpdatedState(onThreeFingerTap)
+  val currentOnPdfTextTap by rememberUpdatedState(onPdfTextTap)
 
   Box(modifier = modifier.fillMaxSize()) {
     // Layer 1: Dry ink across all visible layers (bottom-to-top) + Stylus Hover Cursor
@@ -181,7 +198,10 @@ fun DrawingSurface(
       val nativeCanvas = drawContext.canvas.nativeCanvas
       val bounds = drawContext.size.toRect()
 
-      fun drawLayerStrokes(combined: List<TimedStroke>) {
+      fun drawLayerStrokes(
+        combined: List<TimedStroke>,
+        strokeMatrix: android.graphics.Matrix,
+      ) {
         combined.fastForEach { timed ->
           val stroke = timed.stroke
           val isFutureDuringSync = audioSyncClipRange != null &&
@@ -196,47 +216,69 @@ fun DrawingSurface(
             val specialPaint = if (isFutureDuringSync) dimmedPaint else multiplyPaint
             drawContext.canvas.withSaveLayer(bounds, specialPaint) {
               nativeCanvas.withSave {
-                concat(worldToScreenAndroidMatrix)
+                concat(strokeMatrix)
                 canvasStrokeRenderer.draw(
                   canvas = this,
                   stroke = stroke,
-                  strokeToScreenTransform = worldToScreenAndroidMatrix,
+                  strokeToScreenTransform = strokeMatrix,
                 )
               }
             }
           } else {
             nativeCanvas.withSave {
-              concat(worldToScreenAndroidMatrix)
+              concat(strokeMatrix)
               canvasStrokeRenderer.draw(
                 canvas = this,
                 stroke = stroke,
-                strokeToScreenTransform = worldToScreenAndroidMatrix,
+                strokeToScreenTransform = strokeMatrix,
               )
             }
           }
         }
       }
 
-      layers.fastForEach { layer ->
-        if (!layer.isVisible) return@fastForEach
-        val baseList = layer.strokes
-        val combined: List<TimedStroke> = if (layer.id == activeLayerId && pendingStrokes.isNotEmpty()) {
-          baseList + pendingStrokes
-            .filter { pending -> baseList.none { it.stroke === pending } }
-            .map { TimedStroke(it) }
-        } else {
-          baseList
-        }
-        if (combined.isEmpty()) return@fastForEach
-
-        val clampedOpacity = layer.opacity.coerceIn(0f, 1f)
-        if (clampedOpacity < 0.999f) {
-          layerPaint.alpha = clampedOpacity
-          drawContext.canvas.withSaveLayer(bounds, layerPaint) {
-            drawLayerStrokes(combined)
+      if (stripPages.isNotEmpty()) {
+        stripPages.fastForEach { pageEntry ->
+          val pageMatrix = VerticalStripLayout.pageCameraFor(camera, pageEntry.topYDp, density)
+            .worldToScreenAndroidMatrix(density)
+          pageEntry.layers.fastForEach { layer ->
+            if (!layer.isVisible || layer.strokes.isEmpty()) return@fastForEach
+            val clampedOpacity = layer.opacity.coerceIn(0f, 1f)
+            if (clampedOpacity < 0.999f) {
+              layerPaint.alpha = clampedOpacity
+              drawContext.canvas.withSaveLayer(bounds, layerPaint) {
+                drawLayerStrokes(layer.strokes, pageMatrix)
+              }
+            } else {
+              drawLayerStrokes(layer.strokes, pageMatrix)
+            }
           }
-        } else {
-          drawLayerStrokes(combined)
+        }
+        if (pendingStrokes.isNotEmpty()) {
+          drawLayerStrokes(pendingStrokes.map { TimedStroke(it) }, worldToScreenAndroidMatrix)
+        }
+      } else {
+        layers.fastForEach { layer ->
+          if (!layer.isVisible) return@fastForEach
+          val baseList = layer.strokes
+          val combined: List<TimedStroke> = if (layer.id == activeLayerId && pendingStrokes.isNotEmpty()) {
+            baseList + pendingStrokes
+              .filter { pending -> baseList.none { it.stroke === pending } }
+              .map { TimedStroke(it) }
+          } else {
+            baseList
+          }
+          if (combined.isEmpty()) return@fastForEach
+
+          val clampedOpacity = layer.opacity.coerceIn(0f, 1f)
+          if (clampedOpacity < 0.999f) {
+            layerPaint.alpha = clampedOpacity
+            drawContext.canvas.withSaveLayer(bounds, layerPaint) {
+              drawLayerStrokes(combined, worldToScreenAndroidMatrix)
+            }
+          } else {
+            drawLayerStrokes(combined, worldToScreenAndroidMatrix)
+          }
         }
       }
 
@@ -416,6 +458,24 @@ fun DrawingSurface(
                   change.consume()
                 },
               )
+            },
+        )
+      }
+
+      EditorTool.PDF_TEXT_EDIT -> {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+              detectTransformGestures { centroid, pan, zoom, _ ->
+                val effZoom = if (currentZoomLocked) 1f else zoom
+                currentOnCameraTransform(centroid, pan, effZoom)
+              }
+            }
+            .pointerInput(Unit) {
+              detectTapGestures { offset ->
+                currentOnPdfTextTap(currentCamera.screenToWorldPoint(offset, density))
+              }
             },
         )
       }

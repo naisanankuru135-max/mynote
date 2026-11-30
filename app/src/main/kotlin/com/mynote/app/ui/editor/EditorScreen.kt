@@ -63,6 +63,7 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PanTool
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -89,6 +90,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -288,8 +290,12 @@ private fun SingleEditorPane(
   var editingStickyNote by remember { mutableStateOf<StickyNoteItem?>(null) }
   var editingTableCell by remember { mutableStateOf<Triple<String, Int, Int>?>(null) }
 
-  val viewportCenterWorld = remember(viewportSize, uiState.camera, density) {
-    uiState.camera.screenToWorldPoint(Offset(viewportSize.width / 2f, viewportSize.height / 2f), density)
+  val viewportCenterWorld = remember(viewportSize, uiState.camera, uiState.pages, uiState.currentPageIndex, uiState.pageLayoutMode, uiState.meta?.mode, density) {
+    val raw = uiState.camera.screenToWorldPoint(Offset(viewportSize.width / 2f, viewportSize.height / 2f), density)
+    val topDp = if (uiState.pageLayoutMode == PageLayoutMode.VERTICAL_CONTINUOUS && uiState.meta?.mode == NotebookMode.PAGED) {
+      VerticalStripLayout.computeMetrics(uiState.pages).getOrNull(uiState.currentPageIndex)?.topYDp ?: 0f
+    } else 0f
+    Offset(raw.x, raw.y - topDp)
   }
 
   val audioPermissionLauncher = rememberLauncherForActivityResult(
@@ -421,7 +427,7 @@ private fun SingleEditorPane(
     val page = uiState.currentPage ?: return@LaunchedEffect
     if (!hasInitializedCamera && viewportSize.width > 0 && viewportSize.height > 0) {
       val initialCamera = if (meta.mode == NotebookMode.PAGED) {
-        CanvasCamera.fitPageToViewport(
+        val fitted = CanvasCamera.fitPageToViewport(
           viewportWidthPx = viewportSize.width.toFloat(),
           viewportHeightPx = viewportSize.height.toFloat(),
           pageWidthDp = page.totalWidthDp,
@@ -429,11 +435,29 @@ private fun SingleEditorPane(
           density = density,
           paddingPx = 48f * density,
         )
+        if (uiState.pageLayoutMode == PageLayoutMode.VERTICAL_CONTINUOUS) {
+          val metrics = VerticalStripLayout.computeMetrics(uiState.pages)
+          val topDp = metrics.getOrNull(uiState.currentPageIndex)?.topYDp ?: 0f
+          fitted.copy(panY = fitted.panY - topDp * fitted.zoom * density)
+        } else {
+          fitted
+        }
       } else {
         CanvasCamera(zoom = 1f, panX = 0f, panY = 0f)
       }
       viewModel.setCamera(initialCamera)
       hasInitializedCamera = true
+    }
+  }
+
+  LaunchedEffect(viewportSize, uiState.camera, uiState.pages, uiState.pageLayoutMode, density) {
+    val meta = uiState.meta ?: return@LaunchedEffect
+    if (uiState.pageLayoutMode == PageLayoutMode.VERTICAL_CONTINUOUS &&
+      meta.mode == NotebookMode.PAGED &&
+      viewportSize.width > 0 &&
+      viewportSize.height > 0
+    ) {
+      viewModel.updateVerticalViewport(viewportSize.width.toFloat(), viewportSize.height.toFloat(), density)
     }
   }
 
@@ -473,6 +497,101 @@ private fun SingleEditorPane(
     }
   }
 
+  val isVerticalStrip = uiState.pageLayoutMode == PageLayoutMode.VERTICAL_CONTINUOUS && meta.mode == NotebookMode.PAGED
+  val stripMetrics = remember(uiState.pages) { VerticalStripLayout.computeMetrics(uiState.pages) }
+
+  val visibleSheets = remember(
+    isVerticalStrip,
+    uiState.visibleStripRange,
+    uiState.pages,
+    stripMetrics,
+    uiState.stripPdfBitmaps,
+    meta,
+  ) {
+    if (!isVerticalStrip) {
+      emptyList()
+    } else {
+      uiState.visibleStripRange.mapNotNull { idx ->
+        val p = uiState.pages.getOrNull(idx) ?: return@mapNotNull null
+        val m = stripMetrics.getOrNull(idx) ?: return@mapNotNull null
+        StripSheetRenderItem(
+          pageId = p.id,
+          topYDp = m.topYDp,
+          template = p.templateOverride ?: meta.template,
+          pageWidthDp = p.effectiveWidthDp,
+          pageHeightDp = p.effectiveHeightDp,
+          pageMargin = p.margin,
+          pdfBitmap = uiState.stripPdfBitmaps[p.id] ?: if (idx == uiState.currentPageIndex) uiState.pdfBitmap else null,
+          paperBackgroundColorHex = p.backgroundColorHex ?: meta.paperBackgroundColorHex,
+          paperTexture = p.paperTexture ?: meta.paperTexture,
+          customSvgTemplate = p.customSvgTemplate,
+        )
+      }
+    }
+  }
+
+  val visibleStripStrokePages = remember(
+    isVerticalStrip,
+    uiState.visibleStripRange,
+    uiState.pages,
+    stripMetrics,
+    uiState.stripLayerStrokes,
+    uiState.layerStrokes,
+    uiState.currentPageIndex,
+  ) {
+    if (!isVerticalStrip) {
+      emptyList()
+    } else {
+      uiState.visibleStripRange.mapNotNull { idx ->
+        val p = uiState.pages.getOrNull(idx) ?: return@mapNotNull null
+        val m = stripMetrics.getOrNull(idx) ?: return@mapNotNull null
+        val strokeMap = if (idx == uiState.currentPageIndex) {
+          uiState.layerStrokes
+        } else {
+          uiState.stripLayerStrokes[p.id] ?: emptyMap()
+        }
+        StripPageStrokeLayer(
+          pageId = p.id,
+          topYDp = m.topYDp,
+          layers = p.layers.map { l ->
+            LayerRenderData(
+              id = l.id,
+              isVisible = l.isVisible,
+              opacity = l.opacity,
+              isLocked = l.isLocked,
+              strokes = strokeMap[l.id].orEmpty(),
+            )
+          },
+        )
+      }
+    }
+  }
+
+  val pdfOutlineSlices = remember(
+    isVerticalStrip,
+    uiState.visibleStripRange,
+    uiState.pages,
+    stripMetrics,
+    uiState.extractedPdfParagraphsByPage,
+    uiState.stripPageObjects,
+    uiState.pageObjects,
+    uiState.currentPageIndex,
+  ) {
+    val indices = if (isVerticalStrip) uiState.visibleStripRange.toList() else listOf(uiState.currentPageIndex)
+    indices.mapNotNull { idx ->
+      val p = uiState.pages.getOrNull(idx) ?: return@mapNotNull null
+      if (p.pdfPageIndex == null) return@mapNotNull null
+      val topDp = if (isVerticalStrip) stripMetrics.getOrNull(idx)?.topYDp ?: 0f else 0f
+      val objs = if (idx == uiState.currentPageIndex) uiState.pageObjects else uiState.stripPageObjects[p.id] ?: com.mynote.app.data.PageObjects()
+      PdfOutlinePageSlice(
+        page = p,
+        topYDp = topDp,
+        paragraphs = uiState.extractedPdfParagraphsByPage[p.id].orEmpty(),
+        edits = objs.pdfTextEdits,
+      )
+    }
+  }
+
   val currentBrush = remember(uiState.currentSlot) { uiState.currentSlot.toBrush() }
 
   // Cross-page Audio-to-Ink Sync (Spec Item 22: no single-page restriction!)
@@ -496,8 +615,14 @@ private fun SingleEditorPane(
         .padding(innerPadding)
         .onSizeChanged { viewportSize = it },
     ) {
-      // 1. Vector Paper / PDF / Infinite Canvas / 2-Page Spread preview
-      if (uiState.pageLayoutMode == PageLayoutMode.TWO_PAGE_SPREAD && meta.mode == NotebookMode.PAGED) {
+      // 1. Vector Paper / PDF / Infinite Canvas / Vertical Strip / 2-Page Spread
+      if (isVerticalStrip) {
+        VerticalStripPaperCanvas(
+          visibleSheets = visibleSheets,
+          camera = uiState.camera,
+          smartInversion = uiState.smartInversion,
+        )
+      } else if (uiState.pageLayoutMode == PageLayoutMode.TWO_PAGE_SPREAD && meta.mode == NotebookMode.PAGED) {
         val nextPage = uiState.pages.getOrNull(uiState.currentPageIndex + 1)
         Row(modifier = Modifier.fillMaxSize()) {
           Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -597,63 +722,154 @@ private fun SingleEditorPane(
         onLaserPoint = viewModel::pushLaserPoint,
         onTwoFingerTap = viewModel::undo,
         onThreeFingerTap = viewModel::redo,
+        stripPages = visibleStripStrokePages,
+        strokeRenderGeneration = uiState.strokeRenderGeneration,
+        onPdfTextTap = viewModel::onPdfCanvasTap,
       )
 
       // 3. Structured Objects, Images/SVGs, Snap Guides, Ruler, Extended Lasso Action Bar
-      CanvasObjectsOverlay(
-        objects = uiState.pageObjects,
-        camera = uiState.camera,
-        pageWidthDp = page.totalWidthDp,
-        activeTool = uiState.activeTool,
-        isReadingMode = uiState.isReadingMode,
-        resolveMediaFile = { fn -> repository.getMediaFile(notebookId, fn) },
-        resolveFontFile = { fn -> File(repository.getFontDir(), fn) },
-        previewShape = uiState.previewShape,
-        previewTape = uiState.previewTape,
-        lassoWorldPoints = uiState.lassoWorldPoints,
-        selectedStrokeBoundsWorld = uiState.selectedStrokeBoundsWorld,
-        verticalSpaceGuideYDp = uiState.verticalSpaceGuideYDp,
-        verticalSpaceDeltaYDp = uiState.verticalSpaceDeltaYDp,
-        laserPoints = uiState.laserPoints,
-        laserNowMs = uiState.laserNowMs,
-        laserDurationMs = uiState.settings.laserDurationMs,
-        snapGuideXWorld = uiState.snapGuideXWorld,
-        snapGuideYWorld = uiState.snapGuideYWorld,
-        isRulerVisible = uiState.isRulerVisible,
-        rulerYDp = uiState.rulerYDp,
-        onMoveRuler = viewModel::moveRuler,
-        onToggleTapeReveal = viewModel::toggleTapeReveal,
-        onDeleteTape = viewModel::deleteTape,
-        onMoveImage = viewModel::moveImage,
-        onResizeImage = viewModel::resizeImage,
-        onMoveImageEnd = viewModel::commitObjectMove,
-        onDeleteImage = viewModel::deleteImage,
-        onMoveTextBox = viewModel::moveTextBox,
-        onMoveTextBoxEnd = viewModel::commitObjectMove,
-        onEditTextBox = { editingTextBox = it },
-        onMoveStickyNote = viewModel::moveStickyNote,
-        onMoveStickyNoteEnd = viewModel::commitObjectMove,
-        onToggleStickyExpand = viewModel::toggleStickyExpand,
-        onEditStickyNote = { editingStickyNote = it },
-        onMoveTable = viewModel::moveTable,
-        onMoveTableEnd = viewModel::commitObjectMove,
-        onEditTableCell = { tblId, r, c -> editingTableCell = Triple(tblId, r, c) },
-        onDeleteTable = viewModel::deleteTable,
-        onDeleteShape = viewModel::deleteShape,
-        onMovePolygonVertex = viewModel::movePolygonVertex,
-        onMovePolygonVertexEnd = viewModel::commitObjectMove,
-        onMoveLassoSelection = viewModel::moveLassoSelection,
-        onMoveLassoSelectionEnd = viewModel::commitLassoMove,
-        onDuplicateLassoSelection = viewModel::duplicateLassoSelection,
-        onDeleteLassoSelection = viewModel::deleteLassoSelection,
-        onConvertLassoToText = viewModel::convertLassoToTextMlKit,
-        onAnalyzeLassoWithAi = { prompt ->
-          viewModel.analyzeLassoWithAi(prompt) { showAudioAiSheet = true }
-        },
-        onSearchLassoInGoogle = viewModel::searchLassoInGoogle,
-        onSaveLassoAsStamp = { viewModel.saveLassoAsCustomStamp() },
-        onClearLassoSelection = viewModel::clearLassoSelection,
-      )
+      if (isVerticalStrip) {
+        uiState.visibleStripRange.forEach { idx ->
+          val stripPage = uiState.pages.getOrNull(idx) ?: return@forEach
+          val stripMetric = stripMetrics.getOrNull(idx) ?: return@forEach
+          val isCurrentStripPage = idx == uiState.currentPageIndex
+          key(stripPage.id) {
+            CanvasObjectsOverlay(
+              objects = if (isCurrentStripPage) uiState.pageObjects else uiState.stripPageObjects[stripPage.id] ?: com.mynote.app.data.PageObjects(),
+              camera = VerticalStripLayout.pageCameraFor(uiState.camera, stripMetric.topYDp, density),
+              pageWidthDp = stripPage.totalWidthDp,
+              activeTool = uiState.activeTool,
+              isReadingMode = uiState.isReadingMode,
+              resolveMediaFile = { fn -> repository.getMediaFile(notebookId, fn) },
+              resolveFontFile = { fn -> File(repository.getFontDir(), fn) },
+              previewShape = if (isCurrentStripPage) uiState.previewShape else null,
+              previewTape = if (isCurrentStripPage) uiState.previewTape else null,
+              lassoWorldPoints = if (isCurrentStripPage) uiState.lassoWorldPoints else emptyList(),
+              selectedStrokeBoundsWorld = if (isCurrentStripPage) uiState.selectedStrokeBoundsWorld else null,
+              verticalSpaceGuideYDp = if (isCurrentStripPage) uiState.verticalSpaceGuideYDp else null,
+              verticalSpaceDeltaYDp = if (isCurrentStripPage) uiState.verticalSpaceDeltaYDp else 0f,
+              laserPoints = if (isCurrentStripPage) uiState.laserPoints else emptyList(),
+              laserNowMs = uiState.laserNowMs,
+              laserDurationMs = uiState.settings.laserDurationMs,
+              snapGuideXWorld = if (isCurrentStripPage) uiState.snapGuideXWorld else null,
+              snapGuideYWorld = if (isCurrentStripPage) uiState.snapGuideYWorld else null,
+              isRulerVisible = isCurrentStripPage && uiState.isRulerVisible,
+              rulerYDp = uiState.rulerYDp,
+              onMoveRuler = viewModel::moveRuler,
+              onToggleTapeReveal = viewModel::toggleTapeReveal,
+              onDeleteTape = viewModel::deleteTape,
+              onMoveImage = viewModel::moveImage,
+              onResizeImage = viewModel::resizeImage,
+              onMoveImageEnd = viewModel::commitObjectMove,
+              onDeleteImage = viewModel::deleteImage,
+              onMoveTextBox = viewModel::moveTextBox,
+              onMoveTextBoxEnd = viewModel::commitObjectMove,
+              onEditTextBox = { editingTextBox = it },
+              onMoveStickyNote = viewModel::moveStickyNote,
+              onMoveStickyNoteEnd = viewModel::commitObjectMove,
+              onToggleStickyExpand = viewModel::toggleStickyExpand,
+              onEditStickyNote = { editingStickyNote = it },
+              onMoveTable = viewModel::moveTable,
+              onMoveTableEnd = viewModel::commitObjectMove,
+              onEditTableCell = { tblId, r, c -> editingTableCell = Triple(tblId, r, c) },
+              onDeleteTable = viewModel::deleteTable,
+              onDeleteShape = viewModel::deleteShape,
+              onMovePolygonVertex = viewModel::movePolygonVertex,
+              onMovePolygonVertexEnd = viewModel::commitObjectMove,
+              onMoveLassoSelection = viewModel::moveLassoSelection,
+              onMoveLassoSelectionEnd = viewModel::commitLassoMove,
+              onDuplicateLassoSelection = viewModel::duplicateLassoSelection,
+              onDeleteLassoSelection = viewModel::deleteLassoSelection,
+              onConvertLassoToText = viewModel::convertLassoToTextMlKit,
+              onAnalyzeLassoWithAi = { prompt ->
+                viewModel.analyzeLassoWithAi(prompt) { showAudioAiSheet = true }
+              },
+              onSearchLassoInGoogle = viewModel::searchLassoInGoogle,
+              onSaveLassoAsStamp = { viewModel.saveLassoAsCustomStamp() },
+              onClearLassoSelection = viewModel::clearLassoSelection,
+            )
+          }
+        }
+      } else {
+        CanvasObjectsOverlay(
+          objects = uiState.pageObjects,
+          camera = uiState.camera,
+          pageWidthDp = page.totalWidthDp,
+          activeTool = uiState.activeTool,
+          isReadingMode = uiState.isReadingMode,
+          resolveMediaFile = { fn -> repository.getMediaFile(notebookId, fn) },
+          resolveFontFile = { fn -> File(repository.getFontDir(), fn) },
+          previewShape = uiState.previewShape,
+          previewTape = uiState.previewTape,
+          lassoWorldPoints = uiState.lassoWorldPoints,
+          selectedStrokeBoundsWorld = uiState.selectedStrokeBoundsWorld,
+          verticalSpaceGuideYDp = uiState.verticalSpaceGuideYDp,
+          verticalSpaceDeltaYDp = uiState.verticalSpaceDeltaYDp,
+          laserPoints = uiState.laserPoints,
+          laserNowMs = uiState.laserNowMs,
+          laserDurationMs = uiState.settings.laserDurationMs,
+          snapGuideXWorld = uiState.snapGuideXWorld,
+          snapGuideYWorld = uiState.snapGuideYWorld,
+          isRulerVisible = uiState.isRulerVisible,
+          rulerYDp = uiState.rulerYDp,
+          onMoveRuler = viewModel::moveRuler,
+          onToggleTapeReveal = viewModel::toggleTapeReveal,
+          onDeleteTape = viewModel::deleteTape,
+          onMoveImage = viewModel::moveImage,
+          onResizeImage = viewModel::resizeImage,
+          onMoveImageEnd = viewModel::commitObjectMove,
+          onDeleteImage = viewModel::deleteImage,
+          onMoveTextBox = viewModel::moveTextBox,
+          onMoveTextBoxEnd = viewModel::commitObjectMove,
+          onEditTextBox = { editingTextBox = it },
+          onMoveStickyNote = viewModel::moveStickyNote,
+          onMoveStickyNoteEnd = viewModel::commitObjectMove,
+          onToggleStickyExpand = viewModel::toggleStickyExpand,
+          onEditStickyNote = { editingStickyNote = it },
+          onMoveTable = viewModel::moveTable,
+          onMoveTableEnd = viewModel::commitObjectMove,
+          onEditTableCell = { tblId, r, c -> editingTableCell = Triple(tblId, r, c) },
+          onDeleteTable = viewModel::deleteTable,
+          onDeleteShape = viewModel::deleteShape,
+          onMovePolygonVertex = viewModel::movePolygonVertex,
+          onMovePolygonVertexEnd = viewModel::commitObjectMove,
+          onMoveLassoSelection = viewModel::moveLassoSelection,
+          onMoveLassoSelectionEnd = viewModel::commitLassoMove,
+          onDuplicateLassoSelection = viewModel::duplicateLassoSelection,
+          onDeleteLassoSelection = viewModel::deleteLassoSelection,
+          onConvertLassoToText = viewModel::convertLassoToTextMlKit,
+          onAnalyzeLassoWithAi = { prompt ->
+            viewModel.analyzeLassoWithAi(prompt) { showAudioAiSheet = true }
+          },
+          onSearchLassoInGoogle = viewModel::searchLassoInGoogle,
+          onSaveLassoAsStamp = { viewModel.saveLassoAsCustomStamp() },
+          onClearLassoSelection = viewModel::clearLassoSelection,
+        )
+      }
+
+      // 3b. Acrobat-Style Direct PDF Inline Text Editor Overlay (Spec B)
+      if (meta.hasPdf || uiState.pages.any { it.pdfPageIndex != null }) {
+        val activeSession = uiState.activePdfEditSession
+        val activeSessionPage = activeSession?.let { s -> uiState.pages.getOrNull(s.pageIndex) }
+        val activeSessionTopDp = activeSession?.let { s ->
+          if (isVerticalStrip) stripMetrics.getOrNull(s.pageIndex)?.topYDp ?: 0f else 0f
+        } ?: 0f
+        PdfInlineEditOverlay(
+          isPdfTextToolActive = uiState.activeTool == EditorTool.PDF_TEXT_EDIT,
+          pageSlices = pdfOutlineSlices,
+          session = activeSession,
+          activeSessionPage = activeSessionPage,
+          activeSessionPageTopYDp = activeSessionTopDp,
+          camera = uiState.camera,
+          isRebuildingPreview = uiState.isRebuildingPdfPreview,
+          onDraftTextChange = viewModel::updatePdfEditDraftText,
+          onMoveBox = viewModel::movePdfEditBox,
+          onResizeWidth = viewModel::resizePdfEditWidth,
+          onCommit = viewModel::commitPdfTextEdit,
+          onRevert = viewModel::revertPdfTextEdit,
+          onCancel = viewModel::cancelPdfTextEdit,
+        )
+      }
 
       // 4. Top Header Bar (+ ToolBar when TOP)
       AnimatedVisibility(
@@ -712,6 +928,7 @@ private fun SingleEditorPane(
           if (!isBottomToolbar) {
             EditorToolBar(
               activeTool = uiState.activeTool,
+              hasPdf = meta.hasPdf,
               activeLayerLocked = uiState.activeLayer?.isLocked == true,
               showLabels = uiState.settings.showToolLabels,
               onSelectTool = viewModel::selectTool,
@@ -779,6 +996,7 @@ private fun SingleEditorPane(
         ) {
           EditorToolBar(
             activeTool = uiState.activeTool,
+            hasPdf = meta.hasPdf,
             activeLayerLocked = uiState.activeLayer?.isLocked == true,
             showLabels = uiState.settings.showToolLabels,
             onSelectTool = viewModel::selectTool,
@@ -1395,6 +1613,7 @@ private fun EditorTopBar(
 @Composable
 private fun EditorToolBar(
   activeTool: EditorTool,
+  hasPdf: Boolean,
   activeLayerLocked: Boolean,
   showLabels: Boolean,
   onSelectTool: (EditorTool) -> Unit,
@@ -1418,6 +1637,9 @@ private fun EditorToolBar(
       ToolChip(activeTool == EditorTool.TAPE, Icons.Default.VisibilityOff, "テープ", showLabels) { onSelectTool(EditorTool.TAPE) }
       ToolChip(activeTool == EditorTool.VERTICAL_SPACE, Icons.Default.UnfoldMore, "縦余白", showLabels) { onSelectTool(EditorTool.VERTICAL_SPACE) }
       ToolChip(activeTool == EditorTool.LASER, Icons.Default.Flare, "レーザー", showLabels) { onSelectTool(EditorTool.LASER) }
+      if (hasPdf) {
+        ToolChip(activeTool == EditorTool.PDF_TEXT_EDIT, Icons.Default.TextFields, "PDF文字", showLabels) { onSelectTool(EditorTool.PDF_TEXT_EDIT) }
+      }
       ToolChip(activeTool == EditorTool.PAN, Icons.Default.PanTool, "移動", showLabels) { onSelectTool(EditorTool.PAN) }
 
       if (activeLayerLocked) {
