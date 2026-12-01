@@ -151,6 +151,8 @@ interface NotebookRepository {
   suspend fun saveCustomTemplates(templates: List<CustomTemplateItem>)
   suspend fun loadCsvTableStamps(): List<CsvTableStamp>
   suspend fun saveCsvTableStamps(stamps: List<CsvTableStamp>)
+  suspend fun loadPaperStylePresets(): List<PaperStylePreset>
+  suspend fun savePaperStylePresets(presets: List<PaperStylePreset>)
   suspend fun loadDueFsrsTapes(nowMs: Long = System.currentTimeMillis()): List<DueTapeItem>
   suspend fun gradeTapeReview(notebookId: String, pageId: String, tapeId: String, remembered: Boolean)
   suspend fun collectCrossNotebookSnippets(query: String, maxSnippets: Int = 24): List<CrossNotebookSnippet>
@@ -209,6 +211,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   private val stampsFile: File get() = File(rootDir, "custom_stamps.json")
   private val templatesFile: File get() = File(rootDir, "custom_templates.json")
   private val csvTableStampsFile: File get() = File(rootDir, "csv_table_stamps.json")
+  private val paperStylePresetsFile: File get() = File(rootDir, "paper_style_presets.json")
   private val clipboardFile: File get() = File(rootDir, "clipboard_history.json")
   private val studyStatsFile: File get() = File(rootDir, "study_stats.json")
   private val settingsFile: File get() = File(rootDir, "settings.json")
@@ -980,6 +983,23 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       ioMutex.withLock {
         ensureRoot()
         atomicWrite(csvTableStampsFile, json.encodeToString(stamps))
+      }
+    }
+  }
+
+  override suspend fun loadPaperStylePresets(): List<PaperStylePreset> = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      ensureRoot()
+      if (!paperStylePresetsFile.exists()) return@withLock emptyList()
+      runCatching { json.decodeFromString<List<PaperStylePreset>>(paperStylePresetsFile.readText()) }.getOrDefault(emptyList())
+    }
+  }
+
+  override suspend fun savePaperStylePresets(presets: List<PaperStylePreset>) {
+    withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        atomicWrite(paperStylePresetsFile, json.encodeToString(presets))
       }
     }
   }

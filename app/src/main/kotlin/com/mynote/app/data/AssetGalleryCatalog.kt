@@ -288,4 +288,75 @@ object AssetGalleryCatalog {
         conn?.disconnect()
       }
     }
+
+  data class PaperGradientPreset(
+    val id: String,
+    val name: String,
+    val startColorHex: Long,
+    val endColorHex: Long,
+    val angleDeg: Float = 135f,
+  )
+
+  val PAPER_PASTEL_COLORS = listOf(
+    "ピュア白" to 0xFFFFFEFBL,
+    "クリーム" to 0xFFFDF6E3L,
+    "セージ" to 0xFFECFDF5L,
+    "ブルーミスト" to 0xFFEFF6FFL,
+    "ラベンダー" to 0xFFF5F3FFL,
+    "さくら" to 0xFFFFF1F2L,
+    "クラフト" to 0xFFF3E1C8L,
+    "チャコール" to 0xFF1E293BL,
+  )
+
+  val PAPER_GRADIENT_PRESETS = listOf(
+    PaperGradientPreset("grad_dawn", "朝焼けピンク", 0xFFFFF7EDL, 0xFFFCE7F3L, 135f),
+    PaperGradientPreset("grad_mint", "ミントの空", 0xFFECFDF5L, 0xFFE0F2FEL, 135f),
+    PaperGradientPreset("grad_lavender", "ラベンダー霞", 0xFFF5F3FFL, 0xFFE0E7FFL, 120f),
+    PaperGradientPreset("grad_cream", "クリーム陽だまり", 0xFFFFFBEBL, 0xFFFEF3C7L, 180f),
+    PaperGradientPreset("grad_blue_mist", "淡ブルーグラデ", 0xFFF8FAFFL, 0xFFDBEAFEL, 150f),
+    PaperGradientPreset("grad_night", "ミッドナイト", 0xFF1E293BL, 0xFF0F172AL, 135f),
+  )
+
+  val PAPER_DECO_STICKERS = listOf(
+    GalleryStickerPreset(
+      id = "deco_botanical",
+      name = "線画ボタニカル",
+      category = "線画デコ",
+      svgContent = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 280"><path d="M110 265 C108 190 112 110 110 24 M110 205 C65 182 48 145 55 112 C86 128 102 158 110 192 M110 155 C155 132 174 96 168 62 C136 78 120 108 110 142 M110 102 C78 86 68 60 72 34 C94 48 104 72 110 92" fill="none" stroke="#475569" stroke-width="2.5" stroke-linecap="round"/></svg>""",
+      widthDp = 220f,
+      heightDp = 280f,
+    ),
+    GalleryStickerPreset(
+      id = "deco_corner_flora",
+      name = "角飾りフレーム",
+      category = "フレーム",
+      svgContent = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><path d="M12 180 L12 24 Q12 12 24 12 L180 12 M30 140 Q32 32 140 30" fill="none" stroke="#64748B" stroke-width="2.5" stroke-linecap="round"/><circle cx="32" cy="32" r="10" fill="none" stroke="#047857" stroke-width="2.2"/></svg>""",
+      widthDp = 200f,
+      heightDp = 200f,
+    ),
+    GalleryStickerPreset(
+      id = "deco_washi_mint",
+      name = "マステ見出し帯",
+      category = "マステ",
+      svgContent = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 54"><polygon points="6,6 350,4 344,24 354,48 8,50 14,26" fill="#A7F3D0" stroke="#059669" stroke-width="1.5"/></svg>""",
+      widthDp = 360f,
+      heightDp = 54f,
+    ),
+    GalleryStickerPreset(
+      id = "deco_stardust",
+      name = "星屑アクセント",
+      category = "線画デコ",
+      svgContent = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 120"><circle cx="44" cy="40" r="14" fill="none" stroke="#6366F1" stroke-width="2"/><path d="M135 20 L142 42 L164 49 L142 56 L135 78 L128 56 L106 49 L128 42 Z" fill="none" stroke="#4F46E5" stroke-width="2"/><circle cx="215" cy="74" r="8" fill="#C7D2FE"/></svg>""",
+      widthDp = 260f,
+      heightDp = 120f,
+    ),
+    GalleryStickerPreset(
+      id = "deco_wave_border",
+      name = "ウェーブボーダー",
+      category = "ボーダー",
+      svgContent = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 60"><path d="M0 30 Q25 8 50 30 T100 30 T150 30 T200 30 T250 30 T300 30 T350 30 T400 30" fill="none" stroke="#94A3B8" stroke-width="2.5" stroke-linecap="round"/></svg>""",
+      widthDp = 400f,
+      heightDp = 60f,
+    ),
+  )
 }

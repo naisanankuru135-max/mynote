@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatAlignLeft
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.automirrored.filled.WrapText
 import androidx.compose.material.icons.filled.AccountTree
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.material.icons.filled.Star
@@ -176,6 +178,8 @@ fun CanvasObjectsOverlay(
   onResizeBackgroundDecor: (String, Float) -> Unit = { _, _ -> },
   onUpdateBackgroundDecorOpacity: (String, Float) -> Unit = { _, _ -> },
   onToggleBackgroundDecorClip: (String) -> Unit = {},
+  onRotateBackgroundDecor: (String, Float) -> Unit = { _, _ -> },
+  onToggleBackgroundDecorTint: (String) -> Unit = {},
   onDeleteBackgroundDecor: (String) -> Unit = {},
   onEditShapeLabel: (ShapeItem) -> Unit = {},
   onGradeTape: (String, Boolean) -> Unit = { _, _ -> },
@@ -195,26 +199,28 @@ fun CanvasObjectsOverlay(
   val currentOnMoveRuler by rememberUpdatedState(onMoveRuler)
 
   Box(modifier = modifier.fillMaxSize().clipToBounds()) {
-    // 0. Background Decor Layer (interactive in BACKGROUND mode, auto-locked in CONTENT mode)
-    objects.backgroundDecors.forEach { decor ->
-      BackgroundDecorOverlayItem(
-        decor = decor,
-        mediaFile = decor.fileName?.let(resolveMediaFile),
-        camera = camera,
-        density = density,
-        isEditable = !isReadingMode && editLayerMode == EditorEditLayerMode.BACKGROUND,
-        isSelected = selectedBackgroundDecorId == decor.id && editLayerMode == EditorEditLayerMode.BACKGROUND,
-        onSelect = { onSelectBackgroundDecor(decor.id) },
-        onMove = { dx, dy -> onMoveBackgroundDecor(decor.id, dx, dy) },
-        onMoveEnd = onMoveBackgroundDecorEnd,
-        onResizeScale = { factor -> onResizeBackgroundDecor(decor.id, factor) },
-        onToggleOpacity = {
-          val nextAlpha = if (decor.opacity > 0.65f) 0.45f else 0.92f
-          onUpdateBackgroundDecorOpacity(decor.id, nextAlpha)
-        },
-        onToggleClip = { onToggleBackgroundDecorClip(decor.id) },
-        onDelete = { onDeleteBackgroundDecor(decor.id) },
-      )
+    // 0. Background Decor interactive manipulation frames (ONLY rendered when BACKGROUND mode is ON; completely locked in CONTENT mode)
+    if (!isReadingMode && editLayerMode == EditorEditLayerMode.BACKGROUND) {
+      objects.backgroundDecors.forEach { decor ->
+        BackgroundDecorEditHandle(
+          decor = decor,
+          camera = camera,
+          density = density,
+          isSelected = selectedBackgroundDecorId == decor.id,
+          onSelect = { onSelectBackgroundDecor(decor.id) },
+          onMove = { dx, dy -> onMoveBackgroundDecor(decor.id, dx, dy) },
+          onMoveEnd = onMoveBackgroundDecorEnd,
+          onResizeScale = { factor -> onResizeBackgroundDecor(decor.id, factor) },
+          onRotateStep = { onRotateBackgroundDecor(decor.id, 15f) },
+          onToggleTint = { onToggleBackgroundDecorTint(decor.id) },
+          onToggleOpacity = {
+            val nextAlpha = if (decor.opacity > 0.65f) 0.35f else 0.85f
+            onUpdateBackgroundDecorOpacity(decor.id, nextAlpha)
+          },
+          onToggleClip = { onToggleBackgroundDecorClip(decor.id) },
+          onDelete = { onDeleteBackgroundDecor(decor.id) },
+        )
+      }
     }
 
     // 1. Vector Shapes, Snap Guides, Preview Shape/Tape, Lasso Path, Selection Box, Vertical Space, Laser
@@ -1013,17 +1019,17 @@ private fun TextBoxOverlayItem(
 }
 
 @Composable
-private fun BackgroundDecorOverlayItem(
+private fun BackgroundDecorEditHandle(
   decor: BackgroundDecorItem,
-  mediaFile: File?,
   camera: CanvasCamera,
   density: Float,
-  isEditable: Boolean,
   isSelected: Boolean,
   onSelect: () -> Unit,
   onMove: (Float, Float) -> Unit,
   onMoveEnd: () -> Unit,
   onResizeScale: (Float) -> Unit,
+  onRotateStep: () -> Unit,
+  onToggleTint: () -> Unit,
   onToggleOpacity: () -> Unit,
   onToggleClip: () -> Unit,
   onDelete: () -> Unit,
@@ -1032,69 +1038,52 @@ private fun BackgroundDecorOverlayItem(
   val currentOnMove by rememberUpdatedState(onMove)
   val currentOnMoveEnd by rememberUpdatedState(onMoveEnd)
   val tl = camera.worldToScreenPoint(Offset(decor.x, decor.y), density)
-  val wDp = (decor.widthDp * camera.zoom).coerceAtLeast(40f).dp
-  val hDp = (decor.heightDp * camera.zoom).coerceAtLeast(32f).dp
-
-  val renderBmp = remember(decor.id, decor.svgContent, mediaFile?.absolutePath, decor.widthDp, decor.heightDp) {
-    val inline = decor.svgContent
-    if (inline.isNotBlank()) {
-      runCatching {
-        SvgRenderer.renderToBitmap(
-          inline,
-          (decor.widthDp * 2f).roundToInt().coerceIn(64, 1200),
-          (decor.heightDp * 2f).roundToInt().coerceIn(64, 1200),
-        ).asImageBitmap()
-      }.getOrNull()
-    } else if (mediaFile != null && mediaFile.exists()) {
-      runCatching { BitmapFactory.decodeFile(mediaFile.absolutePath)?.asImageBitmap() }.getOrNull()
-    } else null
-  }
+  val wDp = (decor.widthDp * camera.zoom).coerceAtLeast(48f).dp
+  val hDp = (decor.heightDp * camera.zoom).coerceAtLeast(36f).dp
 
   Box(
     modifier = Modifier
       .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
       .size(width = wDp, height = hDp)
-      .then(
-        if (isEditable) {
-          Modifier
-            .border(
-              width = if (isSelected) 2.dp else 1.dp,
-              color = if (isSelected) Color(0xFF0EA5E9) else Color(0xFF0EA5E9).copy(alpha = 0.45f),
-              shape = RoundedCornerShape(6.dp),
-            )
-            .clickable(onClick = onSelect)
-            .pointerInput(decor.id) {
-              detectDragGestures(
-                onDragEnd = { currentOnMoveEnd() },
-                onDragCancel = { currentOnMoveEnd() },
-                onDrag = { change, drag ->
-                  change.consume()
-                  currentOnMove(drag.x / currentScale, drag.y / currentScale)
-                },
-              )
-            }
-        } else Modifier,
-      ),
-  ) {
-    if (renderBmp != null) {
-      Image(
-        bitmap = renderBmp,
-        contentDescription = null,
-        contentScale = ContentScale.Fit,
-        alpha = decor.opacity.coerceIn(0.1f, 1f),
-        modifier = Modifier.fillMaxSize(),
+      .rotate(decor.rotationDegrees)
+      .border(
+        width = if (isSelected) 2.dp else 1.dp,
+        color = if (isSelected) Color(0xFF047857) else Color(0xFF047857).copy(alpha = 0.5f),
+        shape = RoundedCornerShape(6.dp),
       )
-    }
-    if (isEditable && isSelected) {
+      .clickable(onClick = onSelect)
+      .pointerInput(decor.id) {
+        detectDragGestures(
+          onDragEnd = { currentOnMoveEnd() },
+          onDragCancel = { currentOnMoveEnd() },
+          onDrag = { change, drag ->
+            change.consume()
+            currentOnMove(drag.x / currentScale, drag.y / currentScale)
+          },
+        )
+      },
+  ) {
+    if (isSelected) {
       Row(
         modifier = Modifier
           .align(Alignment.TopEnd)
-          .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f), RoundedCornerShape(10.dp))
+          .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f), RoundedCornerShape(10.dp))
           .padding(horizontal = 4.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
       ) {
         IconButton(onClick = { onResizeScale(1.15f) }, modifier = Modifier.size(26.dp)) {
           Icon(Icons.Default.OpenInFull, contentDescription = "拡大", modifier = Modifier.size(14.dp))
+        }
+        IconButton(onClick = onRotateStep, modifier = Modifier.size(26.dp)) {
+          Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "回転", modifier = Modifier.size(14.dp))
+        }
+        IconButton(onClick = onToggleTint, modifier = Modifier.size(26.dp)) {
+          Icon(
+            Icons.Default.Palette,
+            contentDescription = "単色ティント切替",
+            tint = if (decor.useTint) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(14.dp),
+          )
         }
         IconButton(onClick = onToggleOpacity, modifier = Modifier.size(26.dp)) {
           Icon(Icons.Default.Visibility, contentDescription = "透明度切替", modifier = Modifier.size(14.dp))

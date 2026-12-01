@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -21,11 +22,15 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.util.fastForEach
+import com.mynote.app.data.BackgroundDecorItem
+import com.mynote.app.data.BackgroundDecorRenderer
 import com.mynote.app.data.NotebookMode
 import com.mynote.app.data.PageMargin
+import com.mynote.app.data.PaperGradientMath
 import com.mynote.app.data.PaperTemplate
 import com.mynote.app.data.PaperTexture
 import com.mynote.app.data.SvgRenderer
+import java.io.File
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -41,6 +46,12 @@ data class StripSheetRenderItem(
   val paperBackgroundColorHex: Long,
   val paperTexture: PaperTexture,
   val customSvgTemplate: String?,
+  val paperGradientEndHex: Long? = null,
+  val paperGradientAngleDeg: Float = 135f,
+  val showTemplateLines: Boolean = true,
+  val gridLineColorHex: Long? = null,
+  val gridLineAlpha: Float = 1f,
+  val backgroundDecors: List<BackgroundDecorItem> = emptyList(),
 )
 
 private val SHARED_SMART_INVERT_FILTER = ColorFilter.colorMatrix(
@@ -64,6 +75,7 @@ fun VerticalStripPaperCanvas(
   camera: CanvasCamera,
   smartInversion: Boolean,
   modifier: Modifier = Modifier,
+  resolveMediaFile: ((String) -> File)? = null,
 ) {
   val pdfImageMap = remember(visibleSheets) {
     visibleSheets.associate { sheet -> sheet.pageId to sheet.pdfBitmap?.asImageBitmap() }
@@ -95,6 +107,13 @@ fun VerticalStripPaperCanvas(
         paperBackgroundColorHex = sheet.paperBackgroundColorHex,
         paperTexture = sheet.paperTexture,
         customSvgTemplate = sheet.customSvgTemplate,
+        paperGradientEndHex = sheet.paperGradientEndHex,
+        paperGradientAngleDeg = sheet.paperGradientAngleDeg,
+        showTemplateLines = sheet.showTemplateLines,
+        gridLineColorHex = sheet.gridLineColorHex,
+        gridLineAlpha = sheet.gridLineAlpha,
+        backgroundDecors = sheet.backgroundDecors,
+        resolveMediaFile = resolveMediaFile,
       )
     }
   }
@@ -102,8 +121,8 @@ fun VerticalStripPaperCanvas(
 
 /**
  * Vector background renderer for finite [NotebookMode.PAGED] sheets (including imported PDFs
- * with expandable/trimmable [PageMargin], paper textures, custom SVG templates, and new template
- * layouts) and unbounded [NotebookMode.INFINITE] canvases.
+ * with expandable/trimmable [PageMargin], paper textures, custom SVG templates, gradients,
+ * clipped Layer 3 background decorations, and grid lines) and unbounded [NotebookMode.INFINITE] canvases.
  */
 @Composable
 fun PaperBackgroundCanvas(
@@ -119,6 +138,13 @@ fun PaperBackgroundCanvas(
   paperBackgroundColorHex: Long = 0xFFFFFEFBL,
   paperTexture: PaperTexture = PaperTexture.PLAIN,
   customSvgTemplate: String? = null,
+  paperGradientEndHex: Long? = null,
+  paperGradientAngleDeg: Float = 135f,
+  showTemplateLines: Boolean = true,
+  gridLineColorHex: Long? = null,
+  gridLineAlpha: Float = 1f,
+  backgroundDecors: List<BackgroundDecorItem> = emptyList(),
+  resolveMediaFile: ((String) -> File)? = null,
 ) {
   val pdfImageBitmap = remember(pdfBitmap) { pdfBitmap?.asImageBitmap() }
 
@@ -140,21 +166,35 @@ fun PaperBackgroundCanvas(
       else -> Color(paperBackgroundColorHex)
     }
     val lineColor = when {
-      effectiveDark -> Color(0xFF475569).copy(alpha = 0.7f)
-      paperTexture == PaperTexture.CRAFT -> Color(0xFFC5A888)
-      else -> Color(0xFFD5DCE4)
+      gridLineColorHex != null -> Color(gridLineColorHex).let { it.copy(alpha = it.alpha * gridLineAlpha.coerceIn(0.05f, 1f)) }
+      effectiveDark -> Color(0xFF475569).copy(alpha = 0.7f * gridLineAlpha.coerceIn(0.05f, 1f))
+      paperTexture == PaperTexture.CRAFT -> Color(0xFFC5A888).copy(alpha = gridLineAlpha.coerceIn(0.05f, 1f))
+      else -> Color(0xFFD5DCE4).copy(alpha = gridLineAlpha.coerceIn(0.05f, 1f))
     }
     val accentLineColor = if (effectiveDark) Color(0xFF8E4D58) else Color(0xFFE58A94)
 
     if (mode == NotebookMode.INFINITE) {
-      drawRect(color = paperColor)
-      drawInfinitePattern(
-        template = template,
-        camera = camera,
-        scale = scale,
-        lineColor = lineColor,
-        accentLineColor = accentLineColor,
-      )
+      if (paperGradientEndHex != null && !effectiveDark && paperTexture != PaperTexture.CHALKBOARD) {
+        val ep = PaperGradientMath.endpoints(paperGradientAngleDeg, 0f, 0f, size.width, size.height)
+        drawRect(
+          brush = Brush.linearGradient(
+            colors = listOf(Color(paperBackgroundColorHex), Color(paperGradientEndHex)),
+            start = Offset(ep.startX, ep.startY),
+            end = Offset(ep.endX, ep.endY),
+          ),
+        )
+      } else {
+        drawRect(color = paperColor)
+      }
+      if (showTemplateLines) {
+        drawInfinitePattern(
+          template = template,
+          camera = camera,
+          scale = scale,
+          lineColor = lineColor,
+          accentLineColor = accentLineColor,
+        )
+      }
     } else {
       drawRect(color = deskColor)
       drawSingleSheet(
@@ -170,6 +210,13 @@ fun PaperBackgroundCanvas(
         paperBackgroundColorHex = paperBackgroundColorHex,
         paperTexture = paperTexture,
         customSvgTemplate = customSvgTemplate,
+        paperGradientEndHex = paperGradientEndHex,
+        paperGradientAngleDeg = paperGradientAngleDeg,
+        showTemplateLines = showTemplateLines,
+        gridLineColorHex = gridLineColorHex,
+        gridLineAlpha = gridLineAlpha,
+        backgroundDecors = backgroundDecors,
+        resolveMediaFile = resolveMediaFile,
       )
     }
   }
@@ -188,6 +235,13 @@ private fun DrawScope.drawSingleSheet(
   paperBackgroundColorHex: Long,
   paperTexture: PaperTexture,
   customSvgTemplate: String?,
+  paperGradientEndHex: Long? = null,
+  paperGradientAngleDeg: Float = 135f,
+  showTemplateLines: Boolean = true,
+  gridLineColorHex: Long? = null,
+  gridLineAlpha: Float = 1f,
+  backgroundDecors: List<BackgroundDecorItem> = emptyList(),
+  resolveMediaFile: ((String) -> File)? = null,
 ) {
   val effectiveDark = if (smartInversion) {
     !(template.isDark || paperTexture == PaperTexture.CHALKBOARD)
@@ -202,9 +256,10 @@ private fun DrawScope.drawSingleSheet(
     else -> Color(paperBackgroundColorHex)
   }
   val lineColor = when {
-    effectiveDark -> Color(0xFF475569).copy(alpha = 0.7f)
-    paperTexture == PaperTexture.CRAFT -> Color(0xFFC5A888)
-    else -> Color(0xFFD5DCE4)
+    gridLineColorHex != null -> Color(gridLineColorHex).let { it.copy(alpha = it.alpha * gridLineAlpha.coerceIn(0.05f, 1f)) }
+    effectiveDark -> Color(0xFF475569).copy(alpha = 0.7f * gridLineAlpha.coerceIn(0.05f, 1f))
+    paperTexture == PaperTexture.CRAFT -> Color(0xFFC5A888).copy(alpha = gridLineAlpha.coerceIn(0.05f, 1f))
+    else -> Color(0xFFD5DCE4).copy(alpha = gridLineAlpha.coerceIn(0.05f, 1f))
   }
   val accentLineColor = if (effectiveDark) Color(0xFF8E4D58) else Color(0xFFE58A94)
 
@@ -218,11 +273,25 @@ private fun DrawScope.drawSingleSheet(
     topLeft = Offset(topLeft.x + 4f * density, topLeft.y + 6f * density),
     size = sheetSize,
   )
-  drawRect(
-    color = paperColor,
-    topLeft = topLeft,
-    size = sheetSize,
-  )
+  // Layer 2: Solid or 2-Color Linear Gradient Base
+  if (paperGradientEndHex != null && !effectiveDark && paperTexture != PaperTexture.CHALKBOARD) {
+    val ep = PaperGradientMath.endpoints(paperGradientAngleDeg, topLeft.x, topLeft.y, sheetSize.width, sheetSize.height)
+    drawRect(
+      brush = Brush.linearGradient(
+        colors = listOf(Color(paperBackgroundColorHex), Color(paperGradientEndHex)),
+        start = Offset(ep.startX, ep.startY),
+        end = Offset(ep.endX, ep.endY),
+      ),
+      topLeft = topLeft,
+      size = sheetSize,
+    )
+  } else {
+    drawRect(
+      color = paperColor,
+      topLeft = topLeft,
+      size = sheetSize,
+    )
+  }
 
   clipRect(
     left = topLeft.x,
@@ -247,6 +316,20 @@ private fun DrawScope.drawSingleSheet(
       }
     }
 
+    // Layer 3: Clipped Background Decor Layer (beneath template lines & ink)
+    if (backgroundDecors.isNotEmpty()) {
+      BackgroundDecorRenderer.drawToCanvas(
+        canvas = drawContext.canvas.nativeCanvas,
+        decors = backgroundDecors,
+        scalePxPerDp = scale,
+        resolveMediaFile = resolveMediaFile,
+        offsetX = topLeft.x,
+        offsetY = topLeft.y,
+        pageBoundsPx = RectF(topLeft.x, topLeft.y, topLeft.x + sheetSize.width, topLeft.y + sheetSize.height),
+      )
+    }
+
+    // Layer 4: PDF / Custom SVG / Template Lines
     if (pdfImageBitmap != null) {
       val dstLeft = (topLeft.x + pageMargin.leftDp * scale).roundToInt()
       val dstTop = (topLeft.y + pageMargin.topDp * scale).roundToInt()
@@ -266,7 +349,7 @@ private fun DrawScope.drawSingleSheet(
         topLeft.y + sheetSize.height,
       )
       SvgRenderer.renderToCanvas(drawContext.canvas.nativeCanvas, customSvgTemplate, dstRect)
-    } else {
+    } else if (showTemplateLines) {
       drawPagedPattern(
         template = template,
         origin = topLeft,

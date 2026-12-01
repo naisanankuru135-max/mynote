@@ -61,6 +61,8 @@ import com.mynote.app.data.PageLayoutMode
 import com.mynote.app.data.PageMargin
 import com.mynote.app.data.PageMeta
 import com.mynote.app.data.PageObjects
+import com.mynote.app.data.PaperGradientMath
+import com.mynote.app.data.PaperStylePreset
 import com.mynote.app.data.PaperTemplate
 import com.mynote.app.data.PaperTexture
 import com.mynote.app.data.PdfAdvancedHelper
@@ -201,6 +203,7 @@ data class EditorUiState(
   val openTabMetas: List<NotebookMeta> = emptyList(),
   val editLayerMode: EditorEditLayerMode = EditorEditLayerMode.CONTENT,
   val selectedBackgroundDecorId: String? = null,
+  val paperStylePresets: List<PaperStylePreset> = emptyList(),
   val customCsvStamps: List<CsvTableStamp> = emptyList(),
   val pageHyperlinks: List<PdfHyperlinkRect> = emptyList(),
   val foldComparePageIndex: Int? = null,
@@ -320,6 +323,7 @@ class EditorViewModel(
       val customTemplates = repository.loadCustomTemplates()
       val clipboard = repository.loadClipboardHistory()
       val customCsvStamps = repository.loadCsvTableStamps()
+      val paperStylePresets = repository.loadPaperStylePresets()
       val fonts = repository.getFontDir().listFiles()?.map { it.name }?.sorted().orEmpty()
       val allNotebooks = repository.notebooks.firstOrNull().orEmpty()
       val allOthers = allNotebooks.filter { it.id != notebookId }
@@ -358,6 +362,7 @@ class EditorViewModel(
           mindMapNodes = doc.mindMapNodes,
           openTabMetas = tabMetas,
           customCsvStamps = customCsvStamps,
+          paperStylePresets = paperStylePresets,
           currentPageIndex = targetIndex,
           activeLayerId = firstLayerId,
           layerStrokes = loadedStrokes,
@@ -3846,6 +3851,210 @@ class EditorViewModel(
       },
     )
     updateAndPersistObjects(pageId, nextObjs)
+  }
+
+  fun setEditLayerMode(mode: EditorEditLayerMode) {
+    _uiState.update {
+      it.copy(
+        editLayerMode = mode,
+        selectedBackgroundDecorId = if (mode == EditorEditLayerMode.CONTENT) null else it.selectedBackgroundDecorId,
+        statusMessage = if (mode == EditorEditLayerMode.BACKGROUND) "背景をデコるモード（下地デコのみ編集可）" else "通常筆記モード（背景を自動ロック）",
+      )
+    }
+  }
+
+  fun rotateBackgroundDecor(id: String, deltaDeg: Float) {
+    val pageId = _uiState.value.currentPage?.id ?: return
+    val nextObjs = _uiState.value.pageObjects.copy(
+      backgroundDecors = _uiState.value.pageObjects.backgroundDecors.map {
+        if (it.id == id) {
+          var nextDeg = (it.rotationDegrees + deltaDeg) % 360f
+          if (nextDeg > 180f) nextDeg -= 360f
+          if (nextDeg < -180f) nextDeg += 360f
+          it.copy(rotationDegrees = nextDeg)
+        } else it
+      },
+    )
+    updateAndPersistObjects(pageId, nextObjs)
+  }
+
+  fun setBackgroundDecorRotation(id: String, deg: Float) {
+    val pageId = _uiState.value.currentPage?.id ?: return
+    val nextObjs = _uiState.value.pageObjects.copy(
+      backgroundDecors = _uiState.value.pageObjects.backgroundDecors.map {
+        if (it.id == id) it.copy(rotationDegrees = deg.coerceIn(-180f, 180f)) else it
+      },
+    )
+    updateAndPersistObjects(pageId, nextObjs)
+  }
+
+  fun setBackgroundDecorTint(id: String, useTint: Boolean, colorHex: Long? = null) {
+    val pageId = _uiState.value.currentPage?.id ?: return
+    val nextObjs = _uiState.value.pageObjects.copy(
+      backgroundDecors = _uiState.value.pageObjects.backgroundDecors.map {
+        if (it.id == id) it.copy(useTint = useTint, tintColorHex = colorHex ?: it.tintColorHex) else it
+      },
+    )
+    updateAndPersistObjects(pageId, nextObjs)
+  }
+
+  fun toggleBackgroundDecorTint(id: String) {
+    val target = _uiState.value.pageObjects.backgroundDecors.firstOrNull { it.id == id } ?: return
+    setBackgroundDecorTint(id, !target.useTint)
+  }
+
+  fun addBackgroundWatermarkText(text: String, colorHex: Long = 0xFF334155L, opacity: Float = 0.25f) {
+    val clean = text.trim()
+    val page = _uiState.value.currentPage ?: return
+    if (clean.isEmpty()) return
+    val decor = BackgroundDecorItem(
+      textWatermark = clean,
+      x = (page.effectiveWidthDp * 0.15f).coerceAtLeast(40f),
+      y = (page.effectiveHeightDp * 0.42f).coerceAtLeast(100f),
+      widthDp = (page.effectiveWidthDp * 0.7f).coerceIn(220f, 560f),
+      heightDp = 160f,
+      opacity = opacity.coerceIn(0.08f, 0.9f),
+      useTint = true,
+      tintColorHex = colorHex,
+      clipToPageBounds = true,
+    )
+    val nextObjs = _uiState.value.pageObjects.copy(backgroundDecors = _uiState.value.pageObjects.backgroundDecors + decor)
+    _uiState.update { it.copy(editLayerMode = EditorEditLayerMode.BACKGROUND, selectedBackgroundDecorId = decor.id) }
+    updateAndPersistObjects(page.id, nextObjs)
+  }
+
+  fun updateCurrentPagePaperStyle(
+    backgroundColorHex: Long? = _uiState.value.currentPage?.backgroundColorHex,
+    paperGradientEndHex: Long? = _uiState.value.currentPage?.paperGradientEndHex,
+    clearGradient: Boolean = false,
+    paperGradientAngleDeg: Float? = null,
+    paperTexture: PaperTexture? = _uiState.value.currentPage?.paperTexture,
+    templateOverride: PaperTemplate? = _uiState.value.currentPage?.templateOverride,
+    showTemplateLines: Boolean? = null,
+    gridLineColorHex: Long? = _uiState.value.currentPage?.gridLineColorHex,
+    clearGridLineColor: Boolean = false,
+    gridLineAlpha: Float? = null,
+  ) {
+    val st = _uiState.value
+    val curPage = st.currentPage ?: return
+    val updatedPage = curPage.copy(
+      backgroundColorHex = backgroundColorHex,
+      paperGradientEndHex = if (clearGradient) null else paperGradientEndHex,
+      paperGradientAngleDeg = paperGradientAngleDeg ?: curPage.paperGradientAngleDeg,
+      paperTexture = paperTexture,
+      templateOverride = templateOverride,
+      showTemplateLines = showTemplateLines ?: curPage.showTemplateLines,
+      gridLineColorHex = if (clearGridLineColor) null else gridLineColorHex,
+      gridLineAlpha = (gridLineAlpha ?: curPage.gridLineAlpha).coerceIn(0.08f, 1f),
+    )
+    val nextPages = st.pages.toMutableList().apply { set(st.currentPageIndex, updatedPage) }
+    _uiState.update { it.copy(pages = nextPages) }
+    persistDocument()
+  }
+
+  fun saveCurrentPageAsPaperPreset(name: String) {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    val meta = st.meta ?: return
+    val preset = PaperStylePreset(
+      name = name.trim().ifBlank { "マイ用紙 ${st.paperStylePresets.size + 1}" },
+      template = page.templateOverride ?: meta.template,
+      backgroundColorHex = page.backgroundColorHex ?: meta.paperBackgroundColorHex,
+      paperGradientEndHex = page.paperGradientEndHex,
+      paperGradientAngleDeg = page.paperGradientAngleDeg,
+      paperTexture = page.paperTexture ?: meta.paperTexture,
+      showTemplateLines = page.showTemplateLines,
+      gridLineColorHex = page.gridLineColorHex,
+      gridLineAlpha = page.gridLineAlpha,
+      customSvgTemplate = page.customSvgTemplate,
+      backgroundDecors = st.pageObjects.backgroundDecors.map { it.copy(id = UUID.randomUUID().toString()) },
+    )
+    val nextList = st.paperStylePresets + preset
+    _uiState.update { it.copy(paperStylePresets = nextList, statusMessage = "マイ用紙「${preset.name}」を保存しました") }
+    persistenceQueue.trySend { repository.savePaperStylePresets(nextList) }
+  }
+
+  fun applyPaperPresetToCurrentPage(preset: PaperStylePreset) {
+    val st = _uiState.value
+    val curPage = st.currentPage ?: return
+    val updatedPage = curPage.copy(
+      templateOverride = preset.template,
+      backgroundColorHex = preset.backgroundColorHex,
+      paperGradientEndHex = preset.paperGradientEndHex,
+      paperGradientAngleDeg = preset.paperGradientAngleDeg,
+      paperTexture = preset.paperTexture,
+      showTemplateLines = preset.showTemplateLines,
+      gridLineColorHex = preset.gridLineColorHex,
+      gridLineAlpha = preset.gridLineAlpha,
+      customSvgTemplate = preset.customSvgTemplate,
+    )
+    val nextPages = st.pages.toMutableList().apply { set(st.currentPageIndex, updatedPage) }
+    val copiedDecors = preset.backgroundDecors.map { it.copy(id = UUID.randomUUID().toString()) }
+    val nextObjs = st.pageObjects.copy(backgroundDecors = copiedDecors)
+    _uiState.update { it.copy(pages = nextPages, statusMessage = "マイ用紙「${preset.name}」をこのページへ適用しました") }
+    updateAndPersistObjects(curPage.id, nextObjs)
+  }
+
+  fun insertPageWithPaperPreset(preset: PaperStylePreset, afterCurrent: Boolean = true) {
+    val state = _uiState.value
+    val meta = state.meta
+    val baseW = if (meta?.paperOrientation == com.mynote.app.data.PaperOrientation.LANDSCAPE) {
+      meta.paperSize.heightDp
+    } else {
+      meta?.paperSize?.widthDp ?: PageMeta.DEFAULT_PAGE_WIDTH_DP
+    }
+    val baseH = if (meta?.paperOrientation == com.mynote.app.data.PaperOrientation.LANDSCAPE) {
+      meta.paperSize.widthDp
+    } else {
+      meta?.paperSize?.heightDp ?: PageMeta.DEFAULT_PAGE_HEIGHT_DP
+    }
+    val newPage = PageMeta(
+      id = UUID.randomUUID().toString(),
+      widthDp = baseW,
+      heightDp = baseH,
+      templateOverride = preset.template,
+      backgroundColorHex = preset.backgroundColorHex,
+      paperGradientEndHex = preset.paperGradientEndHex,
+      paperGradientAngleDeg = preset.paperGradientAngleDeg,
+      paperTexture = preset.paperTexture,
+      showTemplateLines = preset.showTemplateLines,
+      gridLineColorHex = preset.gridLineColorHex,
+      gridLineAlpha = preset.gridLineAlpha,
+      customSvgTemplate = preset.customSvgTemplate,
+      layers = listOf(LayerMeta(name = "レイヤー 1")),
+    )
+    val insertIndex = if (afterCurrent) (state.currentPageIndex + 1).coerceAtMost(state.pages.size) else state.currentPageIndex
+    val updatedPages = state.pages.toMutableList().apply { add(insertIndex, newPage) }
+    val layerId = newPage.layers.first().id
+    val emptyStrokes = mapOf(layerId to emptyList<TimedStroke>())
+    val presetObjects = PageObjects(
+      backgroundDecors = preset.backgroundDecors.map { it.copy(id = UUID.randomUUID().toString()) },
+    )
+    _uiState.update {
+      it.copy(
+        pages = updatedPages,
+        currentPageIndex = insertIndex,
+        activeLayerId = layerId,
+        layerStrokes = emptyStrokes,
+        stripLayerStrokes = it.stripLayerStrokes + (newPage.id to emptyStrokes),
+        pageObjects = presetObjects,
+        stripPageObjects = it.stripPageObjects + (newPage.id to presetObjects),
+        pdfBitmap = null,
+        statusMessage = "P.${insertIndex + 1} にマイ用紙「${preset.name}」を追加しました",
+      )
+    }
+    clearLassoSelection()
+    resetPageHistory(newPage, layerId, emptyStrokes, presetObjects)
+    persistenceQueue.trySend {
+      repository.savePageObjects(notebookId, newPage.id, presetObjects)
+      snapshotCurrentDocument()?.let { repository.saveNotebookDocument(it) }
+    }
+  }
+
+  fun deletePaperPreset(presetId: String) {
+    val next = _uiState.value.paperStylePresets.filterNot { it.id == presetId }
+    _uiState.update { it.copy(paperStylePresets = next, statusMessage = "マイ用紙を削除しました") }
+    persistenceQueue.trySend { repository.savePaperStylePresets(next) }
   }
 
   fun deleteBackgroundDecor(id: String) {

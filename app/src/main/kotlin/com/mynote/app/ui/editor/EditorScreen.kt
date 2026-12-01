@@ -19,6 +19,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -69,6 +70,7 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenWith
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.TextFields
@@ -136,6 +138,7 @@ import com.mynote.app.data.NormalizedPoint
 import com.mynote.app.data.NotebookMode
 import com.mynote.app.data.NotebookRepository
 import com.mynote.app.data.PageLayoutMode
+import com.mynote.app.data.PaperStylePreset
 import com.mynote.app.data.PaperTemplate
 import com.mynote.app.data.PenCaseProfile
 import com.mynote.app.data.PenSlot
@@ -263,6 +266,7 @@ private fun SingleEditorPane(
   var showTimelapseSheet by remember { mutableStateOf(false) }
   var showMoreMenuSheet by remember { mutableStateOf(false) }
   var showSplitPicker by remember { mutableStateOf(false) }
+  var showPaperStudioSheet by remember { mutableStateOf(false) }
   var mirrorPresentation by remember { mutableStateOf<ExternalMirrorPresentation?>(null) }
 
   DisposableEffect(Unit) {
@@ -570,6 +574,9 @@ private fun SingleEditorPane(
     uiState.pages,
     stripMetrics,
     uiState.stripPdfBitmaps,
+    uiState.stripPageObjects,
+    uiState.pageObjects,
+    uiState.currentPageIndex,
     meta,
   ) {
     if (!isVerticalStrip) {
@@ -578,6 +585,7 @@ private fun SingleEditorPane(
       uiState.visibleStripRange.mapNotNull { idx ->
         val p = uiState.pages.getOrNull(idx) ?: return@mapNotNull null
         val m = stripMetrics.getOrNull(idx) ?: return@mapNotNull null
+        val pObjs = if (idx == uiState.currentPageIndex) uiState.pageObjects else uiState.stripPageObjects[p.id]
         StripSheetRenderItem(
           pageId = p.id,
           topYDp = m.topYDp,
@@ -589,6 +597,12 @@ private fun SingleEditorPane(
           paperBackgroundColorHex = p.backgroundColorHex ?: meta.paperBackgroundColorHex,
           paperTexture = p.paperTexture ?: meta.paperTexture,
           customSvgTemplate = p.customSvgTemplate,
+          paperGradientEndHex = p.paperGradientEndHex,
+          paperGradientAngleDeg = p.paperGradientAngleDeg,
+          showTemplateLines = p.showTemplateLines,
+          gridLineColorHex = p.gridLineColorHex,
+          gridLineAlpha = p.gridLineAlpha,
+          backgroundDecors = pObjs?.backgroundDecors.orEmpty(),
         )
       }
     }
@@ -711,6 +725,13 @@ private fun SingleEditorPane(
                   paperBackgroundColorHex = effectiveBgHex,
                   paperTexture = effectiveTexture,
                   customSvgTemplate = page.customSvgTemplate,
+                  paperGradientEndHex = page.paperGradientEndHex,
+                  paperGradientAngleDeg = page.paperGradientAngleDeg,
+                  showTemplateLines = page.showTemplateLines,
+                  gridLineColorHex = page.gridLineColorHex,
+                  gridLineAlpha = page.gridLineAlpha,
+                  backgroundDecors = uiState.pageObjects.backgroundDecors,
+                  resolveMediaFile = { fn -> repository.getMediaFile(notebookId, fn) },
                 )
               }
               Box(modifier = Modifier.width(3.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
@@ -727,6 +748,13 @@ private fun SingleEditorPane(
                   paperBackgroundColorHex = cmpPage.backgroundColorHex ?: meta.paperBackgroundColorHex,
                   paperTexture = cmpPage.paperTexture ?: meta.paperTexture,
                   customSvgTemplate = cmpPage.customSvgTemplate,
+                  paperGradientEndHex = cmpPage.paperGradientEndHex,
+                  paperGradientAngleDeg = cmpPage.paperGradientAngleDeg,
+                  showTemplateLines = cmpPage.showTemplateLines,
+                  gridLineColorHex = cmpPage.gridLineColorHex,
+                  gridLineAlpha = cmpPage.gridLineAlpha,
+                  backgroundDecors = uiState.stripPageObjects[cmpPage.id]?.backgroundDecors.orEmpty(),
+                  resolveMediaFile = { fn -> repository.getMediaFile(notebookId, fn) },
                 )
                 Surface(
                   shape = RoundedCornerShape(12.dp),
@@ -761,6 +789,13 @@ private fun SingleEditorPane(
                   paperBackgroundColorHex = effectiveBgHex,
                   paperTexture = effectiveTexture,
                   customSvgTemplate = page.customSvgTemplate,
+                  paperGradientEndHex = page.paperGradientEndHex,
+                  paperGradientAngleDeg = page.paperGradientAngleDeg,
+                  showTemplateLines = page.showTemplateLines,
+                  gridLineColorHex = page.gridLineColorHex,
+                  gridLineAlpha = page.gridLineAlpha,
+                  backgroundDecors = uiState.pageObjects.backgroundDecors,
+                  resolveMediaFile = { fn -> repository.getMediaFile(notebookId, fn) },
                 )
               }
               Box(modifier = Modifier.height(3.dp).fillMaxWidth().background(MaterialTheme.colorScheme.outlineVariant))
@@ -777,6 +812,13 @@ private fun SingleEditorPane(
                   paperBackgroundColorHex = cmpPage.backgroundColorHex ?: meta.paperBackgroundColorHex,
                   paperTexture = cmpPage.paperTexture ?: meta.paperTexture,
                   customSvgTemplate = cmpPage.customSvgTemplate,
+                  paperGradientEndHex = cmpPage.paperGradientEndHex,
+                  paperGradientAngleDeg = cmpPage.paperGradientAngleDeg,
+                  showTemplateLines = cmpPage.showTemplateLines,
+                  gridLineColorHex = cmpPage.gridLineColorHex,
+                  gridLineAlpha = cmpPage.gridLineAlpha,
+                  backgroundDecors = uiState.stripPageObjects[cmpPage.id]?.backgroundDecors.orEmpty(),
+                  resolveMediaFile = { fn -> repository.getMediaFile(notebookId, fn) },
                 )
                 Surface(
                   shape = RoundedCornerShape(12.dp),
@@ -842,6 +884,13 @@ private fun SingleEditorPane(
                       paperBackgroundColorHex = gp.backgroundColorHex ?: meta.paperBackgroundColorHex,
                       paperTexture = gp.paperTexture ?: meta.paperTexture,
                       customSvgTemplate = gp.customSvgTemplate,
+                      paperGradientEndHex = gp.paperGradientEndHex,
+                      paperGradientAngleDeg = gp.paperGradientAngleDeg,
+                      showTemplateLines = gp.showTemplateLines,
+                      gridLineColorHex = gp.gridLineColorHex,
+                      gridLineAlpha = gp.gridLineAlpha,
+                      backgroundDecors = if (gp.id == page.id) uiState.pageObjects.backgroundDecors else uiState.stripPageObjects[gp.id]?.backgroundDecors.orEmpty(),
+                      resolveMediaFile = { fn -> repository.getMediaFile(notebookId, fn) },
                     )
                     Surface(
                       color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
@@ -868,6 +917,7 @@ private fun SingleEditorPane(
           visibleSheets = visibleSheets,
           camera = uiState.camera,
           smartInversion = uiState.smartInversion,
+          resolveMediaFile = { fn -> repository.getMediaFile(notebookId, fn) },
         )
       } else if (uiState.pageLayoutMode == PageLayoutMode.TWO_PAGE_SPREAD && meta.mode == NotebookMode.PAGED) {
         val nextPage = uiState.pages.getOrNull(uiState.currentPageIndex + 1)
@@ -885,6 +935,13 @@ private fun SingleEditorPane(
               paperBackgroundColorHex = effectiveBgHex,
               paperTexture = effectiveTexture,
               customSvgTemplate = page.customSvgTemplate,
+              paperGradientEndHex = page.paperGradientEndHex,
+              paperGradientAngleDeg = page.paperGradientAngleDeg,
+              showTemplateLines = page.showTemplateLines,
+              gridLineColorHex = page.gridLineColorHex,
+              gridLineAlpha = page.gridLineAlpha,
+              backgroundDecors = uiState.pageObjects.backgroundDecors,
+              resolveMediaFile = { fn -> repository.getMediaFile(notebookId, fn) },
             )
           }
           if (nextPage != null) {
@@ -906,6 +963,13 @@ private fun SingleEditorPane(
                 paperBackgroundColorHex = nextPage.backgroundColorHex ?: meta.paperBackgroundColorHex,
                 paperTexture = nextPage.paperTexture ?: meta.paperTexture,
                 customSvgTemplate = nextPage.customSvgTemplate,
+                paperGradientEndHex = nextPage.paperGradientEndHex,
+                paperGradientAngleDeg = nextPage.paperGradientAngleDeg,
+                showTemplateLines = nextPage.showTemplateLines,
+                gridLineColorHex = nextPage.gridLineColorHex,
+                gridLineAlpha = nextPage.gridLineAlpha,
+                backgroundDecors = uiState.stripPageObjects[nextPage.id]?.backgroundDecors.orEmpty(),
+                resolveMediaFile = { fn -> repository.getMediaFile(notebookId, fn) },
               )
             }
           }
@@ -923,6 +987,13 @@ private fun SingleEditorPane(
           paperBackgroundColorHex = effectiveBgHex,
           paperTexture = effectiveTexture,
           customSvgTemplate = page.customSvgTemplate,
+          paperGradientEndHex = page.paperGradientEndHex,
+          paperGradientAngleDeg = page.paperGradientAngleDeg,
+          showTemplateLines = page.showTemplateLines,
+          gridLineColorHex = page.gridLineColorHex,
+          gridLineAlpha = page.gridLineAlpha,
+          backgroundDecors = uiState.pageObjects.backgroundDecors,
+          resolveMediaFile = { fn -> repository.getMediaFile(notebookId, fn) },
         )
       }
 
@@ -1043,6 +1114,8 @@ private fun SingleEditorPane(
               onResizeBackgroundDecor = viewModel::resizeBackgroundDecor,
               onUpdateBackgroundDecorOpacity = viewModel::updateBackgroundDecorOpacity,
               onToggleBackgroundDecorClip = viewModel::toggleBackgroundDecorClip,
+              onRotateBackgroundDecor = viewModel::rotateBackgroundDecor,
+              onToggleBackgroundDecorTint = viewModel::toggleBackgroundDecorTint,
               onDeleteBackgroundDecor = viewModel::deleteBackgroundDecor,
               onEditShapeLabel = { editingShapeLabel = it },
               onGradeTape = viewModel::gradeTapeOnCurrentPage,
@@ -1123,6 +1196,8 @@ private fun SingleEditorPane(
           onResizeBackgroundDecor = viewModel::resizeBackgroundDecor,
           onUpdateBackgroundDecorOpacity = viewModel::updateBackgroundDecorOpacity,
           onToggleBackgroundDecorClip = viewModel::toggleBackgroundDecorClip,
+          onRotateBackgroundDecor = viewModel::rotateBackgroundDecor,
+          onToggleBackgroundDecorTint = viewModel::toggleBackgroundDecorTint,
           onDeleteBackgroundDecor = viewModel::deleteBackgroundDecor,
           onEditShapeLabel = { editingShapeLabel = it },
           onGradeTape = viewModel::gradeTapeOnCurrentPage,
@@ -1266,6 +1341,9 @@ private fun SingleEditorPane(
             onToggleEyeCare = viewModel::toggleEyeCareFilter,
             onToggleReadingRuler = viewModel::toggleReadingRuler,
             onInsertBgDecorImage = { bgDecorImageLauncher.launch(arrayOf("image/*", "image/svg+xml")) },
+            onOpenPaperStudio = { showPaperStudioSheet = true },
+            paperStylePresets = uiState.paperStylePresets,
+            onInsertPaperPreset = viewModel::insertPageWithPaperPreset,
             onOpenMoreMenu = { showMoreMenuSheet = true },
           )
 
@@ -1324,6 +1402,46 @@ private fun SingleEditorPane(
               onToggleEditLayerMode = viewModel::toggleEditLayerMode,
               onSelectTool = viewModel::selectTool,
             )
+          }
+
+          if (uiState.editLayerMode == EditorEditLayerMode.BACKGROUND && meta.mode != NotebookMode.DOCUMENT && !uiState.isReadingMode) {
+            Surface(
+              shape = RoundedCornerShape(16.dp),
+              color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.96f),
+              tonalElevation = 4.dp,
+              shadowElevation = 4.dp,
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+              ) {
+                Icon(
+                  Icons.Default.Palette,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                  modifier = Modifier.size(16.dp),
+                )
+                Text(
+                  "背景をデコるモード中（通常筆記時は自動ロック）",
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = FontWeight.SemiBold,
+                  color = MaterialTheme.colorScheme.onTertiaryContainer,
+                )
+                TextButton(
+                  onClick = { showPaperStudioSheet = true },
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                  Text("スタジオ")
+                }
+                FilledTonalButton(
+                  onClick = { viewModel.setEditLayerMode(EditorEditLayerMode.CONTENT) },
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                ) {
+                  Text("完了してロック")
+                }
+              }
+            }
           }
         }
       }
@@ -1711,6 +1829,34 @@ private fun SingleEditorPane(
       onDismiss = { showColorPickerSheet = false },
       onColorSelected = { chosenHex -> viewModel.addAndSelectColor(chosenHex) },
       onApplyHarmonyPalette = { colors -> viewModel.applyHarmonyPalette(colors) },
+    )
+  }
+
+  if (showPaperStudioSheet) {
+    PaperBackgroundStudioSheet(
+      meta = meta,
+      currentPage = page,
+      editLayerMode = uiState.editLayerMode,
+      backgroundDecors = uiState.pageObjects.backgroundDecors,
+      selectedDecorId = uiState.selectedBackgroundDecorId,
+      savedPresets = uiState.paperStylePresets,
+      onUpdatePagePaperStyle = viewModel::updateCurrentPagePaperStyle,
+      onSetEditLayerMode = viewModel::setEditLayerMode,
+      onAddDecoSvg = { svg, w, h -> viewModel.addBackgroundDecorSvg(svg, w, h) },
+      onPickDecoImage = { bgDecorImageLauncher.launch(arrayOf("image/*", "image/svg+xml")) },
+      onAddWatermarkText = viewModel::addBackgroundWatermarkText,
+      onSelectDecor = viewModel::selectBackgroundDecor,
+      onUpdateDecorOpacity = viewModel::updateBackgroundDecorOpacity,
+      onSetDecorRotation = viewModel::setBackgroundDecorRotation,
+      onSetDecorTint = viewModel::setBackgroundDecorTint,
+      onResizeDecor = viewModel::resizeBackgroundDecor,
+      onToggleDecorClip = viewModel::toggleBackgroundDecorClip,
+      onDeleteDecor = viewModel::deleteBackgroundDecor,
+      onSavePreset = viewModel::saveCurrentPageAsPaperPreset,
+      onApplyPreset = viewModel::applyPaperPresetToCurrentPage,
+      onInsertPresetPage = viewModel::insertPageWithPaperPreset,
+      onDeletePreset = viewModel::deletePaperPreset,
+      onDismiss = { showPaperStudioSheet = false },
     )
   }
 
@@ -2109,6 +2255,9 @@ private fun EditorTopBar(
   onToggleEyeCare: () -> Unit = {},
   onToggleReadingRuler: () -> Unit = {},
   onInsertBgDecorImage: () -> Unit = {},
+  onOpenPaperStudio: () -> Unit = {},
+  paperStylePresets: List<PaperStylePreset> = emptyList(),
+  onInsertPaperPreset: (PaperStylePreset) -> Unit = {},
   onOpenMoreMenu: () -> Unit,
 ) {
   var showPageInsertMenu by remember { mutableStateOf(false) }
@@ -2199,6 +2348,16 @@ private fun EditorTopBar(
               text = { Text("ページ一覧・並び替え") },
               onClick = { showPageInsertMenu = false; onOpenPageOverview() },
             )
+            if (paperStylePresets.isNotEmpty()) {
+              HorizontalDivider()
+              paperStylePresets.forEach { preset ->
+                DropdownMenuItem(
+                  leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                  text = { Text("マイ用紙で追加: ${preset.name}") },
+                  onClick = { showPageInsertMenu = false; onInsertPaperPreset(preset) },
+                )
+              }
+            }
           }
         }
         IconButton(onClick = onNextPage, enabled = pageIndex < pageCount - 1, modifier = Modifier.size(34.dp)) {
@@ -2239,6 +2398,11 @@ private fun EditorTopBar(
             onClick = { showWorkspacePanelsMenu = false; onToggleLiveCaption() },
           )
           DropdownMenuItem(
+            leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null) },
+            text = { Text("用紙下地・背景スタジオ") },
+            onClick = { showWorkspacePanelsMenu = false; onOpenPaperStudio() },
+          )
+          DropdownMenuItem(
             text = { Text("背景デコ画像を追加") },
             onClick = { showWorkspacePanelsMenu = false; onInsertBgDecorImage() },
           )
@@ -2267,6 +2431,12 @@ private fun EditorTopBar(
 
       IconButton(onClick = onOpenAiAgent) {
         Icon(Icons.Default.AutoAwesome, contentDescription = "AI操作アシスタント", tint = MaterialTheme.colorScheme.primary)
+      }
+
+      if (mode != NotebookMode.DOCUMENT) {
+        IconButton(onClick = onOpenPaperStudio) {
+          Icon(Icons.Default.Palette, contentDescription = "用紙下地・背景スタジオ")
+        }
       }
 
       if (!hasPdf && mode != NotebookMode.DOCUMENT) {

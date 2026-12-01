@@ -362,4 +362,99 @@ class FileNotebookRepositoryTest {
     assertTrue(exportedMd.contains("# 第1章"))
     assertTrue(exportedMd.contains("- [x] 実験確認"))
   }
+
+  @Test
+  fun v3_1Features_paperStylePresets_perPageGradient_and_decorLockMetadata() = runTest {
+    val repo = FileNotebookRepository(tempFolder.newFolder("mynote_v3_1_features"))
+
+    val presetDecor = BackgroundDecorItem(
+      x = 120f,
+      y = 240f,
+      widthDp = 180f,
+      heightDp = 90f,
+      opacity = 0.25f,
+      clipToPageBounds = true,
+      svgContent = "<svg viewBox='0 0 24 24'><circle cx='12' cy='12' r='10'/></svg>",
+      textWatermark = "CONFIDENTIAL",
+      rotationDegrees = -15f,
+      useTint = true,
+      tintColorHex = 0xFF1E88E5,
+    )
+    val preset = PaperStylePreset(
+      id = "preset_morning_sky",
+      name = "朝焼け方眼",
+      template = PaperTemplate.GRID,
+      backgroundColorHex = 0xFFFFF8E1,
+      paperGradientEndHex = 0xFFE3F2FD,
+      paperGradientAngleDeg = 135f,
+      paperTexture = PaperTexture.PAPER_GRAIN,
+      showTemplateLines = true,
+      gridLineColorHex = 0xFF3949AB,
+      gridLineAlpha = 0.45f,
+      backgroundDecors = listOf(presetDecor),
+    )
+    repo.savePaperStylePresets(listOf(preset))
+    val loadedPresets = repo.loadPaperStylePresets()
+    assertEquals(1, loadedPresets.size)
+    val restoredPreset = loadedPresets.first()
+    assertEquals("朝焼け方眼", restoredPreset.name)
+    assertEquals(0xFFE3F2FD, restoredPreset.paperGradientEndHex)
+    assertEquals(135f, restoredPreset.paperGradientAngleDeg, 1e-3f)
+    assertEquals(PaperTexture.PAPER_GRAIN, restoredPreset.paperTexture)
+    assertTrue(restoredPreset.showTemplateLines)
+    assertEquals(0xFF3949AB, restoredPreset.gridLineColorHex)
+    assertEquals(0.45f, restoredPreset.gridLineAlpha, 1e-3f)
+    assertEquals(1, restoredPreset.backgroundDecors.size)
+    assertEquals("CONFIDENTIAL", restoredPreset.backgroundDecors.first().textWatermark)
+    assertEquals(-15f, restoredPreset.backgroundDecors.first().rotationDegrees, 1e-3f)
+    assertTrue(restoredPreset.backgroundDecors.first().useTint)
+    assertEquals(0xFF1E88E5, restoredPreset.backgroundDecors.first().tintColorHex)
+
+    val meta = repo.createNotebook("用紙デザイン検証", NotebookMode.PAGED, PaperTemplate.RULED, 0xFF3949AB)
+    val doc = repo.loadNotebookDocument(meta.id)!!
+    val page1 = doc.pages.first().copy(
+      templateOverride = PaperTemplate.GRID,
+      backgroundColorHex = 0xFFFFF8E1,
+      paperGradientEndHex = 0xFFFCE4EC,
+      paperGradientAngleDeg = 90f,
+      showTemplateLines = true,
+      gridLineColorHex = 0xFF00897B,
+      gridLineAlpha = 0.6f,
+    )
+    val page2 = PageMeta(
+      templateOverride = PaperTemplate.BLANK,
+      backgroundColorHex = 0xFF263238,
+      paperGradientEndHex = null,
+      paperGradientAngleDeg = 0f,
+      paperTexture = PaperTexture.CHALKBOARD,
+      showTemplateLines = false,
+      gridLineColorHex = null,
+      gridLineAlpha = 1f,
+    )
+    repo.saveNotebookDocument(doc.copy(pages = listOf(page1, page2)))
+
+    val reloadedDoc = repo.loadNotebookDocument(meta.id)!!
+    assertEquals(2, reloadedDoc.pages.size)
+    val p1 = reloadedDoc.pages[0]
+    val p2 = reloadedDoc.pages[1]
+    assertEquals(0xFFFCE4EC, p1.paperGradientEndHex)
+    assertEquals(90f, p1.paperGradientAngleDeg, 1e-3f)
+    assertTrue(p1.showTemplateLines)
+    assertEquals(0xFF00897B, p1.gridLineColorHex)
+    assertEquals(0.6f, p1.gridLineAlpha, 1e-3f)
+
+    assertEquals(0xFF263238, p2.backgroundColorHex)
+    assertNull(p2.paperGradientEndHex)
+    assertFalse(p2.showTemplateLines)
+    assertEquals(PaperTexture.CHALKBOARD, p2.paperTexture)
+
+    repo.savePageObjects(meta.id, p1.id, PageObjects(backgroundDecors = listOf(presetDecor)))
+    val p1Objects = repo.loadPageObjects(meta.id, p1.id)
+    assertEquals(1, p1Objects.backgroundDecors.size)
+    val d1 = p1Objects.backgroundDecors.first()
+    assertEquals("CONFIDENTIAL", d1.textWatermark)
+    assertEquals(-15f, d1.rotationDegrees, 1e-3f)
+    assertTrue(d1.useTint)
+    assertTrue(d1.clipToPageBounds)
+  }
 }

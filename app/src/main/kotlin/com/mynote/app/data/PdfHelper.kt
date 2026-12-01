@@ -5,12 +5,14 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
@@ -654,9 +656,53 @@ object PdfHelper {
       effectiveTemplate.isDark -> Color.rgb(29, 32, 38)
       else -> bgHex.toInt()
     }
-    canvas.drawColor(paperBgColor)
+    val gradEnd = page.paperGradientEndHex
+    if (includeBackground && gradEnd != null && texture != PaperTexture.CHALKBOARD && !effectiveTemplate.isDark) {
+      val ep = PaperGradientMath.endpoints(page.paperGradientAngleDeg, 0f, 0f, wPx, hPx)
+      val gradPaint = Paint().apply {
+        shader = LinearGradient(
+          ep.startX,
+          ep.startY,
+          ep.endX,
+          ep.endY,
+          bgHex.toInt(),
+          gradEnd.toInt(),
+          Shader.TileMode.CLAMP,
+        )
+      }
+      canvas.drawRect(0f, 0f, wPx, hPx, gradPaint)
+    } else {
+      canvas.drawColor(paperBgColor)
+    }
 
     if (includeBackground) {
+      if (texture == PaperTexture.PAPER_GRAIN || texture == PaperTexture.CRAFT) {
+        val grainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(9, 0, 0, 0) }
+        val step = 28f * scalePxPerDp
+        if (step >= 8f) {
+          var gy = 0f
+          var toggle = false
+          while (gy < hPx) {
+            var gx = if (toggle) step * 0.5f else 0f
+            while (gx < wPx) {
+              canvas.drawCircle(gx, gy, 1.2f * scalePxPerDp, grainPaint)
+              gx += step
+            }
+            toggle = !toggle
+            gy += step
+          }
+        }
+      }
+
+      // Layer 3: Clipped Background Decors beneath template lines and ink
+      BackgroundDecorRenderer.drawToCanvas(
+        canvas = canvas,
+        decors = objects.backgroundDecors,
+        scalePxPerDp = scalePxPerDp,
+        resolveMediaFile = { fn -> repository.getMediaFile(notebookId, fn) },
+        pageBoundsPx = RectF(0f, 0f, wPx, hPx),
+      )
+
       val pdfIdx = page.pdfPageIndex
       if ((meta.hasPdf || page.pdfSourceFileName != null) && pdfIdx != null) {
         val resolved = resolvePagePdfSource(context, repository, notebookId, page, objects)
@@ -683,8 +729,17 @@ object PdfHelper {
         }
       } else if (!page.customSvgTemplate.isNullOrBlank()) {
         SvgRenderer.renderToCanvas(canvas, page.customSvgTemplate, RectF(0f, 0f, wPx, hPx))
-      } else {
-        drawTemplateLines(canvas, effectiveTemplate, isDarkBg, wPx, hPx, scalePxPerDp)
+      } else if (page.showTemplateLines) {
+        drawTemplateLines(
+          canvas = canvas,
+          template = effectiveTemplate,
+          isDark = isDarkBg,
+          wPx = wPx,
+          hPx = hPx,
+          scale = scalePxPerDp,
+          customLineColorHex = page.gridLineColorHex,
+          lineAlpha = page.gridLineAlpha,
+        )
       }
     }
 
@@ -698,6 +753,7 @@ object PdfHelper {
       isDarkBg = isDarkBg,
       includeTapes = includeTapes,
       allowSaveLayer = allowSaveLayer,
+      drawBackgroundDecorsFallback = !includeBackground,
     )
   }
 
@@ -711,10 +767,19 @@ object PdfHelper {
     isDarkBg: Boolean,
     includeTapes: Boolean,
     allowSaveLayer: Boolean,
+    drawBackgroundDecorsFallback: Boolean = false,
   ) {
     val wPx = page.totalWidthDp * scalePxPerDp
     val hPx = page.totalHeightDp * scalePxPerDp
-    drawBackgroundDecors(canvas, repository, notebookId, objects.backgroundDecors, wPx, hPx, scalePxPerDp)
+    if (drawBackgroundDecorsFallback) {
+      BackgroundDecorRenderer.drawToCanvas(
+        canvas = canvas,
+        decors = objects.backgroundDecors,
+        scalePxPerDp = scalePxPerDp,
+        resolveMediaFile = { fn -> repository.getMediaFile(notebookId, fn) },
+        pageBoundsPx = RectF(0f, 0f, wPx, hPx),
+      )
+    }
     val renderer = CanvasStrokeRenderer.create()
     val strokeMatrix = Matrix().apply { setScale(scalePxPerDp, scalePxPerDp) }
     val multiplyPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY) }
@@ -772,10 +837,15 @@ object PdfHelper {
     wPx: Float,
     hPx: Float,
     scale: Float,
+    customLineColorHex: Long? = null,
+    lineAlpha: Float = 1f,
   ) {
     if (template == PaperTemplate.BLANK) return
+    val baseRgb = customLineColorHex?.toInt()
+      ?: if (isDark) Color.argb(120, 180, 195, 210) else Color.rgb(210, 218, 228)
+    val effectiveAlpha = ((Color.alpha(baseRgb) * lineAlpha.coerceIn(0.05f, 1f)).roundToInt()).coerceIn(12, 255)
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = if (isDark) Color.argb(120, 180, 195, 210) else Color.rgb(210, 218, 228)
+      color = Color.argb(effectiveAlpha, Color.red(baseRgb), Color.green(baseRgb), Color.blue(baseRgb))
       strokeWidth = 1f * scale.coerceIn(0.8f, 1.8f)
     }
     val accent = Paint(paint).apply {
@@ -840,56 +910,6 @@ object PdfHelper {
         }
       }
       PaperTemplate.BLANK -> Unit
-    }
-  }
-
-  private fun drawBackgroundDecors(
-    canvas: Canvas,
-    repository: NotebookRepository,
-    notebookId: String,
-    decors: List<BackgroundDecorItem>,
-    wPx: Float,
-    hPx: Float,
-    scale: Float,
-  ) {
-    if (decors.isEmpty()) return
-    for (decor in decors) {
-      val dst = RectF(
-        decor.x * scale,
-        decor.y * scale,
-        (decor.x + decor.widthDp) * scale,
-        (decor.y + decor.heightDp) * scale,
-      )
-      canvas.withSave {
-        if (decor.clipToPageBounds) {
-          clipRect(0f, 0f, wPx, hPx)
-        }
-        val svgInline = decor.svgContent
-        if (svgInline.isNotBlank()) {
-          val saveAlpha = if (decor.opacity < 0.99f) {
-            saveLayerAlpha(dst, (decor.opacity * 255).roundToInt().coerceIn(10, 255))
-          } else {
-            -1
-          }
-          try {
-            SvgRenderer.renderToCanvas(this, svgInline, dst)
-          } finally {
-            if (saveAlpha >= 0) restoreToCount(saveAlpha)
-          }
-        } else if (!decor.fileName.isNullOrBlank()) {
-          val file = repository.getMediaFile(notebookId, decor.fileName)
-          if (file.exists()) {
-            val bmp = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
-            if (bmp != null) {
-              val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-                alpha = (decor.opacity * 255).roundToInt().coerceIn(10, 255)
-              }
-              drawBitmap(bmp, null, dst, paint)
-              bmp.recycle()
-            }
-          }
-        }
-      }
     }
   }
 

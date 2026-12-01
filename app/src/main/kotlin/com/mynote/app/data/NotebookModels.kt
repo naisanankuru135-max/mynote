@@ -225,7 +225,12 @@ data class PageMeta(
   val layers: List<LayerMeta> = listOf(LayerMeta(name = "レイヤー 1")),
   val templateOverride: PaperTemplate? = null,
   val backgroundColorHex: Long? = null,
+  val paperGradientEndHex: Long? = null,
+  val paperGradientAngleDeg: Float = 135f,
   val paperTexture: PaperTexture? = null,
+  val showTemplateLines: Boolean = true,
+  val gridLineColorHex: Long? = null,
+  val gridLineAlpha: Float = 1f,
   val customSvgTemplate: String? = null,
   val pdfSourceFileName: String? = null,
   val recognizedHandwritingText: String = "",
@@ -351,13 +356,32 @@ data class BackgroundDecorItem(
   val id: String = UUID.randomUUID().toString(),
   val svgContent: String = "",
   val fileName: String? = null,
+  val textWatermark: String? = null,
   val x: Float = 20f,
   val y: Float = 20f,
   val widthDp: Float = 240f,
   val heightDp: Float = 240f,
+  val rotationDegrees: Float = 0f,
   val opacity: Float = 0.28f,
+  val useTint: Boolean = false,
   val tintColorHex: Long = 0xFF334155L,
   val clipToPageBounds: Boolean = true,
+)
+
+@Serializable
+data class PaperStylePreset(
+  val id: String = UUID.randomUUID().toString(),
+  val name: String,
+  val template: PaperTemplate = PaperTemplate.GRID,
+  val backgroundColorHex: Long = 0xFFFFFEFBL,
+  val paperGradientEndHex: Long? = null,
+  val paperGradientAngleDeg: Float = 135f,
+  val paperTexture: PaperTexture = PaperTexture.PLAIN,
+  val showTemplateLines: Boolean = true,
+  val gridLineColorHex: Long? = null,
+  val gridLineAlpha: Float = 1f,
+  val customSvgTemplate: String? = null,
+  val backgroundDecors: List<BackgroundDecorItem> = emptyList(),
 )
 
 /**
