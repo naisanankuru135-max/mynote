@@ -164,7 +164,8 @@ fun EditorScreen(
   val density = LocalDensity.current.density
   val isLandscape = (LocalWindowInfo.current.containerSize.width / density) >= 720f
 
-  if (splitSecondaryNotebookId != null) {
+  val secondaryId = splitSecondaryNotebookId
+  if (secondaryId != null) {
     if (isLandscape) {
       Row(modifier = modifier.fillMaxSize()) {
         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -180,7 +181,7 @@ fun EditorScreen(
         Box(modifier = Modifier.width(2.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
           SingleEditorPane(
-            notebookId = splitSecondaryNotebookId!!,
+            notebookId = secondaryId,
             initialPageIndex = 0,
             repository = repository,
             onBack = { splitSecondaryNotebookId = null },
@@ -204,7 +205,7 @@ fun EditorScreen(
         Box(modifier = Modifier.height(2.dp).fillMaxWidth().background(MaterialTheme.colorScheme.outlineVariant))
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
           SingleEditorPane(
-            notebookId = splitSecondaryNotebookId!!,
+            notebookId = secondaryId,
             initialPageIndex = 0,
             repository = repository,
             onBack = { splitSecondaryNotebookId = null },
@@ -705,8 +706,8 @@ private fun SingleEditorPane(
         )
       } else {
       // 1. Vector Paper / PDF / Infinite Canvas / Vertical Strip / 2-Page Spread / 4-Page Grid / Fold Compare
-      if (uiState.foldComparePageIndex != null && meta.mode == NotebookMode.PAGED) {
-        val cmpIdx = uiState.foldComparePageIndex!!
+      val cmpIdx = uiState.foldComparePageIndex
+      if (cmpIdx != null && meta.mode == NotebookMode.PAGED) {
         val cmpPage = uiState.pages.getOrNull(cmpIdx)
         val isLandscapeWindow = viewportSize.width >= viewportSize.height
         if (cmpPage != null) {
@@ -997,7 +998,43 @@ private fun SingleEditorPane(
         )
       }
 
-      // 2. Low-latency Multi-layer Ink Surface (supports finger touch modes, hover cursor, stylus eraser button, reverse audio seek)
+      // 2. Under-Ink Visual Objects Layer (images/SVGs, shapes, tables, text boxes — drawn below ink)
+      if (uiState.foldComparePageIndex == null && uiState.pageLayoutMode != PageLayoutMode.FOUR_PAGE_GRID) {
+        if (isVerticalStrip) {
+          uiState.visibleStripRange.forEach { idx ->
+            val stripPage = uiState.pages.getOrNull(idx) ?: return@forEach
+            val stripMetric = stripMetrics.getOrNull(idx) ?: return@forEach
+            val isCurrentStripPage = idx == uiState.currentPageIndex
+            val objs = if (isCurrentStripPage) uiState.pageObjects else uiState.stripPageObjects[stripPage.id] ?: com.mynote.app.data.PageObjects()
+            val tpl = stripPage.templateOverride ?: meta.template
+            val bgHex = stripPage.backgroundColorHex ?: meta.paperBackgroundColorHex
+            val tex = stripPage.paperTexture ?: meta.paperTexture
+            val isDark = uiState.smartInversion || tpl == PaperTemplate.DARK_GRID || tex == com.mynote.app.data.PaperTexture.CHALKBOARD ||
+              Color(bgHex).let { (0.299f * it.red + 0.587f * it.green + 0.114f * it.blue) < 0.47f }
+            key("under_${stripPage.id}") {
+              UnderInkObjectsLayer(
+                objects = objs,
+                camera = VerticalStripLayout.pageCameraFor(uiState.camera, stripMetric.topYDp, density),
+                isDarkSurface = isDark,
+                resolveMediaFile = { fn -> repository.getMediaFile(notebookId, fn) },
+                resolveFontFile = { fn -> File(repository.getFontDir(), fn) },
+              )
+            }
+          }
+        } else {
+          val isDark = uiState.smartInversion || effectiveTemplate == PaperTemplate.DARK_GRID || effectiveTexture == com.mynote.app.data.PaperTexture.CHALKBOARD ||
+            Color(effectiveBgHex).let { (0.299f * it.red + 0.587f * it.green + 0.114f * it.blue) < 0.47f }
+          UnderInkObjectsLayer(
+            objects = uiState.pageObjects,
+            camera = uiState.camera,
+            isDarkSurface = isDark,
+            resolveMediaFile = { fn -> repository.getMediaFile(notebookId, fn) },
+            resolveFontFile = { fn -> File(repository.getFontDir(), fn) },
+          )
+        }
+      }
+
+      // 3. Low-latency Multi-layer Ink Surface (supports finger touch modes, hover cursor, stylus eraser button, reverse audio seek)
       DrawingSurface(
         layers = layerRenderList,
         activeLayerId = uiState.activeLayerId,
@@ -1043,6 +1080,7 @@ private fun SingleEditorPane(
         stripPages = visibleStripStrokePages,
         strokeRenderGeneration = uiState.strokeRenderGeneration,
         onPdfTextTap = viewModel::onPdfCanvasTap,
+        onPointerDownOnCanvas = viewModel::clearSelectedObject,
       )
 
       // 3. Structured Objects, Images/SVGs, Snap Guides, Ruler, Extended Lasso Action Bar
@@ -1130,6 +1168,18 @@ private fun SingleEditorPane(
               onSpellCheckLasso = viewModel::spellCheckSelectedStrokes,
               onTranslateLasso = viewModel::translateSelectedToJapaneseOverlay,
               onExtractLassoToMindMap = viewModel::extractSelectionToMindMap,
+              selectedObjectId = if (isCurrentStripPage) uiState.selectedObjectId else null,
+              onSelectObject = viewModel::selectObject,
+              onLongPressSelectObject = viewModel::onLongPressSelectObject,
+              onMoveShape = viewModel::moveShape,
+              onResizeShape = viewModel::resizeShape,
+              onMoveTape = viewModel::moveTape,
+              onResizeTape = viewModel::resizeTape,
+              onResizeTable = viewModel::resizeTable,
+              onToggleTableTransparent = viewModel::toggleTableTransparentCells,
+              onResizeTextBox = viewModel::resizeTextBox,
+              onDeleteTextBox = viewModel::deleteTextBox,
+              onDeleteStickyNote = viewModel::deleteStickyNote,
             )
           }
         }
@@ -1212,6 +1262,18 @@ private fun SingleEditorPane(
           onSpellCheckLasso = viewModel::spellCheckSelectedStrokes,
           onTranslateLasso = viewModel::translateSelectedToJapaneseOverlay,
           onExtractLassoToMindMap = viewModel::extractSelectionToMindMap,
+          selectedObjectId = uiState.selectedObjectId,
+          onSelectObject = viewModel::selectObject,
+          onLongPressSelectObject = viewModel::onLongPressSelectObject,
+          onMoveShape = viewModel::moveShape,
+          onResizeShape = viewModel::resizeShape,
+          onMoveTape = viewModel::moveTape,
+          onResizeTape = viewModel::resizeTape,
+          onResizeTable = viewModel::resizeTable,
+          onToggleTableTransparent = viewModel::toggleTableTransparentCells,
+          onResizeTextBox = viewModel::resizeTextBox,
+          onDeleteTextBox = viewModel::deleteTextBox,
+          onDeleteStickyNote = viewModel::deleteStickyNote,
         )
       }
 
@@ -1230,6 +1292,7 @@ private fun SingleEditorPane(
           activeSessionPageTopYDp = activeSessionTopDp,
           camera = uiState.camera,
           isRebuildingPreview = uiState.isRebuildingPdfPreview,
+          smartInversion = uiState.smartInversion,
           onDraftTextChange = viewModel::updatePdfEditDraftText,
           onMoveBox = viewModel::movePdfEditBox,
           onResizeWidth = viewModel::resizePdfEditWidth,

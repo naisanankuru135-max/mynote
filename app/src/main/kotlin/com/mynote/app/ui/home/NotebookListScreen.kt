@@ -1,7 +1,6 @@
 package com.mynote.app.ui.home
 
 import android.app.Activity
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -110,6 +109,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -118,11 +118,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.mynote.app.ui.editor.UiBitmapCache
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -191,6 +192,7 @@ fun NotebookListScreen(
   val context = LocalContext.current
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
+  val screenCoroutineScope = rememberCoroutineScope()
 
   var showCreateDialog by remember { mutableStateOf(false) }
   var showQuickCreateSheet by remember { mutableStateOf(false) }
@@ -684,7 +686,11 @@ fun NotebookListScreen(
             modifier = Modifier
               .fillMaxWidth()
               .combinedClickable(
-                onClick = {},
+                onClick = {
+                  screenCoroutineScope.launch {
+                    snackbarHostState.showSnackbar("ダブルタップで即クイックノート、長押しで各種作成・スキャンができます")
+                  }
+                },
                 onDoubleClick = {
                   viewModel.createNotebook(
                     title = "クイックノート",
@@ -1328,10 +1334,12 @@ private fun NotebookCard(
   val dateLabel = remember(meta.updatedAtMs) {
     SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()).format(Date(meta.updatedAtMs))
   }
-  val coverBmp = remember(coverImageFile?.absolutePath, coverImageFile?.lastModified()) {
-    coverImageFile?.takeIf { it.exists() }?.let { f ->
-      runCatching { BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() }.getOrNull()
-    }
+  val coverBmp by produceState<ImageBitmap?>(
+    initialValue = coverImageFile?.let { f -> UiBitmapCache.getCached("file:${f.absolutePath}:${f.lastModified()}") },
+    coverImageFile?.absolutePath,
+    coverImageFile?.lastModified(),
+  ) {
+    value = coverImageFile?.let { UiBitmapCache.loadFileBitmap(it) }
   }
 
   ElevatedCard(
@@ -1360,9 +1368,10 @@ private fun NotebookCard(
             if (meta.coverStyle == CoverStyle.CRAFT) Color(0xFFC8A97E) else Color(meta.coverColorHex),
           ),
       ) {
-        if (coverBmp != null) {
+        val currentCoverBmp = coverBmp
+        if (currentCoverBmp != null) {
           Image(
-            bitmap = coverBmp,
+            bitmap = currentCoverBmp,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
@@ -2230,12 +2239,16 @@ private fun CreateNotebookDialog(
           )
         }
         aiCoverBytes?.let { bytes ->
-          val preview = remember(bytes) {
-            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+          val previewKey = "aicover:${bytes.size}:${bytes.contentHashCode()}"
+          val preview by produceState<ImageBitmap?>(
+            initialValue = UiBitmapCache.getCached(previewKey),
+            previewKey,
+          ) {
+            value = UiBitmapCache.loadByteArrayBitmap(previewKey, bytes)
           }
-          if (preview != null) {
+          preview?.let { bmp ->
             Image(
-              bitmap = preview,
+              bitmap = bmp,
               contentDescription = "AI生成表紙",
               contentScale = ContentScale.Crop,
               modifier = Modifier

@@ -457,4 +457,54 @@ class FileNotebookRepositoryTest {
     assertTrue(d1.useTint)
     assertTrue(d1.clipToPageBounds)
   }
+
+  @Test
+  fun v3_2Features_tableTransparentCells_and_orphanMediaGarbageCollection() = runTest {
+    val repo = FileNotebookRepository(tempFolder.newFolder("mynote_v3_2_features"))
+    val meta = repo.createNotebook("メディア整理", NotebookMode.PAGED, PaperTemplate.GRID, 0xFF3949AB)
+    val doc = repo.loadNotebookDocument(meta.id)!!
+    val pageId = doc.pages.first().id
+
+    val keepImage = repo.getMediaFile(meta.id, "keep_img.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+    val keepDecor = repo.getMediaFile(meta.id, "keep_decor.png").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+    val orphanMedia = repo.getMediaFile(meta.id, "orphan_img.png").apply { writeBytes(byteArrayOf(7, 8, 9)) }
+
+    val keepAudio = repo.getAudioFile(meta.id, "keep_clip.m4a").apply { writeBytes(byteArrayOf(10, 11)) }
+    val orphanAudio = repo.getAudioFile(meta.id, "orphan_clip.m4a").apply { writeBytes(byteArrayOf(12, 13)) }
+
+    repo.savePageObjects(
+      meta.id,
+      pageId,
+      PageObjects(
+        images = listOf(ImageItem(fileName = keepImage.name, x = 20f, y = 20f)),
+        backgroundDecors = listOf(BackgroundDecorItem(fileName = keepDecor.name)),
+        tables = listOf(TableItem(x = 40f, y = 120f, transparentCells = true)),
+      ),
+    )
+    repo.saveNotebookDocument(
+      doc.copy(
+        audioClips = listOf(
+          AudioClipMeta(
+            title = "講義1",
+            fileName = keepAudio.name,
+            pageIndex = 0,
+            startedAtMs = 1000L,
+            durationMs = 5000L,
+          ),
+        ),
+      ),
+    )
+
+    val reloadedObjs = repo.loadPageObjects(meta.id, pageId)
+    assertEquals(1, reloadedObjs.tables.size)
+    assertTrue(reloadedObjs.tables.first().transparentCells)
+
+    val deletedCount = repo.pruneOrphanMediaFiles(meta.id, minAgeMs = 0L)
+    assertEquals(2, deletedCount)
+    assertTrue(keepImage.exists())
+    assertTrue(keepDecor.exists())
+    assertTrue(keepAudio.exists())
+    assertFalse(orphanMedia.exists())
+    assertFalse(orphanAudio.exists())
+  }
 }

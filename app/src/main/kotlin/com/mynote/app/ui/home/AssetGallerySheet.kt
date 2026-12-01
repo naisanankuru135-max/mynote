@@ -1,6 +1,5 @@
 package com.mynote.app.ui.home
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -45,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -52,18 +52,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mynote.app.data.AssetGalleryCatalog
+import com.mynote.app.ui.editor.UiBitmapCache
 import com.mynote.app.data.CsvTableStamp
 import com.mynote.app.data.FontStoreItem
 import com.mynote.app.data.GalleryCoverPreset
 import com.mynote.app.data.GalleryPaperPreset
 import com.mynote.app.data.GalleryStickerPreset
-import com.mynote.app.data.SvgRenderer
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -215,8 +215,11 @@ fun AssetGallerySheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             items(AssetGalleryCatalog.LEARNING_STICKER_PRESETS, key = { it.id }) { sticker ->
-              val previewBmp = remember(sticker.id) {
-                runCatching { SvgRenderer.renderToBitmap(sticker.svgContent, 160, 80) }.getOrNull()
+              val previewBmp by produceState<ImageBitmap?>(
+                initialValue = UiBitmapCache.getCached("svgstr:sticker_${sticker.id}:160x80"),
+                sticker.id,
+              ) {
+                value = UiBitmapCache.loadSvgContentBitmap("sticker_${sticker.id}", sticker.svgContent, 160, 80)
               }
               Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -236,9 +239,9 @@ fun AssetGallerySheet(
                       .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp)),
                     contentAlignment = Alignment.Center,
                   ) {
-                    if (previewBmp != null) {
+                    previewBmp?.let { bmp ->
                       Image(
-                        bitmap = previewBmp.asImageBitmap(),
+                        bitmap = bmp,
                         contentDescription = sticker.name,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.padding(4.dp),
@@ -276,8 +279,11 @@ fun AssetGallerySheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             items(AssetGalleryCatalog.GALLERY_PAPER_PRESETS, key = { it.id }) { paper ->
-              val previewBmp = remember(paper.id) {
-                runCatching { SvgRenderer.renderToBitmap(paper.svgContent, 106, 150) }.getOrNull()
+              val previewBmp by produceState<ImageBitmap?>(
+                initialValue = UiBitmapCache.getCached("svgstr:paper_${paper.id}:106x150"),
+                paper.id,
+              ) {
+                value = UiBitmapCache.loadSvgContentBitmap("paper_${paper.id}", paper.svgContent, 106, 150)
               }
               Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -297,9 +303,9 @@ fun AssetGallerySheet(
                       .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp)),
                     contentAlignment = Alignment.Center,
                   ) {
-                    if (previewBmp != null) {
+                    previewBmp?.let { bmp ->
                       Image(
-                        bitmap = previewBmp.asImageBitmap(),
+                        bitmap = bmp,
                         contentDescription = paper.name,
                         contentScale = ContentScale.Fit,
                       )

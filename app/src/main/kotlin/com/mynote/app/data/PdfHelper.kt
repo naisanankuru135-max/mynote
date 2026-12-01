@@ -780,6 +780,17 @@ object PdfHelper {
         pageBoundsPx = RectF(0f, 0f, wPx, hPx),
       )
     }
+
+    // Layer 2: Under-ink structured objects (images, shapes, tables, text boxes)
+    drawUnderInkObjects(
+      canvas = canvas,
+      repository = repository,
+      notebookId = notebookId,
+      objects = objects,
+      scale = scalePxPerDp,
+      isDarkBg = isDarkBg,
+    )
+
     val renderer = CanvasStrokeRenderer.create()
     val strokeMatrix = Matrix().apply { setScale(scalePxPerDp, scalePxPerDp) }
     val multiplyPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY) }
@@ -819,7 +830,8 @@ object PdfHelper {
       }
     }
 
-    drawPageObjects(canvas, repository, notebookId, objects, scalePxPerDp, includeTapes)
+    // Layer 4: Over-ink annotations (sticky notes & active memorization tapes)
+    drawOverInkObjects(canvas, objects, scalePxPerDp, includeTapes)
   }
 
   private fun isColorDark(color: Int): Boolean {
@@ -913,15 +925,15 @@ object PdfHelper {
     }
   }
 
-  private fun drawPageObjects(
+  private fun drawUnderInkObjects(
     canvas: Canvas,
     repository: NotebookRepository,
     notebookId: String,
     objects: PageObjects,
     scale: Float,
-    includeTapes: Boolean,
+    isDarkBg: Boolean,
   ) {
-    // Images & SVG Graphics (drawn underneath foreground annotations)
+    // Images & SVG Graphics (drawn underneath foreground ink)
     for (img in objects.images) {
       val file = repository.getMediaFile(notebookId, img.fileName)
       if (!file.exists()) continue
@@ -1095,18 +1107,36 @@ object PdfHelper {
         color = tbl.borderColorHex.toInt()
         strokeWidth = 1.5f * scale
       }
+      val rawHeader = tbl.headerColorHex.toInt()
+      val headerColorInt = when {
+        tbl.transparentCells -> Color.argb(if (isDarkBg) 72 else 115, Color.red(rawHeader), Color.green(rawHeader), Color.blue(rawHeader))
+        isDarkBg -> Color.argb(225, 51, 65, 85)
+        else -> rawHeader
+      }
       val headerPaint = Paint().apply {
         style = Paint.Style.FILL
-        color = tbl.headerColorHex.toInt()
+        color = headerColorInt
+      }
+      val bodyFillPaint = if (!tbl.transparentCells && isDarkBg) {
+        Paint().apply {
+          style = Paint.Style.FILL
+          color = Color.argb(196, 30, 41, 59)
+        }
+      } else {
+        null
       }
       val cellTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(26, 28, 30)
+        color = if (isDarkBg) Color.rgb(241, 245, 249) else Color.rgb(26, 28, 30)
         textSize = 13f * scale
       }
       for (r in 0 until tbl.rows) {
         for (c in 0 until tbl.cols) {
           val rect = RectF(x0 + c * cw, y0 + r * ch, x0 + (c + 1) * cw, y0 + (r + 1) * ch)
-          if (r == 0) canvas.drawRect(rect, headerPaint)
+          if (r == 0) {
+            canvas.drawRect(rect, headerPaint)
+          } else if (bodyFillPaint != null) {
+            canvas.drawRect(rect, bodyFillPaint)
+          }
           canvas.drawRect(rect, borderPaint)
           val txt = tbl.cells.getOrNull(r * tbl.cols + c).orEmpty()
           if (txt.isNotEmpty()) {
@@ -1178,8 +1208,15 @@ object PdfHelper {
         layout.draw(this)
       }
     }
+  }
 
-    // Sticky Notes
+  private fun drawOverInkObjects(
+    canvas: Canvas,
+    objects: PageObjects,
+    scale: Float,
+    includeTapes: Boolean,
+  ) {
+    // Sticky Notes (drawn above ink)
     for (sn in objects.stickyNotes) {
       val cardWidthPx = (if (sn.isExpanded) 220f else 150f) * scale
       val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {

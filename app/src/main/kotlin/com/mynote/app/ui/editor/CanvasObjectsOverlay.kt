@@ -1,13 +1,12 @@
 package com.mynote.app.ui.editor
 
-import android.graphics.BitmapFactory
-import android.graphics.Typeface
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -36,7 +35,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Palette
@@ -55,15 +53,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -71,36 +65,30 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.mynote.app.data.BackgroundDecorItem
 import com.mynote.app.data.EditorEditLayerMode
-import com.mynote.app.data.ImageItem
 import com.mynote.app.data.PageObjects
 import com.mynote.app.data.PdfHyperlinkRect
 import com.mynote.app.data.ShapeItem
 import com.mynote.app.data.ShapeType
 import com.mynote.app.data.StickyNoteItem
-import com.mynote.app.data.SvgRenderer
-import com.mynote.app.data.TableItem
 import com.mynote.app.data.TapeItem
 import com.mynote.app.data.TextBoxItem
 import java.io.File
 import kotlin.math.abs
-import kotlin.math.atan2
-import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 data class LaserPoint(
   val worldPos: Offset,
@@ -108,13 +96,12 @@ data class LaserPoint(
 )
 
 /**
- * Renders and handles interactions for structured page objects:
- * - Images & crisp SVG graphics (draggable + corner resize handle)
- * - Expanded Shapes (Line, Rect, Circle, Arrow, Triangle, Diamond, Callout, Bracket, Axes, Polygon)
- * - Alignment Snap Guides (Spec Item 26)
- * - Memorization Tapes, Draggable TextBoxes (custom fonts!), Collapsible Sticky Notes, Tables
- * - Expanded Lasso Action Bar (Duplicate, Delete, ML Kit Type-Replace, Gemini AI Explain/LaTeX, Search, Save Stamp)
- * - Straightedge Ruler overlay (Spec Item 20)
+ * Layer 4 over-ink interactive overlay:
+ * - Over-ink objects (StickyNotes, Memorization Tapes)
+ * - Transient guides/previews (preview shape/tape, lasso marquee, laser pointer, snap guides, vertical space)
+ * - Unified 250ms long-press & tool-agnostic selection/move/resize frame ([CanvasObjectSelectionFrame])
+ * - Background Decor edit handles (only in [EditorEditLayerMode.BACKGROUND])
+ * - Straightedge Ruler, PDF hyperlinks, and Extended Lasso Action Bar.
  */
 @Composable
 fun CanvasObjectsOverlay(
@@ -190,13 +177,89 @@ fun CanvasObjectsOverlay(
   onSpellCheckLasso: () -> Unit = {},
   onTranslateLasso: () -> Unit = {},
   onExtractLassoToMindMap: () -> Unit = {},
+  selectedObjectId: String? = null,
+  onSelectObject: (String?) -> Unit = {},
+  onLongPressSelectObject: (String) -> Unit = {},
+  onMoveShape: (String, Float, Float) -> Unit = { _, _, _ -> },
+  onResizeShape: (String, Float, Float) -> Unit = { _, _, _ -> },
+  onMoveTape: (String, Float, Float) -> Unit = { _, _, _ -> },
+  onResizeTape: (String, Float, Float) -> Unit = { _, _, _ -> },
+  onResizeTable: (String, Float, Float) -> Unit = { _, _, _ -> },
+  onToggleTableTransparent: (String) -> Unit = {},
+  onResizeTextBox: (String, Float) -> Unit = { _, _ -> },
+  onDeleteTextBox: (String) -> Unit = {},
+  onDeleteStickyNote: (String) -> Unit = {},
 ) {
+  @Suppress("UNUSED_EXPRESSION")
+  resolveMediaFile
+  @Suppress("UNUSED_EXPRESSION")
+  resolveFontFile
+  @Suppress("UNUSED_EXPRESSION")
+  onMoveImageEnd
+
   val density = LocalDensity.current.density
   val scale = camera.zoom * density
+  val haptic = LocalHapticFeedback.current
+
   val currentScale by rememberUpdatedState(scale)
+  val currentCamera by rememberUpdatedState(camera)
+  val currentObjects by rememberUpdatedState(objects)
+  val currentActiveTool by rememberUpdatedState(activeTool)
+  val currentSelectedId by rememberUpdatedState(selectedObjectId)
+  val currentEditLayerMode by rememberUpdatedState(editLayerMode)
+  val currentIsReadingMode by rememberUpdatedState(isReadingMode)
+
+  val currentOnSelectObject by rememberUpdatedState(onSelectObject)
+  val currentOnLongPressSelect by rememberUpdatedState(onLongPressSelectObject)
   val currentOnMoveLasso by rememberUpdatedState(onMoveLassoSelection)
   val currentOnMoveLassoEnd by rememberUpdatedState(onMoveLassoSelectionEnd)
   val currentOnMoveRuler by rememberUpdatedState(onMoveRuler)
+  val currentOnCommitMove by rememberUpdatedState(onMoveTableEnd)
+
+  val dispatchMove: (CanvasObjectKind, String, Float, Float) -> Unit = { kind, id, dx, dy ->
+    when (kind) {
+      CanvasObjectKind.IMAGE -> onMoveImage(id, dx, dy)
+      CanvasObjectKind.TABLE -> onMoveTable(id, dx, dy)
+      CanvasObjectKind.SHAPE -> onMoveShape(id, dx, dy)
+      CanvasObjectKind.TEXT_BOX -> onMoveTextBox(id, dx, dy)
+      CanvasObjectKind.STICKY_NOTE -> onMoveStickyNote(id, dx, dy)
+      CanvasObjectKind.TAPE -> onMoveTape(id, dx, dy)
+    }
+  }
+
+  val dispatchResize: (CanvasObjectKind, String, Float, Float) -> Unit = { kind, id, dw, dh ->
+    when (kind) {
+      CanvasObjectKind.IMAGE -> onResizeImage(id, dw, dh)
+      CanvasObjectKind.TABLE -> onResizeTable(id, dw, dh)
+      CanvasObjectKind.SHAPE -> onResizeShape(id, dw, dh)
+      CanvasObjectKind.TEXT_BOX -> onResizeTextBox(id, dw)
+      CanvasObjectKind.STICKY_NOTE -> Unit
+      CanvasObjectKind.TAPE -> onResizeTape(id, dw, dh)
+    }
+  }
+
+  val dispatchDelete: (CanvasObjectKind, String) -> Unit = { kind, id ->
+    when (kind) {
+      CanvasObjectKind.IMAGE -> onDeleteImage(id)
+      CanvasObjectKind.TABLE -> onDeleteTable(id)
+      CanvasObjectKind.SHAPE -> onDeleteShape(id)
+      CanvasObjectKind.TEXT_BOX -> onDeleteTextBox(id)
+      CanvasObjectKind.STICKY_NOTE -> onDeleteStickyNote(id)
+      CanvasObjectKind.TAPE -> onDeleteTape(id)
+    }
+  }
+
+  val dispatchEditPrimary: (CanvasObjectKind, String) -> Unit = { kind, id ->
+    when (kind) {
+      CanvasObjectKind.TEXT_BOX -> objects.textBoxes.firstOrNull { it.id == id }?.let(onEditTextBox)
+      CanvasObjectKind.STICKY_NOTE -> objects.stickyNotes.firstOrNull { it.id == id }?.let(onEditStickyNote)
+      CanvasObjectKind.SHAPE -> objects.shapes.firstOrNull { it.id == id }?.let(onEditShapeLabel)
+      CanvasObjectKind.TABLE -> onEditTableCell(id, 0, 0)
+      else -> Unit
+    }
+  }
+
+  val currentDispatchMove by rememberUpdatedState(dispatchMove)
 
   Box(modifier = modifier.fillMaxSize().clipToBounds()) {
     // 0. Background Decor interactive manipulation frames (ONLY rendered when BACKGROUND mode is ON; completely locked in CONTENT mode)
@@ -223,11 +286,8 @@ fun CanvasObjectsOverlay(
       }
     }
 
-    // 1. Vector Shapes, Snap Guides, Preview Shape/Tape, Lasso Path, Selection Box, Vertical Space, Laser
+    // 1. Over-ink Transient Vector Overlays: Preview Shape/Tape, Snap Guides, Lasso Path, Selection Box, Vertical Space, Laser
     Canvas(modifier = Modifier.fillMaxSize()) {
-      objects.shapes.forEach { shape ->
-        drawShapeItem(shape, camera, density)
-      }
       previewShape?.let { drawShapeItem(it, camera, density) }
 
       previewTape?.let { rect ->
@@ -340,53 +400,98 @@ fun CanvasObjectsOverlay(
     val allowObjectEdit = !isReadingMode && activeTool != EditorTool.PEN && activeTool != EditorTool.ERASER
     val allowStickyExpand = activeTool != EditorTool.PEN && activeTool != EditorTool.ERASER
 
-    // 1b. Images & SVG Vector Stickers / Diagrams (Spec Items 7, 29, 31)
-    objects.images.forEach { img ->
-      ImageOverlayItem(
-        item = img,
-        mediaFile = resolveMediaFile(img.fileName),
-        camera = camera,
-        density = density,
-        canEdit = allowObjectEdit,
-        isEraser = activeTool == EditorTool.ERASER && !isReadingMode,
-        onMove = { dx, dy -> onMoveImage(img.id, dx, dy) },
-        onResize = { dw, dh -> onResizeImage(img.id, dw, dh) },
-        onEditEnd = onMoveImageEnd,
-        onDelete = { onDeleteImage(img.id) },
-      )
-    }
+    // 2. Unified 250ms Long-Press (any tool incl. PEN) & Quick-Tap Direct Selection (PAN/LASSO/SHAPE/TAPE)
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .pointerInputWithSiblingFallthrough {
+          val touchSlop = viewConfiguration.touchSlop
+          awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (currentIsReadingMode ||
+              currentEditLayerMode != EditorEditLayerMode.CONTENT ||
+              currentActiveTool == EditorTool.ERASER ||
+              currentSelectedId != null ||
+              down.type == PointerType.Stylus ||
+              down.type == PointerType.Eraser
+            ) {
+              return@awaitEachGesture
+            }
 
-    // 2. Tables
-    objects.tables.forEach { table ->
-      TableOverlayItem(
-        table = table,
-        camera = camera,
-        density = density,
-        interactive = !isReadingMode && (activeTool == EditorTool.PAN || activeTool == EditorTool.ERASER || activeTool == EditorTool.LASSO),
-        canEditCells = allowObjectEdit,
-        isEraser = activeTool == EditorTool.ERASER,
-        onMove = { dxDp, dyDp -> onMoveTable(table.id, dxDp, dyDp) },
-        onMoveEnd = onMoveTableEnd,
-        onEditCell = { r, c -> onEditTableCell(table.id, r, c) },
-        onDelete = { onDeleteTable(table.id) },
-      )
-    }
+            val worldDown = currentCamera.screenToWorldPoint(down.position, density)
+            val hit = CanvasObjectHitTester.hitTest(currentObjects, worldDown.x, worldDown.y)
+              ?: return@awaitEachGesture
 
-    // 3. Text Boxes (with custom font support)
-    objects.textBoxes.forEach { tb ->
-      TextBoxOverlayItem(
-        item = tb,
-        fontFile = tb.customFontFileName?.let(resolveFontFile),
-        camera = camera,
-        density = density,
-        canEdit = allowObjectEdit,
-        onMove = { dxDp, dyDp -> onMoveTextBox(tb.id, dxDp, dyDp) },
-        onMoveEnd = onMoveTextBoxEnd,
-        onClick = { onEditTextBox(tb) },
-      )
-    }
+            val tool = currentActiveTool
+            val isDirectSelectTool = tool == EditorTool.PAN ||
+              tool == EditorTool.LASSO ||
+              tool == EditorTool.SHAPE ||
+              tool == EditorTool.TAPE
+            var movedDist = 0f
+            var longPressed = false
+            var dragging = false
 
-    // 4. Collapsible Sticky Notes
+            val timedOut = withTimeoutOrNull(250L) {
+              while (true) {
+                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                val pressed = ev.changes.filter { it.pressed }
+                if (pressed.size >= 2 || pressed.any { it.type != PointerType.Touch }) {
+                  return@withTimeoutOrNull true
+                }
+                val main = ev.changes.firstOrNull { it.id == down.id } ?: ev.changes.firstOrNull()
+                if (main == null || !main.pressed) {
+                  // Quick tap released before 250ms
+                  if (isDirectSelectTool && movedDist < touchSlop &&
+                    hit.kind != CanvasObjectKind.TAPE &&
+                    hit.kind != CanvasObjectKind.STICKY_NOTE
+                  ) {
+                    main?.consume()
+                    currentOnSelectObject(hit.id)
+                  }
+                  return@withTimeoutOrNull true
+                }
+                val d = main.positionChange()
+                movedDist += hypot(d.x, d.y)
+                if (movedDist >= touchSlop) {
+                  // Moved before 250ms -> let DrawingSurface pan/draw cleanly
+                  return@withTimeoutOrNull true
+                }
+              }
+            }
+
+            if (timedOut == null) {
+              val stillSingleTouch = currentEvent.changes.any {
+                it.id == down.id && it.pressed && it.type == PointerType.Touch
+              } && currentEvent.changes.count { it.pressed } == 1
+              if (stillSingleTouch) {
+                longPressed = true
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                currentOnLongPressSelect(hit.id)
+              }
+            }
+
+            if (longPressed) {
+              while (true) {
+                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                val main = ev.changes.firstOrNull { it.id == down.id } ?: ev.changes.firstOrNull()
+                if (main == null || !main.pressed || ev.changes.count { it.pressed } >= 2) {
+                  if (dragging) currentOnCommitMove()
+                  break
+                }
+                val d = main.positionChange()
+                if (d != Offset.Zero) {
+                  dragging = true
+                  val s = currentScale.coerceAtLeast(0.1f)
+                  currentDispatchMove(hit.kind, hit.id, d.x / s, d.y / s)
+                }
+                main.consume()
+              }
+            }
+          }
+        },
+    )
+
+    // 3. Over-Ink Collapsible Sticky Notes (rendered above ink)
     objects.stickyNotes.forEach { sn ->
       StickyNoteOverlayItem(
         item = sn,
@@ -401,7 +506,7 @@ fun CanvasObjectsOverlay(
       )
     }
 
-    // 5. Memorization Tapes (with FSRS ○/× active recall grading when revealed)
+    // 4. Over-Ink Memorization Tapes (rendered above ink so they mask handwritten answers)
     objects.tapes.forEach { tape ->
       TapeOverlayItem(
         tape = tape,
@@ -415,7 +520,7 @@ fun CanvasObjectsOverlay(
       )
     }
 
-    // 5b. PDF Hyperlinks (clickable internal page jumps or external URLs)
+    // 5. PDF Hyperlinks (clickable internal page jumps or external URLs)
     if (pageHyperlinks.isNotEmpty() && (isReadingMode || activeTool == EditorTool.PAN)) {
       pageHyperlinks.forEach { link ->
         val sx = pageWidthDp / link.pageWidthPt.coerceAtLeast(1f)
@@ -435,91 +540,101 @@ fun CanvasObjectsOverlay(
       }
     }
 
-    // 5c. Shape Labels & Click-to-Edit Label overlay
-    objects.shapes.forEach { shape ->
-      val midWorld = Offset((shape.x1 + shape.x2) / 2f, (shape.y1 + shape.y2) / 2f)
-      val sp = camera.worldToScreenPoint(midWorld, density)
-      if (shape.labelText.isNotBlank() || allowObjectEdit) {
-        if (shape.labelText.isNotBlank()) {
-          Surface(
-            shape = RoundedCornerShape(6.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-            modifier = Modifier
-              .offset { IntOffset((sp.x - 42f * density).roundToInt(), (sp.y - 12f * density).roundToInt()) }
-              .then(if (allowObjectEdit) Modifier.clickable { onEditShapeLabel(shape) } else Modifier),
-          ) {
-            Text(
-              shape.labelText,
-              style = MaterialTheme.typography.labelSmall,
-              fontWeight = FontWeight.SemiBold,
-              color = Color(shape.strokeColorHex),
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-            )
-          }
-        } else if (allowObjectEdit && shape.type != ShapeType.LINE) {
-          Box(
-            modifier = Modifier
-              .offset { IntOffset((sp.x - 16f * density).roundToInt(), (sp.y - 16f * density).roundToInt()) }
-              .size(32.dp)
-              .clickable { onEditShapeLabel(shape) },
-          )
-        }
-      }
-    }
-
-    // 6. Shape delete chip in Eraser mode, or Polygon Vertex Handles in Pan/Shape/Lasso mode
-    if (activeTool == EditorTool.ERASER && objects.shapes.isNotEmpty()) {
+    // 6. Eraser Delete Chips for Under-Ink Objects & Polygon Vertex Handles
+    if (activeTool == EditorTool.ERASER && !isReadingMode) {
       objects.shapes.forEach { shape ->
         val midWorld = Offset((shape.x1 + shape.x2) / 2f, (shape.y1 + shape.y2) / 2f)
         val sp = camera.worldToScreenPoint(midWorld, density)
-        Surface(
+        DeleteHandleChip(
+          screenCenter = sp,
+          density = density,
+          contentDescription = "図形を削除",
           onClick = { onDeleteShape(shape.id) },
-          shape = CircleShape,
-          color = MaterialTheme.colorScheme.errorContainer,
-          modifier = Modifier
-            .offset { IntOffset((sp.x - 14 * density).roundToInt(), (sp.y - 14 * density).roundToInt()) }
-            .size(28.dp),
-        ) {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(Icons.Default.Close, contentDescription = "図形を削除", modifier = Modifier.size(16.dp))
+        )
+      }
+      objects.images.forEach { img ->
+        val corner = camera.worldToScreenPoint(Offset(img.x + img.widthDp, img.y), density)
+        DeleteHandleChip(
+          screenCenter = corner,
+          density = density,
+          contentDescription = "画像削除",
+          onClick = { onDeleteImage(img.id) },
+        )
+      }
+      objects.tables.forEach { tbl ->
+        val corner = camera.worldToScreenPoint(Offset(tbl.x + tbl.cols * tbl.cellWidthDp, tbl.y), density)
+        DeleteHandleChip(
+          screenCenter = corner,
+          density = density,
+          contentDescription = "表を削除",
+          onClick = { onDeleteTable(tbl.id) },
+        )
+      }
+      objects.textBoxes.forEach { tb ->
+        val corner = camera.worldToScreenPoint(Offset(tb.x + tb.widthDp, tb.y), density)
+        DeleteHandleChip(
+          screenCenter = corner,
+          density = density,
+          contentDescription = "テキスト削除",
+          onClick = { onDeleteTextBox(tb.id) },
+        )
+      }
+    } else if (!isReadingMode && (allowObjectEdit || selectedObjectId != null)) {
+      objects.shapes
+        .filter { it.type == ShapeType.POLYGON && it.points.size >= 3 && (allowObjectEdit || it.id == selectedObjectId) }
+        .forEach { shape ->
+          val left = minOf(shape.x1, shape.x2)
+          val top = minOf(shape.y1, shape.y2)
+          val w = abs(shape.x2 - shape.x1).coerceAtLeast(10f)
+          val h = abs(shape.y2 - shape.y1).coerceAtLeast(10f)
+          shape.points.forEachIndexed { vIdx, np ->
+            val wx = left + np.x * w
+            val wy = top + np.y * h
+            val sp = camera.worldToScreenPoint(Offset(wx, wy), density)
+            Box(
+              modifier = Modifier
+                .offset { IntOffset((sp.x - 10 * density).roundToInt(), (sp.y - 10 * density).roundToInt()) }
+                .size(20.dp)
+                .background(MaterialTheme.colorScheme.primary, CircleShape)
+                .border(2.dp, Color.White, CircleShape)
+                .pointerInput(shape.id, vIdx) {
+                  detectDragGestures(
+                    onDragEnd = { onMovePolygonVertexEnd() },
+                    onDrag = { change, drag ->
+                      change.consume()
+                      val dw = (drag.x / currentScale) / w
+                      val dh = (drag.y / currentScale) / h
+                      onMovePolygonVertex(shape.id, vIdx, (np.x + dw).coerceIn(0f, 1f), (np.y + dh).coerceIn(0f, 1f))
+                    },
+                  )
+                },
+            )
           }
         }
-      }
-    } else if (allowObjectEdit) {
-      objects.shapes.filter { it.type == ShapeType.POLYGON && it.points.size >= 3 }.forEach { shape ->
-        val left = minOf(shape.x1, shape.x2)
-        val top = minOf(shape.y1, shape.y2)
-        val w = abs(shape.x2 - shape.x1).coerceAtLeast(10f)
-        val h = abs(shape.y2 - shape.y1).coerceAtLeast(10f)
-        shape.points.forEachIndexed { vIdx, np ->
-          val wx = left + np.x * w
-          val wy = top + np.y * h
-          val sp = camera.worldToScreenPoint(Offset(wx, wy), density)
-          Box(
-            modifier = Modifier
-              .offset { IntOffset((sp.x - 10 * density).roundToInt(), (sp.y - 10 * density).roundToInt()) }
-              .size(20.dp)
-              .background(MaterialTheme.colorScheme.primary, CircleShape)
-              .border(2.dp, Color.White, CircleShape)
-              .pointerInput(shape.id, vIdx) {
-                detectDragGestures(
-                  onDragEnd = { onMovePolygonVertexEnd() },
-                  onDrag = { change, drag ->
-                    change.consume()
-                    val dw = (drag.x / currentScale) / w
-                    val dh = (drag.y / currentScale) / h
-                    onMovePolygonVertex(shape.id, vIdx, (np.x + dw).coerceIn(0f, 1f), (np.y + dh).coerceIn(0f, 1f))
-                  },
-                )
-              },
-          )
-        }
+    }
+
+    // 7. Unified Selection Frame (move, resize, table cell edit & transparency toggle, delete, stylus fallthrough)
+    if (!isReadingMode && editLayerMode == EditorEditLayerMode.CONTENT && activeTool != EditorTool.ERASER) {
+      val selectedHit = CanvasObjectHitTester.findById(objects, selectedObjectId)
+      if (selectedHit != null) {
+        CanvasObjectSelectionFrame(
+          hit = selectedHit,
+          objects = objects,
+          camera = camera,
+          density = density,
+          onMove = dispatchMove,
+          onResize = dispatchResize,
+          onMoveEnd = onMoveTableEnd,
+          onDelete = dispatchDelete,
+          onEditPrimary = dispatchEditPrimary,
+          onEditTableCell = onEditTableCell,
+          onToggleTableTransparent = onToggleTableTransparent,
+          onDismiss = { onSelectObject(null) },
+        )
       }
     }
 
-    // 7. Lasso Selection Drag Handle & Extended AI/OCR Action Bar (Spec Items 5, 21, 27, 29)
+    // 8. Lasso Selection Drag Handle & Extended AI/OCR Action Bar (Spec Items 5, 21, 27, 29)
     if (activeTool == EditorTool.LASSO && selectedStrokeBoundsWorld != null) {
       val tl = camera.worldToScreenPoint(Offset(selectedStrokeBoundsWorld.left, selectedStrokeBoundsWorld.top), density)
       val br = camera.worldToScreenPoint(Offset(selectedStrokeBoundsWorld.right, selectedStrokeBoundsWorld.bottom), density)
@@ -613,7 +728,7 @@ fun CanvasObjectsOverlay(
       }
     }
 
-    // 8. Draggable Straightedge Ruler Overlay (Spec Item 20)
+    // 9. Draggable Straightedge Ruler Overlay (Spec Item 20)
     if (isRulerVisible && !isReadingMode) {
       val rulerLeft = camera.worldToScreenPoint(Offset(0f, rulerYDp), density)
       val rulerW = (pageWidthDp * camera.zoom).dp
@@ -649,241 +764,23 @@ fun CanvasObjectsOverlay(
 }
 
 @Composable
-private fun ImageOverlayItem(
-  item: ImageItem,
-  mediaFile: File,
-  camera: CanvasCamera,
+private fun DeleteHandleChip(
+  screenCenter: Offset,
   density: Float,
-  canEdit: Boolean,
-  isEraser: Boolean,
-  onMove: (Float, Float) -> Unit,
-  onResize: (Float, Float) -> Unit,
-  onEditEnd: () -> Unit,
-  onDelete: () -> Unit,
+  contentDescription: String,
+  onClick: () -> Unit,
 ) {
-  val currentScale by rememberUpdatedState(camera.zoom * density)
-  val currentOnMove by rememberUpdatedState(onMove)
-  val currentOnResize by rememberUpdatedState(onResize)
-  val currentOnEditEnd by rememberUpdatedState(onEditEnd)
-
-  val tl = camera.worldToScreenPoint(Offset(item.x, item.y), density)
-  val wDp = (item.widthDp * camera.zoom).coerceAtLeast(36f).dp
-  val hDp = (item.heightDp * camera.zoom).coerceAtLeast(36f).dp
-
-  val svgText = remember(item.id, item.isSvg, mediaFile.absolutePath, mediaFile.lastModified()) {
-    if (item.isSvg && mediaFile.exists()) runCatching { mediaFile.readText() }.getOrNull() else null
-  }
-  val rasterBmp = remember(item.id, item.isSvg, mediaFile.absolutePath, mediaFile.lastModified()) {
-    if (!item.isSvg && mediaFile.exists()) {
-      runCatching { BitmapFactory.decodeFile(mediaFile.absolutePath)?.asImageBitmap() }.getOrNull()
-    } else null
-  }
-
-  Box(
+  Surface(
+    onClick = onClick,
+    shape = CircleShape,
+    color = MaterialTheme.colorScheme.errorContainer,
+    shadowElevation = 2.dp,
     modifier = Modifier
-      .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
-      .size(width = wDp, height = hDp)
-      .rotate(item.rotationDegrees)
-      .then(
-        if (canEdit) {
-          Modifier
-            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-            .pointerInput(item.id) {
-              detectDragGestures(
-                onDragEnd = { currentOnEditEnd() },
-                onDragCancel = { currentOnEditEnd() },
-                onDrag = { change, drag ->
-                  change.consume()
-                  currentOnMove(drag.x / currentScale, drag.y / currentScale)
-                },
-              )
-            }
-        } else Modifier,
-      ),
+      .offset { IntOffset((screenCenter.x - 13f * density).roundToInt(), (screenCenter.y - 13f * density).roundToInt()) }
+      .size(26.dp),
   ) {
-    if (svgText != null) {
-      val renderBmp = remember(svgText, item.widthDp, item.heightDp) {
-        SvgRenderer.renderToBitmap(
-          svgContent = svgText,
-          widthPx = (item.widthDp * 2f).roundToInt().coerceIn(64, 1200),
-          heightPx = (item.heightDp * 2f).roundToInt().coerceIn(64, 1200),
-        ).asImageBitmap()
-      }
-      Image(
-        bitmap = renderBmp,
-        contentDescription = item.caption,
-        contentScale = ContentScale.Fit,
-        alpha = item.opacity.coerceIn(0.1f, 1f),
-        modifier = Modifier.fillMaxSize(),
-      )
-    } else if (rasterBmp != null) {
-      Image(
-        bitmap = rasterBmp,
-        contentDescription = item.caption,
-        contentScale = ContentScale.FillBounds,
-        alpha = item.opacity.coerceIn(0.1f, 1f),
-        modifier = Modifier.fillMaxSize(),
-      )
-    }
-
-    if (canEdit || isEraser) {
-      Surface(
-        onClick = onDelete,
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.errorContainer,
-        modifier = Modifier
-          .align(Alignment.TopEnd)
-          .padding(2.dp)
-          .size(22.dp),
-      ) {
-        Box(contentAlignment = Alignment.Center) {
-          Icon(Icons.Default.Close, contentDescription = "画像削除", modifier = Modifier.size(13.dp))
-        }
-      }
-    }
-
-    if (canEdit) {
-      Surface(
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.primaryContainer,
-        modifier = Modifier
-          .align(Alignment.BottomEnd)
-          .padding(2.dp)
-          .size(22.dp)
-          .pointerInput(item.id) {
-            detectDragGestures(
-              onDragEnd = { currentOnEditEnd() },
-              onDragCancel = { currentOnEditEnd() },
-              onDrag = { change, drag ->
-                change.consume()
-                currentOnResize(drag.x / currentScale, drag.y / currentScale)
-              },
-            )
-          },
-      ) {
-        Box(contentAlignment = Alignment.Center) {
-          Icon(Icons.Default.OpenInFull, contentDescription = "リサイズ", modifier = Modifier.size(12.dp))
-        }
-      }
-    }
-  }
-}
-
-private fun DrawScope.drawShapeItem(
-  s: ShapeItem,
-  camera: CanvasCamera,
-  density: Float,
-) {
-  val p1 = camera.worldToScreenPoint(Offset(s.x1, s.y1), density)
-  val p2 = camera.worldToScreenPoint(Offset(s.x2, s.y2), density)
-  val strokeWidthPx = (s.strokeWidthDp * camera.zoom * density).coerceAtLeast(1.5f)
-  val strokeColor = Color(s.strokeColorHex)
-  val fillColor = Color(s.fillColorHex).copy(alpha = s.fillAlpha.coerceIn(0f, 1f))
-  val left = minOf(p1.x, p2.x)
-  val top = minOf(p1.y, p2.y)
-  val right = maxOf(p1.x, p2.x)
-  val bottom = maxOf(p1.y, p2.y)
-  val tl = Offset(left, top)
-  val sz = Size(right - left, bottom - top)
-
-  when (s.type) {
-    ShapeType.LINE -> drawLine(strokeColor, p1, p2, strokeWidth = strokeWidthPx, cap = StrokeCap.Round)
-    ShapeType.RECTANGLE -> {
-      drawRect(fillColor, topLeft = tl, size = sz)
-      drawRect(strokeColor, topLeft = tl, size = sz, style = ComposeStroke(width = strokeWidthPx))
-    }
-    ShapeType.CIRCLE -> {
-      drawOval(fillColor, topLeft = tl, size = sz)
-      drawOval(strokeColor, topLeft = tl, size = sz, style = ComposeStroke(width = strokeWidthPx))
-    }
-    ShapeType.ARROW -> {
-      drawLine(strokeColor, p1, p2, strokeWidth = strokeWidthPx, cap = StrokeCap.Round)
-      val angle = atan2((p2.y - p1.y).toDouble(), (p2.x - p1.x).toDouble())
-      val head = (14f * camera.zoom * density).coerceAtLeast(10f)
-      val a1 = Offset((p2.x - head * cos(angle - 0.45)).toFloat(), (p2.y - head * sin(angle - 0.45)).toFloat())
-      val a2 = Offset((p2.x - head * cos(angle + 0.45)).toFloat(), (p2.y - head * sin(angle + 0.45)).toFloat())
-      drawLine(strokeColor, p2, a1, strokeWidth = strokeWidthPx, cap = StrokeCap.Round)
-      drawLine(strokeColor, p2, a2, strokeWidth = strokeWidthPx, cap = StrokeCap.Round)
-    }
-    ShapeType.TRIANGLE -> {
-      val path = Path().apply {
-        moveTo((left + right) / 2f, top)
-        lineTo(right, bottom)
-        lineTo(left, bottom)
-        close()
-      }
-      drawPath(path, fillColor)
-      drawPath(path, strokeColor, style = ComposeStroke(width = strokeWidthPx))
-    }
-    ShapeType.DIAMOND -> {
-      val path = Path().apply {
-        moveTo((left + right) / 2f, top)
-        lineTo(right, (top + bottom) / 2f)
-        lineTo((left + right) / 2f, bottom)
-        lineTo(left, (top + bottom) / 2f)
-        close()
-      }
-      drawPath(path, fillColor)
-      drawPath(path, strokeColor, style = ComposeStroke(width = strokeWidthPx))
-    }
-    ShapeType.CALLOUT -> {
-      val bubbleH = (sz.height * 0.78f).coerceAtLeast(10f)
-      drawRoundRect(
-        color = fillColor,
-        topLeft = tl,
-        size = Size(sz.width, bubbleH),
-        cornerRadius = CornerRadius(12f * camera.zoom * density),
-      )
-      drawRoundRect(
-        color = strokeColor,
-        topLeft = tl,
-        size = Size(sz.width, bubbleH),
-        cornerRadius = CornerRadius(12f * camera.zoom * density),
-        style = ComposeStroke(width = strokeWidthPx),
-      )
-      val tail = Path().apply {
-        moveTo(left + sz.width * 0.2f, top + bubbleH)
-        lineTo(left + sz.width * 0.14f, bottom)
-        lineTo(left + sz.width * 0.36f, top + bubbleH)
-      }
-      drawPath(tail, fillColor)
-      drawPath(tail, strokeColor, style = ComposeStroke(width = strokeWidthPx))
-    }
-    ShapeType.BRACKET -> {
-      val path = Path().apply {
-        val arm = minOf(16f * camera.zoom * density, sz.width * 0.35f)
-        moveTo(right, top)
-        lineTo(left, top)
-        lineTo(left, bottom)
-        lineTo(right, bottom)
-        moveTo(left, (top + bottom) / 2f)
-        lineTo((left - arm).coerceAtLeast(0f), (top + bottom) / 2f)
-      }
-      drawPath(path, strokeColor, style = ComposeStroke(width = strokeWidthPx))
-    }
-    ShapeType.COORDINATE_AXES -> {
-      val cx = (left + right) / 2f
-      val cy = (top + bottom) / 2f
-      drawLine(strokeColor, Offset(left, cy), Offset(right, cy), strokeWidth = strokeWidthPx)
-      drawLine(strokeColor, Offset(cx, bottom), Offset(cx, top), strokeWidth = strokeWidthPx)
-      val ah = 8f * camera.zoom * density
-      drawLine(strokeColor, Offset(right, cy), Offset(right - ah, cy - ah * 0.6f), strokeWidth = strokeWidthPx)
-      drawLine(strokeColor, Offset(right, cy), Offset(right - ah, cy + ah * 0.6f), strokeWidth = strokeWidthPx)
-      drawLine(strokeColor, Offset(cx, top), Offset(cx - ah * 0.6f, top + ah), strokeWidth = strokeWidthPx)
-      drawLine(strokeColor, Offset(cx, top), Offset(cx + ah * 0.6f, top + ah), strokeWidth = strokeWidthPx)
-    }
-    ShapeType.POLYGON -> {
-      if (s.points.size >= 3) {
-        val path = Path()
-        s.points.forEachIndexed { idx, np ->
-          val px = left + np.x * sz.width
-          val py = top + np.y * sz.height
-          if (idx == 0) path.moveTo(px, py) else path.lineTo(px, py)
-        }
-        path.close()
-        drawPath(path, fillColor)
-        drawPath(path, strokeColor, style = ComposeStroke(width = strokeWidthPx))
-      }
+    Box(contentAlignment = Alignment.Center) {
+      Icon(Icons.Default.Close, contentDescription = contentDescription, modifier = Modifier.size(14.dp))
     }
   }
 }
@@ -941,79 +838,6 @@ private fun TapeOverlayItem(
           Text("×", style = MaterialTheme.typography.labelSmall, color = Color.White, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
         }
       }
-    }
-  }
-}
-
-@Composable
-private fun TextBoxOverlayItem(
-  item: TextBoxItem,
-  fontFile: File?,
-  camera: CanvasCamera,
-  density: Float,
-  canEdit: Boolean,
-  onMove: (Float, Float) -> Unit,
-  onMoveEnd: () -> Unit,
-  onClick: () -> Unit,
-) {
-  val currentScale by rememberUpdatedState(camera.zoom * density)
-  val currentOnMove by rememberUpdatedState(onMove)
-  val currentOnMoveEnd by rememberUpdatedState(onMoveEnd)
-  val tl = camera.worldToScreenPoint(Offset(item.x, item.y), density)
-  val bg = if ((item.backgroundColorHex ushr 24) > 0) Color(item.backgroundColorHex) else Color.Transparent
-  val customFontFamily = remember(fontFile?.absolutePath, fontFile?.lastModified()) {
-    fontFile?.takeIf { it.exists() }?.let { f ->
-      runCatching { FontFamily(Typeface.createFromFile(f)) }.getOrNull()
-    }
-  }
-
-  Column(
-    modifier = Modifier
-      .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
-      .widthIn(min = 60.dp, max = (item.widthDp * camera.zoom).dp)
-      .background(bg, RoundedCornerShape(6.dp))
-      .then(
-        if (canEdit) {
-          Modifier
-            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
-            .pointerInput(item.id) {
-              detectDragGestures(
-                onDragEnd = { currentOnMoveEnd() },
-                onDragCancel = { currentOnMoveEnd() },
-                onDrag = { change, drag ->
-                  change.consume()
-                  currentOnMove(drag.x / currentScale, drag.y / currentScale)
-                },
-              )
-            }
-            .clickable(onClick = onClick)
-        } else Modifier,
-      )
-      .padding(6.dp),
-  ) {
-    if (item.isTranslationOverlay) {
-      Text(
-        "翻訳ノート",
-        style = MaterialTheme.typography.labelSmall,
-        fontWeight = FontWeight.Bold,
-        color = Color(0xFFB45309),
-      )
-    }
-    Text(
-      text = item.text,
-      color = Color(item.textColorHex),
-      fontFamily = customFontFamily,
-      fontSize = (item.fontSizeSp * camera.zoom).coerceIn(8f, 48f).sp,
-      lineHeight = (item.fontSizeSp * 1.35f * camera.zoom).coerceIn(11f, 64f).sp,
-    )
-    if (item.decorationUnderline) {
-      Box(
-        modifier = Modifier
-          .padding(top = 2.dp)
-          .widthIn(min = 48.dp, max = ((item.widthDp - 12f) * camera.zoom).coerceAtLeast(48f).dp)
-          .size(height = (4f * camera.zoom).coerceIn(2f, 8f).dp, width = ((item.widthDp - 16f) * camera.zoom).coerceAtLeast(48f).dp)
-          .background(Color(item.underlineColorHex), RoundedCornerShape(3.dp)),
-      )
     }
   }
 }
@@ -1168,92 +992,6 @@ private fun StickyNoteOverlayItem(
             .padding(top = 6.dp)
             .then(if (canDragAndEdit) Modifier.clickable(onClick = onEdit) else Modifier),
         )
-      }
-    }
-  }
-}
-
-@Composable
-private fun TableOverlayItem(
-  table: TableItem,
-  camera: CanvasCamera,
-  density: Float,
-  interactive: Boolean,
-  canEditCells: Boolean,
-  isEraser: Boolean,
-  onMove: (Float, Float) -> Unit,
-  onMoveEnd: () -> Unit,
-  onEditCell: (Int, Int) -> Unit,
-  onDelete: () -> Unit,
-) {
-  val currentScale by rememberUpdatedState(camera.zoom * density)
-  val currentOnMove by rememberUpdatedState(onMove)
-  val currentOnMoveEnd by rememberUpdatedState(onMoveEnd)
-  val tl = camera.worldToScreenPoint(Offset(table.x, table.y), density)
-  val cellW = (table.cellWidthDp * camera.zoom).dp
-  val cellH = (table.cellHeightDp * camera.zoom).dp
-
-  Column(
-    modifier = Modifier
-      .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) },
-  ) {
-    if (interactive) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Surface(
-          shape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp),
-          color = MaterialTheme.colorScheme.secondaryContainer,
-          modifier = Modifier.pointerInput(table.id) {
-            detectDragGestures(
-              onDragEnd = { currentOnMoveEnd() },
-              onDragCancel = { currentOnMoveEnd() },
-              onDrag = { change, drag ->
-                change.consume()
-                currentOnMove(drag.x / currentScale, drag.y / currentScale)
-              },
-            )
-          },
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Icon(Icons.Default.DragIndicator, contentDescription = "移動", modifier = Modifier.size(14.dp))
-            Text("表", style = MaterialTheme.typography.labelSmall)
-          }
-        }
-        if (isEraser) {
-          IconButton(onClick = onDelete, modifier = Modifier.size(22.dp)) {
-            Icon(Icons.Default.Close, contentDescription = "表を削除", modifier = Modifier.size(14.dp))
-          }
-        }
-      }
-    }
-
-    Column(
-      modifier = Modifier.border(1.5.dp, Color(table.borderColorHex)),
-    ) {
-      for (r in 0 until table.rows) {
-        Row {
-          for (c in 0 until table.cols) {
-            val text = table.cells.getOrNull(r * table.cols + c).orEmpty()
-            Box(
-              contentAlignment = Alignment.CenterStart,
-              modifier = Modifier
-                .size(width = cellW, height = cellH)
-                .background(if (r == 0) Color(table.headerColorHex) else Color.White.copy(alpha = 0.85f))
-                .border(0.75.dp, Color(table.borderColorHex))
-                .then(if (canEditCells) Modifier.clickable { onEditCell(r, c) } else Modifier)
-                .padding(horizontal = 6.dp, vertical = 2.dp),
-            ) {
-              Text(
-                text = text,
-                fontSize = (12f * camera.zoom).coerceIn(8f, 28f).sp,
-                color = Color(0xFF1A1C1E),
-                maxLines = 2,
-              )
-            }
-          }
-        }
       }
     }
   }

@@ -133,6 +133,7 @@ interface NotebookRepository {
 
   suspend fun loadPageObjects(notebookId: String, pageId: String): PageObjects
   suspend fun savePageObjects(notebookId: String, pageId: String, objects: PageObjects)
+  suspend fun pruneOrphanMediaFiles(notebookId: String, minAgeMs: Long = 60_000L): Int
 
   fun getPdfFile(notebookId: String): File
   fun getPdfSourceFile(notebookId: String, fileName: String): File
@@ -914,6 +915,35 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   }
 
   override fun getFontDir(): File = fontsDir.also { if (!it.exists()) it.mkdirs() }
+
+  override suspend fun pruneOrphanMediaFiles(notebookId: String, minAgeMs: Long): Int = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      ensureRoot()
+      val nbDir = File(notebooksDir, notebookId)
+      if (!nbDir.exists() || !nbDir.isDirectory) return@withLock 0
+      val doc = readDocumentLocked(notebookId) ?: return@withLock 0
+
+      val allPages = doc.pages + doc.deletedPages
+      val pageObjectsList = allPages.map { page ->
+        val objFile = objectsFile(notebookId, page.id)
+        if (!objFile.exists()) PageObjects()
+        else runCatching { json.decodeFromString<PageObjects>(objFile.readText()) }.getOrDefault(PageObjects())
+      }
+      val presets = if (!paperStylePresetsFile.exists()) {
+        emptyList()
+      } else {
+        runCatching { json.decodeFromString<List<PaperStylePreset>>(paperStylePresetsFile.readText()) }
+          .getOrDefault(emptyList())
+      }
+
+      val nowMs = System.currentTimeMillis()
+      val referencedMedia = MediaGarbageCollector.collectReferencedMediaNames(doc, pageObjectsList, presets)
+      val referencedAudio = MediaGarbageCollector.collectReferencedAudioNames(doc)
+      val mediaPruned = MediaGarbageCollector.pruneDirectory(File(nbDir, "media"), referencedMedia, nowMs, minAgeMs)
+      val audioPruned = MediaGarbageCollector.pruneDirectory(File(nbDir, "audio"), referencedAudio, nowMs, minAgeMs)
+      mediaPruned + audioPruned
+    }
+  }
 
   override suspend fun loadPenCases(): List<PenCaseProfile> = withContext(Dispatchers.IO) {
     ioMutex.withLock {

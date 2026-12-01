@@ -59,6 +59,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -229,9 +230,9 @@ fun PdfMindMapSidePanel(
                   "P.${node.sourcePageIndex + 1}",
                   style = MaterialTheme.typography.labelSmall,
                   fontWeight = FontWeight.Bold,
-                  color = Color(0xFF1E3A8A),
+                  color = MaterialTheme.colorScheme.primary,
                   modifier = Modifier
-                    .background(Color.White.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), RoundedCornerShape(4.dp))
                     .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
                 if (!parentTitle.isNullOrBlank()) {
@@ -413,11 +414,26 @@ fun MiniBrowserSidePanel(
         }
       }
 
+      DisposableEffect(Unit) {
+        onDispose {
+          webViewRef?.apply {
+            stopLoading()
+            loadUrl("about:blank")
+            clearHistory()
+            removeAllViews()
+            destroy()
+          }
+          webViewRef = null
+        }
+      }
+
       AndroidView(
         factory = { ctx ->
           WebView(ctx).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
             webViewClient = object : WebViewClient() {
               override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val u = request?.url?.toString().orEmpty()

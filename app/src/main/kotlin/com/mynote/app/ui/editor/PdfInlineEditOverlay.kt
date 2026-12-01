@@ -97,6 +97,7 @@ fun PdfInlineEditOverlay(
   onRevert: () -> Unit,
   onCancel: () -> Unit,
   modifier: Modifier = Modifier,
+  smartInversion: Boolean = false,
 ) {
   val density = LocalDensity.current.density
   val scale = camera.zoom * density
@@ -230,11 +231,18 @@ fun PdfInlineEditOverlay(
         }
 
         // Direct in-place text editor box + right-edge width handle
+        val editorBg = if (smartInversion) Color(0xFF1E293B).copy(alpha = 0.92f) else Color.White.copy(alpha = 0.92f)
+        val rawInkColor = Color(para.colorRgbInt).let { c -> if (c.alpha < 0.2f) Color.Black else c }
+        val effectiveTextColor = if (smartInversion && (rawInkColor.red + rawInkColor.green + rawInkColor.blue) < 0.9f) {
+          Color(0xFFF8FAFC)
+        } else {
+          rawInkColor
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
           Box(
             modifier = Modifier
               .width(widthDpUI.dp)
-              .background(Color.White.copy(alpha = 0.90f), RoundedCornerShape(4.dp))
+              .background(editorBg, RoundedCornerShape(4.dp))
               .border(2.dp, borderColor, RoundedCornerShape(4.dp))
               .padding(horizontal = 6.dp, vertical = 4.dp),
           ) {
@@ -242,7 +250,7 @@ fun PdfInlineEditOverlay(
               value = session.draftText,
               onValueChange = onDraftTextChange,
               textStyle = TextStyle(
-                color = Color(para.colorRgbInt).let { c -> if (c.alpha < 0.2f) Color.Black else c },
+                color = effectiveTextColor,
                 fontSize = fontSizeSp.sp,
                 lineHeight = (fontSizeSp * 1.25f).sp,
                 fontWeight = if (PdfFontResolver.classifyFontFamily(para.baseFontName).isBold) {

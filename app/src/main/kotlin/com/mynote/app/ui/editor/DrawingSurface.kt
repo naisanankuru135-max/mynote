@@ -2,6 +2,7 @@ package com.mynote.app.ui.editor
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -127,6 +128,7 @@ fun DrawingSurface(
   stripPages: List<StripPageStrokeLayer> = emptyList(),
   strokeRenderGeneration: Long = 0L,
   onPdfTextTap: (worldPos: Offset) -> Unit = {},
+  onPointerDownOnCanvas: () -> Unit = {},
 ) {
   val density = LocalDensity.current.density
 
@@ -191,8 +193,24 @@ fun DrawingSurface(
   val currentOnTwoFingerTap by rememberUpdatedState(onTwoFingerTap)
   val currentOnThreeFingerTap by rememberUpdatedState(onThreeFingerTap)
   val currentOnPdfTextTap by rememberUpdatedState(onPdfTextTap)
+  val currentOnPointerDownOnCanvas by rememberUpdatedState(onPointerDownOnCanvas)
+  val currentActiveToolState by rememberUpdatedState(activeTool)
 
-  Box(modifier = modifier.fillMaxSize()) {
+  Box(
+    modifier = modifier
+      .fillMaxSize()
+      .pointerInputWithSiblingFallthrough {
+        awaitEachGesture {
+          val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+          if (!down.isConsumed &&
+            currentActiveToolState != EditorTool.SHAPE &&
+            currentActiveToolState != EditorTool.TAPE
+          ) {
+            currentOnPointerDownOnCanvas()
+          }
+        }
+      },
+  ) {
     // Layer 1: Dry ink across all visible layers (bottom-to-top) + Stylus Hover Cursor
     Canvas(modifier = Modifier.fillMaxSize()) {
       val nativeCanvas = drawContext.canvas.nativeCanvas

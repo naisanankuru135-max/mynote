@@ -413,6 +413,7 @@ data class TableItem(
   val borderColorHex: Long = 0xFF546E7A,
   val headerColorHex: Long = 0xFFE3F2FD,
   val cells: List<String> = List(9) { "" },
+  val transparentCells: Boolean = false,
 )
 
 /**

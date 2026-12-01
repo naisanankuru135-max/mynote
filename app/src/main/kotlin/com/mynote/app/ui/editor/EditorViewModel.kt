@@ -92,8 +92,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -202,6 +202,7 @@ data class EditorUiState(
   val mindMapNodes: List<MindMapNode> = emptyList(),
   val openTabMetas: List<NotebookMeta> = emptyList(),
   val editLayerMode: EditorEditLayerMode = EditorEditLayerMode.CONTENT,
+  val selectedObjectId: String? = null,
   val selectedBackgroundDecorId: String? = null,
   val paperStylePresets: List<PaperStylePreset> = emptyList(),
   val customCsvStamps: List<CsvTableStamp> = emptyList(),
@@ -237,6 +238,10 @@ data class EditorUiState(
  * Coordinates all notebook editing operations: ink strokes, lasso, vertical space insertion,
  * PDF rendering & margins, structured objects, Pomodoro timer, Audio-to-Ink Sync, and Gemini AI.
  */
+private object MyNotePersistenceScope {
+  val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+}
+
 class EditorViewModel(
   application: Application,
   private val repository: NotebookRepository,
@@ -267,7 +272,7 @@ class EditorViewModel(
   private val stripLoadMutex = Mutex()
   private var lastViewportMetrics: Triple<Float, Float, Float>? = null
   private var convertToTextJob: Job? = null
-  private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private var suppressMicroStrokeUntilMs: Long = 0L
   private val persistenceQueue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
 
   init {
@@ -291,16 +296,14 @@ class EditorViewModel(
   }
 
   private fun startPersistenceWorker() {
-    persistenceScope.launch {
-      try {
-        for (task in persistenceQueue) {
-          try {
+    MyNotePersistenceScope.scope.launch {
+      for (task in persistenceQueue) {
+        try {
+          withContext(NonCancellable) {
             task()
-          } catch (_: Exception) {
           }
+        } catch (_: Exception) {
         }
-      } finally {
-        persistenceScope.cancel()
       }
     }
   }
@@ -336,7 +339,9 @@ class EditorViewModel(
         id == notebookId || allNotebooks.any { it.id == id }
       }
       val nextSettings = if (activeIds != settings.openNotebookTabIds) {
-        settings.copy(openNotebookTabIds = activeIds).also { repository.saveSettings(it) }
+        settings.copy(openNotebookTabIds = activeIds).also { updated ->
+          persistenceQueue.trySend { repository.saveSettings(updated) }
+        }
       } else settings
       val tabMetas = activeIds.mapNotNull { id ->
         if (id == doc.meta.id) doc.meta else allNotebooks.firstOrNull { it.id == id }
@@ -717,7 +722,7 @@ class EditorViewModel(
   }
 
   fun toggleReadingMode() {
-    _uiState.update { it.copy(isReadingMode = !it.isReadingMode) }
+    _uiState.update { it.copy(isReadingMode = !it.isReadingMode, selectedObjectId = null) }
   }
 
   fun updateSettingsInline(transform: (AppSettings) -> AppSettings) {
@@ -939,6 +944,14 @@ class EditorViewModel(
 
   fun onStrokesFinished(newStrokes: List<Stroke>) {
     if (newStrokes.isEmpty()) return
+    if (System.currentTimeMillis() <= suppressMicroStrokeUntilMs &&
+      newStrokes.all { s ->
+        val box = s.shape.computeBoundingBox()
+        box == null || ((box.xMax - box.xMin) < 8f && (box.yMax - box.yMin) < 8f)
+      }
+    ) {
+      return
+    }
     var state = _uiState.value
     if (isVerticalStrip(state)) {
       val firstBox = newStrokes.first().shape.computeBoundingBox()
@@ -1670,7 +1683,7 @@ class EditorViewModel(
     val nextObjects = _uiState.value.pageObjects.copy(
       shapes = _uiState.value.pageObjects.shapes + preview,
     )
-    updateAndPersistObjects(pageId, nextObjects)
+    updateAndPersistObjects(pageId, nextObjects, selectObjectId = preview.id)
   }
 
   fun deleteShape(shapeId: String) {
@@ -1678,7 +1691,38 @@ class EditorViewModel(
     val next = _uiState.value.pageObjects.copy(
       shapes = _uiState.value.pageObjects.shapes.filterNot { it.id == shapeId },
     )
+    clearSelectionIfDeleted(shapeId)
     updateAndPersistObjects(pageId, next)
+  }
+
+  fun moveShape(id: String, dxDp: Float, dyDp: Float) {
+    _uiState.update { st ->
+      val updated = st.pageObjects.shapes.map { s ->
+        if (s.id != id) s
+        else s.copy(x1 = s.x1 + dxDp, y1 = s.y1 + dyDp, x2 = s.x2 + dxDp, y2 = s.y2 + dyDp)
+      }
+      st.copy(pageObjects = st.pageObjects.copy(shapes = updated))
+    }
+  }
+
+  fun resizeShape(id: String, dwDp: Float, dhDp: Float) {
+    _uiState.update { st ->
+      val updated = st.pageObjects.shapes.map { s ->
+        if (s.id != id) s
+        else {
+          if (s.type == ShapeType.LINE || s.type == ShapeType.ARROW) {
+            s.copy(x2 = s.x2 + dwDp, y2 = s.y2 + dhDp)
+          } else {
+            val l = minOf(s.x1, s.x2)
+            val t = minOf(s.y1, s.y2)
+            val w = (abs(s.x2 - s.x1) + dwDp).coerceIn(24f, 1200f)
+            val h = (abs(s.y2 - s.y1) + dhDp).coerceIn(24f, 1200f)
+            s.copy(x1 = l, y1 = t, x2 = l + w, y2 = t + h)
+          }
+        }
+      }
+      st.copy(pageObjects = st.pageObjects.copy(shapes = updated))
+    }
   }
 
   fun startTape(worldPos: Offset) {
@@ -1726,7 +1770,29 @@ class EditorViewModel(
       heightDp = rect.height.coerceAtLeast(24f),
     )
     val next = _uiState.value.pageObjects.copy(tapes = _uiState.value.pageObjects.tapes + tape)
-    updateAndPersistObjects(pageId, next)
+    updateAndPersistObjects(pageId, next, selectObjectId = tape.id)
+  }
+
+  fun moveTape(id: String, dxDp: Float, dyDp: Float) {
+    _uiState.update { st ->
+      val updated = st.pageObjects.tapes.map { t ->
+        if (t.id == id) t.copy(x = t.x + dxDp, y = t.y + dyDp) else t
+      }
+      st.copy(pageObjects = st.pageObjects.copy(tapes = updated))
+    }
+  }
+
+  fun resizeTape(id: String, dwDp: Float, dhDp: Float) {
+    _uiState.update { st ->
+      val updated = st.pageObjects.tapes.map { t ->
+        if (t.id != id) t
+        else t.copy(
+          widthDp = (t.widthDp + dwDp).coerceIn(36f, 1000f),
+          heightDp = (t.heightDp + dhDp).coerceIn(24f, 400f),
+        )
+      }
+      st.copy(pageObjects = st.pageObjects.copy(tapes = updated))
+    }
   }
 
   fun toggleTapeReveal(tapeId: String) {
@@ -1764,6 +1830,7 @@ class EditorViewModel(
     val next = _uiState.value.pageObjects.copy(
       tapes = _uiState.value.pageObjects.tapes.filterNot { it.id == tapeId },
     )
+    clearSelectionIfDeleted(tapeId)
     updateAndPersistObjects(pageId, next)
   }
 
@@ -1802,7 +1869,17 @@ class EditorViewModel(
       y = (centerWorld.y - 24f).coerceAtLeast(20f),
       text = text.ifBlank { "テキスト" },
     )
-    updateAndPersistObjects(pageId, _uiState.value.pageObjects.copy(textBoxes = _uiState.value.pageObjects.textBoxes + item))
+    updateAndPersistObjects(pageId, _uiState.value.pageObjects.copy(textBoxes = _uiState.value.pageObjects.textBoxes + item), selectObjectId = item.id)
+  }
+
+  fun resizeTextBox(id: String, dwDp: Float) {
+    _uiState.update { st ->
+      val updated = st.pageObjects.textBoxes.map { tb ->
+        if (tb.id != id) tb
+        else tb.copy(widthDp = (tb.widthDp + dwDp).coerceIn(80f, 1000f))
+      }
+      st.copy(pageObjects = st.pageObjects.copy(textBoxes = updated))
+    }
   }
 
   /**
@@ -1904,7 +1981,7 @@ class EditorViewModel(
         caption = name,
       )
       val next = _uiState.value.pageObjects.copy(images = _uiState.value.pageObjects.images + item)
-      updateAndPersistObjects(pageId, next)
+      updateAndPersistObjects(pageId, next, selectObjectId = item.id)
       _uiState.update { it.copy(statusMessage = "画像を挿入しました") }
     }
   }
@@ -1933,7 +2010,7 @@ class EditorViewModel(
         heightDp = heightDp,
         caption = caption,
       )
-      updateAndPersistObjects(pageId, _uiState.value.pageObjects.copy(images = _uiState.value.pageObjects.images + item))
+      updateAndPersistObjects(pageId, _uiState.value.pageObjects.copy(images = _uiState.value.pageObjects.images + item), selectObjectId = item.id)
     }
   }
 
@@ -1954,7 +2031,7 @@ class EditorViewModel(
         heightDp = heightDp,
         caption = caption,
       )
-      updateAndPersistObjects(pageId, _uiState.value.pageObjects.copy(images = _uiState.value.pageObjects.images + item))
+      updateAndPersistObjects(pageId, _uiState.value.pageObjects.copy(images = _uiState.value.pageObjects.images + item), selectObjectId = item.id)
     }
   }
 
@@ -1978,7 +2055,7 @@ class EditorViewModel(
       fillAlpha = 0.14f,
       points = vertices,
     )
-    updateAndPersistObjects(pageId, _uiState.value.pageObjects.copy(shapes = _uiState.value.pageObjects.shapes + shape))
+    updateAndPersistObjects(pageId, _uiState.value.pageObjects.copy(shapes = _uiState.value.pageObjects.shapes + shape), selectObjectId = shape.id)
   }
 
   fun movePolygonVertex(shapeId: String, vertexIdx: Int, newNormX: Float, newNormY: Float) {
@@ -2042,6 +2119,7 @@ class EditorViewModel(
   fun deleteImage(id: String) {
     val pageId = _uiState.value.currentPage?.id ?: return
     val next = _uiState.value.pageObjects.copy(images = _uiState.value.pageObjects.images.filterNot { it.id == id })
+    clearSelectionIfDeleted(id)
     updateAndPersistObjects(pageId, next)
   }
 
@@ -2050,6 +2128,7 @@ class EditorViewModel(
     val next = _uiState.value.pageObjects.copy(
       textBoxes = _uiState.value.pageObjects.textBoxes.filterNot { it.id == id },
     )
+    clearSelectionIfDeleted(id)
     updateAndPersistObjects(pageId, next)
   }
 
@@ -2062,7 +2141,7 @@ class EditorViewModel(
       body = body,
       isExpanded = true,
     )
-    updateAndPersistObjects(pageId, _uiState.value.pageObjects.copy(stickyNotes = _uiState.value.pageObjects.stickyNotes + note))
+    updateAndPersistObjects(pageId, _uiState.value.pageObjects.copy(stickyNotes = _uiState.value.pageObjects.stickyNotes + note), selectObjectId = note.id)
   }
 
   /**
@@ -2103,6 +2182,7 @@ class EditorViewModel(
     val next = _uiState.value.pageObjects.copy(
       stickyNotes = _uiState.value.pageObjects.stickyNotes.filterNot { it.id == id },
     )
+    clearSelectionIfDeleted(id)
     updateAndPersistObjects(pageId, next)
   }
 
@@ -2117,7 +2197,32 @@ class EditorViewModel(
       cols = c,
       cells = List(r * c) { "" },
     )
-    updateAndPersistObjects(pageId, _uiState.value.pageObjects.copy(tables = _uiState.value.pageObjects.tables + table))
+    updateAndPersistObjects(pageId, _uiState.value.pageObjects.copy(tables = _uiState.value.pageObjects.tables + table), selectObjectId = table.id)
+  }
+
+  fun resizeTable(id: String, dwDp: Float, dhDp: Float) {
+    _uiState.update { st ->
+      val updated = st.pageObjects.tables.map { tbl ->
+        if (tbl.id != id) tbl
+        else {
+          val cols = tbl.cols.coerceAtLeast(1)
+          val rows = tbl.rows.coerceAtLeast(1)
+          tbl.copy(
+            cellWidthDp = (tbl.cellWidthDp + dwDp / cols).coerceIn(40f, 320f),
+            cellHeightDp = (tbl.cellHeightDp + dhDp / rows).coerceIn(28f, 160f),
+          )
+        }
+      }
+      st.copy(pageObjects = st.pageObjects.copy(tables = updated))
+    }
+  }
+
+  fun toggleTableTransparentCells(id: String) {
+    val pageId = _uiState.value.currentPage?.id ?: return
+    val updated = _uiState.value.pageObjects.tables.map { tbl ->
+      if (tbl.id == id) tbl.copy(transparentCells = !tbl.transparentCells) else tbl
+    }
+    updateAndPersistObjects(pageId, _uiState.value.pageObjects.copy(tables = updated))
   }
 
   /**
@@ -2168,18 +2273,42 @@ class EditorViewModel(
     val next = _uiState.value.pageObjects.copy(
       tables = _uiState.value.pageObjects.tables.filterNot { it.id == tableId },
     )
+    clearSelectionIfDeleted(tableId)
     updateAndPersistObjects(pageId, next)
+  }
+
+  fun selectObject(id: String?) {
+    _uiState.update { it.copy(selectedObjectId = id) }
+  }
+
+  fun clearSelectedObject() {
+    if (_uiState.value.selectedObjectId != null) {
+      _uiState.update { it.copy(selectedObjectId = null) }
+    }
+  }
+
+  fun onLongPressSelectObject(id: String) {
+    suppressMicroStrokeUntilMs = System.currentTimeMillis() + 500L
+    _uiState.update { it.copy(selectedObjectId = id) }
+  }
+
+  private fun clearSelectionIfDeleted(deletedId: String) {
+    if (_uiState.value.selectedObjectId == deletedId) {
+      _uiState.update { it.copy(selectedObjectId = null) }
+    }
   }
 
   private fun updateAndPersistObjects(
     pageId: String,
     objects: PageObjects,
     recordHistory: Boolean = true,
+    selectObjectId: String? = null,
   ) {
     _uiState.update {
       it.copy(
         pageObjects = objects,
         stripPageObjects = it.stripPageObjects + (pageId to objects),
+        selectedObjectId = selectObjectId ?: it.selectedObjectId,
       )
     }
     if (recordHistory) pushCurrentPageSnapshot()
@@ -2680,6 +2809,7 @@ class EditorViewModel(
       _uiState.update { cur ->
         cur.copy(
           currentPageIndex = index,
+          selectedObjectId = null,
           activeLayerId = resolvedLayerId,
           layerStrokes = loadedStrokes,
           stripLayerStrokes = cur.stripLayerStrokes + (targetPage.id to loadedStrokes),
@@ -3161,7 +3291,7 @@ class EditorViewModel(
           if (idx == state.currentPageIndex) {
             _uiState.update { it.copy(pageObjects = updated) }
           }
-          repository.savePageObjects(notebookId, p.id, updated)
+          persistenceQueue.trySend { repository.savePageObjects(notebookId, p.id, updated) }
         }
       }
       searchInNotebook(replaceText)
@@ -3737,6 +3867,7 @@ class EditorViewModel(
       }
       it.copy(
         editLayerMode = next,
+        selectedObjectId = if (next == EditorEditLayerMode.BACKGROUND) null else it.selectedObjectId,
         selectedBackgroundDecorId = if (next == EditorEditLayerMode.CONTENT) null else it.selectedBackgroundDecorId,
         statusMessage = if (next == EditorEditLayerMode.BACKGROUND) "背景編集モード（背景デコ・枠を移動可能）" else "本文編集モード（背景を自動ロック）",
       )
@@ -3857,6 +3988,7 @@ class EditorViewModel(
     _uiState.update {
       it.copy(
         editLayerMode = mode,
+        selectedObjectId = if (mode == EditorEditLayerMode.BACKGROUND) null else it.selectedObjectId,
         selectedBackgroundDecorId = if (mode == EditorEditLayerMode.CONTENT) null else it.selectedBackgroundDecorId,
         statusMessage = if (mode == EditorEditLayerMode.BACKGROUND) "背景をデコるモード（下地デコのみ編集可）" else "通常筆記モード（背景を自動ロック）",
       )
@@ -4295,7 +4427,7 @@ class EditorViewModel(
       cols = stamp.cols,
       cells = stamp.cells,
     )
-    updateAndPersistObjects(pageId, _uiState.value.pageObjects.copy(tables = _uiState.value.pageObjects.tables + table))
+    updateAndPersistObjects(pageId, _uiState.value.pageObjects.copy(tables = _uiState.value.pageObjects.tables + table), selectObjectId = table.id)
   }
 
   fun insertPageAt(afterCurrent: Boolean, templateOverride: PaperTemplate? = null) {
@@ -4631,7 +4763,19 @@ class EditorViewModel(
   }
 
   override fun onCleared() {
-    super.onCleared()
+    val docSnap = snapshotCurrentDocument()
+    val curPage = _uiState.value.currentPage
+    val curObjects = _uiState.value.pageObjects
+    persistenceQueue.trySend {
+      if (curPage != null) {
+        repository.savePageObjects(notebookId, curPage.id, curObjects)
+      }
+      if (docSnap != null) {
+        repository.saveNotebookDocument(docSnap)
+      }
+      repository.pruneOrphanMediaFiles(notebookId)
+    }
+    persistenceQueue.close()
     ambientSoundEngine.stop()
     liveSpeechTranscriber.stop()
     audioSyncManager.release()
@@ -4641,7 +4785,7 @@ class EditorViewModel(
     timerJob?.cancel()
     laserTickerJob?.cancel()
     convertToTextJob?.cancel()
-    persistenceQueue.close()
+    super.onCleared()
   }
 
   class Factory(

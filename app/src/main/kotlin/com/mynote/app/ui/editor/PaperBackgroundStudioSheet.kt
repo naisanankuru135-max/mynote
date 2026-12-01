@@ -50,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,7 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -69,7 +70,6 @@ import com.mynote.app.data.PageMeta
 import com.mynote.app.data.PaperStylePreset
 import com.mynote.app.data.PaperTemplate
 import com.mynote.app.data.PaperTexture
-import com.mynote.app.data.SvgRenderer
 import kotlin.math.roundToInt
 
 /**
@@ -369,8 +369,11 @@ fun PaperBackgroundStudioSheet(
             Text("背景線画・フレーム・マステを追加", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
             Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               (AssetGalleryCatalog.PAPER_DECO_STICKERS + AssetGalleryCatalog.LEARNING_STICKER_PRESETS).forEach { sticker ->
-                val bmp = remember(sticker.id) {
-                  runCatching { SvgRenderer.renderToBitmap(sticker.svgContent, 96, 72).asImageBitmap() }.getOrNull()
+                val bmp by produceState<ImageBitmap?>(
+                  initialValue = UiBitmapCache.getCached("svgstr:studio_${sticker.id}:96x72"),
+                  sticker.id,
+                ) {
+                  value = UiBitmapCache.loadSvgContentBitmap("studio_${sticker.id}", sticker.svgContent, 96, 72)
                 }
                 Surface(
                   shape = RoundedCornerShape(12.dp),
@@ -378,8 +381,8 @@ fun PaperBackgroundStudioSheet(
                   modifier = Modifier.clickable { onAddDecoSvg(sticker.svgContent, sticker.widthDp, sticker.heightDp) },
                 ) {
                   Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(8.dp)) {
-                    if (bmp != null) {
-                      Image(bitmap = bmp, contentDescription = sticker.name, contentScale = ContentScale.Fit, modifier = Modifier.size(width = 68.dp, height = 46.dp))
+                    bmp?.let { imgBmp ->
+                      Image(bitmap = imgBmp, contentDescription = sticker.name, contentScale = ContentScale.Fit, modifier = Modifier.size(width = 68.dp, height = 46.dp))
                     }
                     Text(sticker.name, style = MaterialTheme.typography.labelSmall)
                   }
