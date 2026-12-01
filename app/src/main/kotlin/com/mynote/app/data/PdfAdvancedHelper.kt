@@ -2,26 +2,39 @@ package com.mynote.app.data
 
 import android.app.PendingIntent
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.RectF
+import androidx.core.graphics.createBitmap
 import androidx.ink.brush.compose.composeColor
 import androidx.ink.strokes.StrokeInput
 import com.tom_roush.pdfbox.cos.COSArray
+import com.tom_roush.pdfbox.cos.COSDictionary
 import com.tom_roush.pdfbox.cos.COSFloat
 import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.graphics.color.PDColor
 import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceRGB
+import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionGoTo
 import com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionURI
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationMarkup
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAppearanceDictionary
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAppearanceStream
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDBorderStyleDictionary
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageDestination
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
+import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.OutputStream
+import kotlin.math.roundToInt
 
 data class PdfHyperlinkRect(
   val leftPt: Float,
@@ -106,8 +119,80 @@ object PdfAdvancedHelper {
   }
 
   /**
-   * Exports the notebook with standard PDF `/Ink` annotations (`PDAnnotationMarkup` + `InkList`)
-   * so external desktop PDF readers can still select, move, or delete handwritten strokes (Item 27).
+   * Extracts embedded PDF outline hierarchy (`PDDocumentCatalog.documentOutline`) into
+   * navigable [ExcerptBookmark] entries (`R4-06`).
+   */
+  suspend fun extractOutlineBookmarks(
+    pdfFile: File,
+  ): List<ExcerptBookmark> = withContext(Dispatchers.IO) {
+    if (!pdfFile.exists()) return@withContext emptyList()
+    runCatching {
+      PDDocument.load(pdfFile).use { doc ->
+        val rootOutline = doc.documentCatalog?.documentOutline ?: return@use emptyList()
+        val out = mutableListOf<ExcerptBookmark>()
+        fun walk(item: PDOutlineItem?, depth: Int) {
+          var cur = item
+          while (cur != null && out.size < 300) {
+            val destPage = runCatching { cur.findDestinationPage(doc) }.getOrNull()
+            val pageIdx = if (destPage != null) doc.pages.indexOf(destPage) else -1
+            val rawTitle = cur.title?.trim().orEmpty()
+            if (rawTitle.isNotEmpty() && pageIdx in 0 until doc.numberOfPages) {
+              val prefix = if (depth > 0) "  ".repeat(depth.coerceAtMost(4)) else ""
+              out.add(
+                ExcerptBookmark(
+                  label = "$prefix$rawTitle".take(120),
+                  pageIndex = pageIdx,
+                  worldX = 0f,
+                  worldY = 0f,
+                  isOutlineHeading = true,
+                ),
+              )
+            }
+            if (depth < 4) {
+              walk(cur.firstChild, depth + 1)
+            }
+            cur = cur.nextSibling
+          }
+        }
+        walk(rootOutline.firstChild, 0)
+        out
+      }
+    }.getOrDefault(emptyList())
+  }
+
+  /**
+   * Extracts per-page body text from [pdfFile] for instant cached cross-notebook search (`R4-07`).
+   */
+  suspend fun extractPageTexts(
+    pdfFile: File,
+    maxCharsPerPage: Int = 8_000,
+  ): Map<Int, String> = withContext(Dispatchers.IO) {
+    if (!pdfFile.exists()) return@withContext emptyMap()
+    runCatching {
+      PDDocument.load(pdfFile).use { doc ->
+        val count = doc.numberOfPages
+        val stripper = PDFTextStripper()
+        val map = LinkedHashMap<Int, String>(count)
+        for (p in 0 until count) {
+          stripper.startPage = p + 1
+          stripper.endPage = p + 1
+          val txt = runCatching { stripper.getText(doc) }
+            .getOrNull()
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+            .orEmpty()
+          if (txt.isNotEmpty()) {
+            map[p] = txt.take(maxCharsPerPage)
+          }
+        }
+        map
+      }
+    }.getOrDefault(emptyMap())
+  }
+
+  /**
+   * Exports the notebook with standard PDF `/Ink` annotations (`PDAnnotationMarkup` + `InkList`),
+   * `/BS` stroke width, `/AP` appearance streams, and background templates + structured objects (`R1-19`).
    */
   suspend fun exportEditableInkAnnotationPdf(
     repository: NotebookRepository,
@@ -121,6 +206,7 @@ object PdfAdvancedHelper {
       for (page in document.pages) {
         val objects = repository.loadPageObjects(document.meta.id, page.id)
         val pdfIdx = page.pdfPageIndex
+        val hasPdfBacking = (document.meta.hasPdf || page.pdfSourceFileName != null) && pdfIdx != null
         val pdPage: PDPage = if ((document.meta.hasPdf || page.pdfSourceFileName != null) && pdfIdx != null) {
           val srcFile = if (!page.pdfSourceFileName.isNullOrBlank()) {
             repository.getPdfSourceFile(document.meta.id, page.pdfSourceFileName)
@@ -150,8 +236,78 @@ object PdfAdvancedHelper {
         val box = pdPage.cropBox ?: pdPage.mediaBox
         val sx = box.width / page.totalWidthDp.coerceAtLeast(1f)
         val sy = box.height / page.totalHeightDp.coerceAtLeast(1f)
-        val reusable = StrokeInput()
 
+        // Render paper template (for non-PDF pages) + under/over-ink objects (shapes, images, tables, textboxes, sticky notes, tapes)
+        val hasStructuredObjects = objects.backgroundDecors.isNotEmpty() ||
+          objects.images.isNotEmpty() ||
+          objects.shapes.isNotEmpty() ||
+          objects.tables.isNotEmpty() ||
+          objects.textBoxes.isNotEmpty() ||
+          objects.stickyNotes.isNotEmpty() ||
+          objects.tapes.any { !it.isRevealed }
+        val effTemplate = page.templateOverride ?: document.meta.template
+        val needsBackdropBitmap = (!hasPdfBacking && (page.showTemplateLines || !page.customSvgTemplate.isNullOrBlank() || (page.backgroundColorHex ?: document.meta.paperBackgroundColorHex) != 0xFFFFFEFBL)) || hasStructuredObjects
+        if (needsBackdropBitmap) {
+          val scalePx = 1.5f
+          val wPx = (page.totalWidthDp * scalePx).roundToInt().coerceIn(200, 2000)
+          val hPx = (page.totalHeightDp * scalePx).roundToInt().coerceIn(200, 2800)
+          val bmp = createBitmap(wPx, hPx)
+          try {
+            bmp.eraseColor(Color.TRANSPARENT)
+            val canvas = Canvas(bmp)
+            val isDark = effTemplate.isDark || (page.paperTexture ?: document.meta.paperTexture) == PaperTexture.CHALKBOARD || PdfHelper.isColorDark((page.backgroundColorHex ?: document.meta.paperBackgroundColorHex).toInt())
+            if (!hasPdfBacking) {
+              val bgCol = when {
+                (page.paperTexture ?: document.meta.paperTexture) == PaperTexture.CHALKBOARD -> Color.rgb(30, 58, 47)
+                (page.paperTexture ?: document.meta.paperTexture) == PaperTexture.CRAFT -> Color.rgb(243, 225, 200)
+                (page.paperTexture ?: document.meta.paperTexture) == PaperTexture.CREAM -> Color.rgb(253, 246, 227)
+                effTemplate.isDark -> Color.rgb(29, 32, 38)
+                else -> (page.backgroundColorHex ?: document.meta.paperBackgroundColorHex).toInt()
+              }
+              canvas.drawColor(bgCol)
+              if (!page.customSvgTemplate.isNullOrBlank()) {
+                SvgRenderer.renderToCanvas(canvas, page.customSvgTemplate, RectF(0f, 0f, wPx.toFloat(), hPx.toFloat()))
+              } else if (page.showTemplateLines) {
+                PdfHelper.drawTemplateLines(
+                  canvas = canvas,
+                  template = effTemplate,
+                  isDark = isDark,
+                  wPx = wPx.toFloat(),
+                  hPx = hPx.toFloat(),
+                  scale = scalePx,
+                  customLineColorHex = page.gridLineColorHex,
+                  lineAlpha = page.gridLineAlpha,
+                )
+              }
+            }
+            BackgroundDecorRenderer.drawToCanvas(
+              canvas = canvas,
+              decors = objects.backgroundDecors,
+              scalePxPerDp = scalePx,
+              resolveMediaFile = { fn -> repository.resolveMediaFile(document.meta.id, fn) },
+              pageBoundsPx = RectF(0f, 0f, wPx.toFloat(), hPx.toFloat()),
+            )
+            PdfHelper.drawUnderInkObjects(
+              canvas = canvas,
+              objects = objects,
+              scale = scalePx,
+              isDarkBg = !hasPdfBacking && isDark,
+              resolveMediaFile = { fn -> repository.resolveMediaFile(document.meta.id, fn) },
+              fontDir = repository.getFontDir(),
+              jpegQuality = 95,
+            )
+            PdfHelper.drawOverInkObjects(canvas, objects, scalePx, includeTapes = true)
+            val pdImg = LosslessFactory.createFromImage(outDoc, bmp)
+            PDPageContentStream(outDoc, pdPage, PDPageContentStream.AppendMode.PREPEND, true, true).takeIf { !hasPdfBacking }?.close()
+            PDPageContentStream(outDoc, pdPage, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
+              cs.drawImage(pdImg, box.lowerLeftX, box.lowerLeftY, box.width, box.height)
+            }
+          } finally {
+            bmp.recycle()
+          }
+        }
+
+        val reusable = StrokeInput()
         for (layer in page.layers) {
           if (!layer.isVisible) continue
           val strokes = repository.loadLayerStrokes(document.meta.id, page.id, layer.id)
@@ -159,6 +315,7 @@ object PdfAdvancedHelper {
             val inp = timed.stroke.inputs
             if (inp.size <= 1) continue
             val pathCoords = COSArray()
+            val pts = ArrayList<Pair<Float, Float>>(inp.size)
             var minX = Float.POSITIVE_INFINITY
             var minY = Float.POSITIVE_INFINITY
             var maxX = Float.NEGATIVE_INFINITY
@@ -168,6 +325,7 @@ object PdfAdvancedHelper {
               inp.populate(i, reusable)
               val px = box.lowerLeftX + reusable.x * sx
               val py = box.upperRightY - reusable.y * sy
+              pts.add(px to py)
               pathCoords.add(COSFloat(px))
               pathCoords.add(COSFloat(py))
               minX = minOf(minX, px)
@@ -177,18 +335,43 @@ object PdfAdvancedHelper {
             }
             val inkList = COSArray().apply { add(pathCoords) }
             val inkAnnot = PDAnnotationMarkup(
-              com.tom_roush.pdfbox.cos.COSDictionary().apply {
+              COSDictionary().apply {
                 setItem(COSName.SUBTYPE, COSName.getPDFName("Ink"))
                 setItem(COSName.getPDFName("InkList"), inkList)
               },
             )
             val brushColor = timed.stroke.brush.composeColor
+            val lineW = (timed.stroke.brush.size * sx).coerceAtLeast(0.8f)
             inkAnnot.color = PDColor(
               floatArrayOf(brushColor.red, brushColor.green, brushColor.blue),
               PDDeviceRGB.INSTANCE,
             )
-            val pad = (timed.stroke.brush.size * sx).coerceAtLeast(4f)
-            inkAnnot.rectangle = PDRectangle(minX - pad, minY - pad, (maxX - minX) + pad * 2f, (maxY - minY) + pad * 2f)
+            inkAnnot.constantOpacity = (brushColor.alpha * layer.opacity).coerceIn(0.05f, 1f)
+            inkAnnot.borderStyle = PDBorderStyleDictionary().apply { width = lineW }
+
+            val pad = maxOf(4f, lineW * 1.2f)
+            val annotRect = PDRectangle(minX - pad, minY - pad, (maxX - minX) + pad * 2f, (maxY - minY) + pad * 2f)
+            inkAnnot.rectangle = annotRect
+
+            // Build explicit /AP normal appearance stream for consistent cross-viewer rendering
+            val apStream = PDAppearanceStream(outDoc).apply {
+              bBox = annotRect
+              setResources(com.tom_roush.pdfbox.pdmodel.PDResources())
+            }
+            PDPageContentStream(outDoc, apStream).use { apCs ->
+              apCs.setStrokingColor(brushColor.red, brushColor.green, brushColor.blue)
+              apCs.setLineWidth(lineW)
+              apCs.setLineCapStyle(1)
+              apCs.setLineJoinStyle(1)
+              apCs.moveTo(pts[0].first, pts[0].second)
+              for (k in 1 until pts.size) {
+                apCs.lineTo(pts[k].first, pts[k].second)
+              }
+              apCs.stroke()
+            }
+            inkAnnot.appearance = PDAppearanceDictionary().apply {
+              setNormalAppearance(apStream)
+            }
             pdPage.annotations.add(inkAnnot)
           }
         }
@@ -211,6 +394,8 @@ object PdfAdvancedHelper {
     cachedToken: String,
     onTokenUpdated: suspend (String) -> Unit,
     onNeedsConsent: (PendingIntent) -> Unit,
+    expectedRemoteModifiedTime: String? = null,
+    forceOverwrite: Boolean = true,
   ): Result<DriveBackupFile> = withContext(Dispatchers.IO) {
     val safeName = document.meta.title.replace(Regex("[^a-zA-Z0-9._\\-ぁ-んァ-ヶ一-龥]"), "_").ifBlank { "MyNote" }
     val fileName = "${safeName}_mirror.pdf"
@@ -238,6 +423,8 @@ object PdfAdvancedHelper {
           fileName = fileName,
           file = tmpFile,
           mimeType = "application/pdf",
+          expectedRemoteModifiedTime = expectedRemoteModifiedTime,
+          forceOverwrite = forceOverwrite,
         )
       }
     } finally {

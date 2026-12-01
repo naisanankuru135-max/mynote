@@ -1,11 +1,11 @@
 package com.mynote.app.ui.editor
 
-import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontFamily
+import com.mynote.app.data.BackgroundDecorRenderer
 import com.mynote.app.data.SvgRenderer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -32,7 +32,7 @@ object UiBitmapCache {
     bitmapCache.get(key)?.let { return it }
     return withContext(Dispatchers.IO) {
       bitmapCache.get(key)?.let { return@withContext it }
-      val decoded = runCatching { BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() }.getOrNull()
+      val decoded = BackgroundDecorRenderer.decodeSampledBitmap(file, 2048)?.asImageBitmap()
         ?: return@withContext null
       bitmapCache.put(key, decoded)
       decoded
@@ -44,9 +44,8 @@ object UiBitmapCache {
     bitmapCache.get(key)?.let { return it }
     return withContext(Dispatchers.IO) {
       bitmapCache.get(key)?.let { return@withContext it }
-      val decoded = runCatching {
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-      }.getOrNull() ?: return@withContext null
+      val decoded = BackgroundDecorRenderer.decodeSampledBitmap(bytes, 2048)?.asImageBitmap()
+        ?: return@withContext null
       bitmapCache.put(key, decoded)
       decoded
     }

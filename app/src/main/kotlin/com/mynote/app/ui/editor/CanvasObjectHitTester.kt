@@ -8,7 +8,10 @@ import com.mynote.app.data.StickyNoteItem
 import com.mynote.app.data.TableItem
 import com.mynote.app.data.TapeItem
 import com.mynote.app.data.TextBoxItem
+import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.sin
 
 enum class CanvasObjectKind {
   IMAGE,
@@ -64,17 +67,52 @@ object CanvasObjectHitTester {
     return WorldBounds(l - padX, t - padY, r + padX, b + padY)
   }
 
+  private fun estimateWrappedLines(text: String, maxWidthDp: Float, fontSizeSp: Float): Int {
+    if (text.isEmpty()) return 1
+    val safeW = maxWidthDp.coerceAtLeast(32f)
+    val safeFont = fontSizeSp.coerceAtLeast(8f)
+    var totalLines = 0
+    for (para in text.replace("\r\n", "\n").split('\n')) {
+      if (para.isEmpty()) {
+        totalLines += 1
+        continue
+      }
+      var curWidth = 0f
+      var paraLines = 1
+      for (ch in para) {
+        val chW = when {
+          ch == ' ' -> safeFont * 0.34f
+          ch.code >= 0x2E80 -> safeFont * 1.02f
+          else -> safeFont * 0.58f
+        }
+        if (curWidth > 0f && curWidth + chW > safeW) {
+          paraLines += 1
+          curWidth = chW
+        } else {
+          curWidth += chW
+        }
+      }
+      totalLines += paraLines
+    }
+    return totalLines.coerceAtLeast(1)
+  }
+
   fun boundsOf(item: TextBoxItem): WorldBounds {
-    val lineCount = item.text.lines().size.coerceAtLeast(1)
     val w = item.widthDp.coerceAtLeast(60f)
-    val h = maxOf(40f, lineCount * item.fontSizeSp * 1.45f + 16f)
+    val lineCount = estimateWrappedLines(item.text, w - 16f, item.fontSizeSp)
+    val h = maxOf(40f, lineCount * item.fontSizeSp * 1.45f + 18f)
     return WorldBounds(item.x, item.y, item.x + w, item.y + h)
   }
 
   fun boundsOf(item: StickyNoteItem): WorldBounds {
-    val w = if (item.isExpanded) 220f else 150f
-    val bodyLines = if (item.isExpanded && item.body.isNotBlank()) item.body.lines().size.coerceIn(1, 8) else 0
-    val h = if (item.isExpanded) maxOf(68f, 44f + bodyLines * 18f) else 44f
+    val w = if (item.isExpanded) item.widthDp.coerceIn(150f, 520f) else minOf(item.widthDp.coerceAtLeast(150f), 180f)
+    val estimatedH = if (item.isExpanded) {
+      val bodyLines = if (item.body.isNotBlank()) estimateWrappedLines(item.body, w - 24f, 12f).coerceIn(1, 20) else 0
+      maxOf(68f, 44f + bodyLines * 17f)
+    } else {
+      44f
+    }
+    val h = if (item.isExpanded && item.heightDp > 44f) maxOf(item.heightDp, estimatedH) else estimatedH
     return WorldBounds(item.x, item.y, item.x + w, item.y + h)
   }
 
@@ -114,13 +152,29 @@ object CanvasObjectHitTester {
     objects.tables.asReversed().firstOrNull { boundsOf(it).contains(worldX, worldY, slopDp) }?.let {
       return HitCanvasObject(it.id, CanvasObjectKind.TABLE, boundsOf(it))
     }
-    objects.images.asReversed().firstOrNull { boundsOf(it).contains(worldX, worldY, slopDp) }?.let {
+    objects.images.asReversed().firstOrNull { hitsImage(it, worldX, worldY, slopDp) }?.let {
       return HitCanvasObject(it.id, CanvasObjectKind.IMAGE, boundsOf(it))
     }
     objects.shapes.asReversed().firstOrNull { hitsShape(it, worldX, worldY, slopDp) }?.let {
       return HitCanvasObject(it.id, CanvasObjectKind.SHAPE, boundsOf(it))
     }
     return null
+  }
+
+  private fun hitsImage(item: ImageItem, x: Float, y: Float, slopDp: Float): Boolean {
+    val b = boundsOf(item)
+    val deg = item.rotationDegrees % 360f
+    if (deg == 0f) return b.contains(x, y, slopDp)
+    val cx = (b.left + b.right) * 0.5f
+    val cy = (b.top + b.bottom) * 0.5f
+    val rad = Math.toRadians((-deg).toDouble())
+    val cosA = cos(rad).toFloat()
+    val sinA = sin(rad).toFloat()
+    val dx = x - cx
+    val dy = y - cy
+    val lx = cx + dx * cosA - dy * sinA
+    val ly = cy + dx * sinA + dy * cosA
+    return b.contains(lx, ly, slopDp)
   }
 
   private fun hitsShape(s: ShapeItem, x: Float, y: Float, slopDp: Float): Boolean {

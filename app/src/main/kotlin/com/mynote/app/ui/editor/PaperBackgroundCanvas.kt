@@ -51,6 +51,8 @@ data class StripSheetRenderItem(
   val showTemplateLines: Boolean = true,
   val gridLineColorHex: Long? = null,
   val gridLineAlpha: Float = 1f,
+  val gridLineSpacingDp: Float = 28f,
+  val customSectionTitles: List<String> = emptyList(),
   val backgroundDecors: List<BackgroundDecorItem> = emptyList(),
 )
 
@@ -112,6 +114,8 @@ fun VerticalStripPaperCanvas(
         showTemplateLines = sheet.showTemplateLines,
         gridLineColorHex = sheet.gridLineColorHex,
         gridLineAlpha = sheet.gridLineAlpha,
+        gridLineSpacingDp = sheet.gridLineSpacingDp,
+        customSectionTitles = sheet.customSectionTitles,
         backgroundDecors = sheet.backgroundDecors,
         resolveMediaFile = resolveMediaFile,
       )
@@ -143,6 +147,8 @@ fun PaperBackgroundCanvas(
   showTemplateLines: Boolean = true,
   gridLineColorHex: Long? = null,
   gridLineAlpha: Float = 1f,
+  gridLineSpacingDp: Float = 28f,
+  customSectionTitles: List<String> = emptyList(),
   backgroundDecors: List<BackgroundDecorItem> = emptyList(),
   resolveMediaFile: ((String) -> File)? = null,
 ) {
@@ -193,6 +199,7 @@ fun PaperBackgroundCanvas(
           scale = scale,
           lineColor = lineColor,
           accentLineColor = accentLineColor,
+          spacingOverrideDp = gridLineSpacingDp,
         )
       }
     } else {
@@ -215,6 +222,8 @@ fun PaperBackgroundCanvas(
         showTemplateLines = showTemplateLines,
         gridLineColorHex = gridLineColorHex,
         gridLineAlpha = gridLineAlpha,
+        gridLineSpacingDp = gridLineSpacingDp,
+        customSectionTitles = customSectionTitles,
         backgroundDecors = backgroundDecors,
         resolveMediaFile = resolveMediaFile,
       )
@@ -240,6 +249,8 @@ private fun DrawScope.drawSingleSheet(
   showTemplateLines: Boolean = true,
   gridLineColorHex: Long? = null,
   gridLineAlpha: Float = 1f,
+  gridLineSpacingDp: Float = 28f,
+  customSectionTitles: List<String> = emptyList(),
   backgroundDecors: List<BackgroundDecorItem> = emptyList(),
   resolveMediaFile: ((String) -> File)? = null,
 ) {
@@ -358,6 +369,8 @@ private fun DrawScope.drawSingleSheet(
         scale = scale,
         lineColor = lineColor,
         accentLineColor = accentLineColor,
+        spacingOverrideDp = gridLineSpacingDp,
+        customSectionTitles = customSectionTitles,
       )
     }
   }
@@ -369,15 +382,10 @@ private fun DrawScope.drawInfinitePattern(
   scale: Float,
   lineColor: Color,
   accentLineColor: Color,
+  spacingOverrideDp: Float = 28f,
 ) {
   if (template == PaperTemplate.BLANK) return
-  val spacingDp = when (template) {
-    PaperTemplate.RULED, PaperTemplate.PLANNER -> 32f
-    PaperTemplate.GRID, PaperTemplate.DARK_GRID -> 24f
-    PaperTemplate.DOT -> 24f
-    PaperTemplate.CORNELL, PaperTemplate.TWO_COLUMN -> 28f
-    PaperTemplate.BLANK -> return
-  }
+  val spacingDp = spacingOverrideDp.coerceIn(14f, 64f)
 
   val topLeftWorld = camera.screenToWorldPoint(Offset.Zero, density)
   val bottomRightWorld = camera.screenToWorldPoint(Offset(size.width, size.height), density)
@@ -442,16 +450,18 @@ private fun DrawScope.drawPagedPattern(
   scale: Float,
   lineColor: Color,
   accentLineColor: Color,
+  spacingOverrideDp: Float = 28f,
+  customSectionTitles: List<String> = emptyList(),
 ) {
   if (template == PaperTemplate.BLANK) return
   val strokeWidth = (1f * (scale / density).coerceIn(0.6f, 1.5f))
   val right = origin.x + pageWidthDp * scale
   val bottom = origin.y + pageHeightDp * scale
+  val step = spacingOverrideDp.coerceIn(14f, 64f)
 
   when (template) {
     PaperTemplate.RULED -> {
       val topMargin = 84f
-      val step = 30f
       var y = topMargin
       drawLine(
         accentLineColor,
@@ -466,7 +476,6 @@ private fun DrawScope.drawPagedPattern(
       }
     }
     PaperTemplate.GRID, PaperTemplate.DARK_GRID -> {
-      val step = 24f
       var x = step
       while (x < pageWidthDp) {
         val sx = origin.x + x * scale
@@ -481,7 +490,6 @@ private fun DrawScope.drawPagedPattern(
       }
     }
     PaperTemplate.DOT -> {
-      val step = 24f
       val radius = (1.3f * scale).coerceIn(1.1f, 3.0f)
       var x = step
       while (x < pageWidthDp) {
@@ -503,11 +511,12 @@ private fun DrawScope.drawPagedPattern(
       while (y < pageHeightDp - 160f) {
         val sy = origin.y + y * scale
         drawLine(lineColor, Offset(origin.x, sy), Offset(right, sy), strokeWidth = strokeWidth)
-        y += 28f
+        y += step
       }
       drawLine(accentLineColor, Offset(origin.x, headerY), Offset(right, headerY), strokeWidth = strokeWidth * 1.5f)
       drawLine(accentLineColor, Offset(origin.x, summaryY), Offset(right, summaryY), strokeWidth = strokeWidth * 1.5f)
       drawLine(accentLineColor, Offset(cueX, headerY), Offset(cueX, summaryY), strokeWidth = strokeWidth * 1.5f)
+      drawSectionLabels(customSectionTitles.ifEmpty { listOf("キーワード・疑問", "ノート本文", "まとめ") }, listOf(Offset(origin.x + 16f * scale, headerY + 20f * scale), Offset(cueX + 16f * scale, headerY + 20f * scale), Offset(origin.x + 16f * scale, summaryY + 22f * scale)), accentLineColor, scale)
     }
     PaperTemplate.TWO_COLUMN -> {
       val headerY = origin.y + 84f * scale
@@ -518,7 +527,7 @@ private fun DrawScope.drawPagedPattern(
       while (y < pageHeightDp - 36f) {
         val sy = origin.y + y * scale
         drawLine(lineColor, Offset(origin.x + 20f * scale, sy), Offset(right - 20f * scale, sy), strokeWidth = strokeWidth)
-        y += 28f
+        y += step
       }
     }
     PaperTemplate.PLANNER -> {
@@ -537,9 +546,33 @@ private fun DrawScope.drawPagedPattern(
           style = ComposeStroke(width = strokeWidth),
         )
         drawLine(lineColor, Offset(splitX + 16f * scale, sy), Offset(right - 20f * scale, sy), strokeWidth = strokeWidth)
-        y += 34f
+        y += step.coerceAtLeast(24f)
       }
+      drawSectionLabels(customSectionTitles.ifEmpty { listOf("ToDo / タスク", "スケジュール・メモ") }, listOf(Offset(origin.x + 24f * scale, headerY + 20f * scale), Offset(splitX + 16f * scale, headerY + 20f * scale)), accentLineColor, scale)
     }
     PaperTemplate.BLANK -> Unit
+  }
+}
+
+private fun DrawScope.drawSectionLabels(
+  titles: List<String>,
+  positions: List<Offset>,
+  accentColor: Color,
+  scale: Float,
+) {
+  val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+    color = android.graphics.Color.argb(
+      (accentColor.alpha * 220).toInt().coerceIn(0, 255),
+      (accentColor.red * 255).toInt(),
+      (accentColor.green * 255).toInt(),
+      (accentColor.blue * 255).toInt(),
+    )
+    textSize = (12f * scale).coerceIn(10f, 36f)
+  }
+  positions.forEachIndexed { idx, pos ->
+    val title = titles.getOrNull(idx)?.trim().orEmpty()
+    if (title.isNotEmpty()) {
+      drawContext.canvas.nativeCanvas.drawText(title, pos.x, pos.y, paint)
+    }
   }
 }

@@ -3,6 +3,7 @@ package com.mynote.app.widget
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
@@ -81,5 +82,19 @@ class MyNoteHomeWidgetProvider : AppWidgetProvider() {
     const val ACTION_QUICK_NOTE = "com.mynote.app.ACTION_QUICK_NOTE"
     const val ACTION_OPEN_NOTEBOOK = "com.mynote.app.ACTION_OPEN_NOTEBOOK"
     const val EXTRA_NOTEBOOK_ID = "extra_notebook_id"
+
+    fun requestUpdate(context: Context) {
+      runCatching {
+        val mgr = AppWidgetManager.getInstance(context) ?: return
+        val ids = mgr.getAppWidgetIds(ComponentName(context, MyNoteHomeWidgetProvider::class.java))
+        if (ids.isNotEmpty()) {
+          val intent = Intent(context, MyNoteHomeWidgetProvider::class.java).apply {
+            action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
+            putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
+          }
+          context.sendBroadcast(intent)
+        }
+      }
+    }
   }
 }

@@ -60,4 +60,34 @@ object MediaGarbageCollector {
     }
     return deleted
   }
+
+  /**
+   * Prunes stale `*.tmp` crash leftovers inside [rootDir] and expired export files
+   * older than [exportMaxAgeMs] inside [cacheDir]/exports (Ticket N-11).
+   */
+  fun pruneWorkspaceGarbage(
+    rootDir: File,
+    cacheDir: File? = null,
+    nowMs: Long = System.currentTimeMillis(),
+    tmpMinAgeMs: Long = 3_600_000L,
+    exportMaxAgeMs: Long = 86_400_000L,
+  ): Int {
+    var deleted = 0
+    if (rootDir.exists()) {
+      rootDir.walkTopDown().forEach { f ->
+        if (f.isFile && f.name.endsWith(".tmp") && (nowMs - f.lastModified()) >= tmpMinAgeMs) {
+          if (runCatching { f.delete() }.getOrDefault(false)) deleted++
+        }
+      }
+    }
+    val exportsDir = cacheDir?.let { File(it, "exports") }
+    if (exportsDir != null && exportsDir.exists() && exportsDir.isDirectory) {
+      exportsDir.listFiles()?.forEach { f ->
+        if (f.isFile && (nowMs - f.lastModified()) >= exportMaxAgeMs) {
+          if (runCatching { f.delete() }.getOrDefault(false)) deleted++
+        }
+      }
+    }
+    return deleted
+  }
 }

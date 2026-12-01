@@ -7,8 +7,10 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix as AndroidMatrix
+import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -53,6 +55,7 @@ import com.mynote.app.data.LiveSpeechTranscriber
 import com.mynote.app.data.MindMapNode
 import com.mynote.app.data.MyNoteAiAgent
 import com.mynote.app.data.NormalizedPoint
+import com.mynote.app.data.PdfExportOptions
 import com.mynote.app.data.NotebookDocument
 import com.mynote.app.data.NotebookMeta
 import com.mynote.app.data.NotebookMode
@@ -77,8 +80,10 @@ import com.mynote.app.data.PenToolType
 import com.mynote.app.data.ShapeItem
 import com.mynote.app.data.ShapeRecognizer
 import com.mynote.app.data.ShapeType
+import com.mynote.app.data.SpellIssue
 import com.mynote.app.data.StickyNoteItem
 import com.mynote.app.data.StrokeTransform
+import com.mynote.app.data.StylusButtonAction
 import com.mynote.app.data.SvgRenderer
 import com.mynote.app.data.SvgSanitizer
 import com.mynote.app.data.TableItem
@@ -147,6 +152,7 @@ data class EditorUiState(
   val bookmarks: List<ExcerptBookmark> = emptyList(),
   val otherNotebooks: List<NotebookMeta> = emptyList(),
   val jumpBackStack: List<JumpOrigin> = emptyList(),
+  val jumpForwardStack: List<JumpOrigin> = emptyList(),
   val audioClips: List<AudioClipMeta> = emptyList(),
   val audioState: AudioPlaybackState = AudioPlaybackState(),
   val settings: AppSettings = AppSettings(),
@@ -158,8 +164,17 @@ data class EditorUiState(
   val eraserMode: EraserMode = EraserMode.STROKE_ALL,
   val isConvertToTextPenActive: Boolean = false,
   val isZoomLocked: Boolean = false,
+  val isCanvasLocked: Boolean = false,
   val isRulerVisible: Boolean = false,
+  val rulerOriginXDp: Float = 0f,
   val rulerYDp: Float = 320f,
+  val rulerAngleDeg: Float = 0f,
+  val isProtractorVisible: Boolean = false,
+  val protractorCenterDp: Offset = Offset(397f, 450f),
+  val protractorAngleDeg: Float = 45f,
+  val isCompassVisible: Boolean = false,
+  val compassCenterDp: Offset = Offset(397f, 450f),
+  val compassRadiusDp: Float = 96f,
   val isZoomBoxVisible: Boolean = false,
   val zoomBoxWorldRect: Rect = Rect(40f, 120f, 340f, 220f),
   val pageLayoutMode: PageLayoutMode = PageLayoutMode.VERTICAL_CONTINUOUS,
@@ -181,7 +196,9 @@ data class EditorUiState(
   val previewTape: Rect? = null,
   val lassoWorldPoints: List<Offset> = emptyList(),
   val selectedStrokeIndices: Set<Int> = emptySet(),
+  val selectedObjectIds: Set<String> = emptySet(),
   val selectedStrokeBoundsWorld: Rect? = null,
+  val hasCopiedLassoSelection: Boolean = false,
   val verticalSpaceGuideYDp: Float? = null,
   val verticalSpaceDeltaYDp: Float = 0f,
   val snapGuideXWorld: Float? = null,
@@ -212,6 +229,8 @@ data class EditorUiState(
   val readingRulerOverlayYFraction: Float = 0.45f,
   val liveMathResult: String? = null,
   val liveMathExpression: String? = null,
+  val liveMathAnchorRightX: Float? = null,
+  val liveMathAnchorCenterY: Float? = null,
   val showPopupMiniNote: Boolean = false,
   val popupMiniNoteText: String = "",
   val showMindMapPanel: Boolean = false,
@@ -226,6 +245,7 @@ data class EditorUiState(
   val pendingDriveConsent: PendingIntent? = null,
   val isMirroringDrive: Boolean = false,
   val spellCheckBanner: String? = null,
+  val spellCheckIssues: List<SpellIssue> = emptyList(),
   val statusMessage: String? = null,
   val errorMessage: String? = null,
 ) {
@@ -254,7 +274,7 @@ class EditorViewModel(
   val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
   private val audioSyncManager = AudioSyncManager(application.applicationContext, viewModelScope)
-  private val ambientSoundEngine = AmbientSoundEngine(viewModelScope)
+  private val ambientSoundEngine = AmbientSoundEngine(viewModelScope, application.applicationContext)
   private val liveSpeechTranscriber = LiveSpeechTranscriber(application.applicationContext)
   private val historyManager = EditorHistoryManager(maxHistorySize = 50)
   private var liveMathJob: Job? = null
@@ -272,14 +292,21 @@ class EditorViewModel(
   private val stripLoadMutex = Mutex()
   private var lastViewportMetrics: Triple<Float, Float, Float>? = null
   private var convertToTextJob: Job? = null
+  private var deferredMetaFlushJob: Job? = null
+  @Volatile private var pendingStudyStrokes: Int = 0
   private var suppressMicroStrokeUntilMs: Long = 0L
   private val persistenceQueue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+  private var copiedLassoStrokes: List<TimedStroke> = emptyList()
+  private var copiedLassoObjects: PageObjects = PageObjects()
 
   init {
     startPersistenceWorker()
     loadNotebook()
     observeAudio()
     observeSpeech()
+    viewModelScope.launch {
+      HandwritingAiEngine.ensureDictionaryLoaded(getApplication())
+    }
   }
 
   private fun observeSpeech() {
@@ -347,14 +374,21 @@ class EditorViewModel(
         if (id == doc.meta.id) doc.meta else allNotebooks.firstOrNull { it.id == id }
       }
       val pages = doc.pages.ifEmpty { listOf(PageMeta()) }
-      val targetIndex = initialPageIndex.coerceIn(0, pages.lastIndex)
+      val targetIndex = if (initialPageIndex > 0) {
+        initialPageIndex.coerceIn(0, pages.lastIndex)
+      } else {
+        doc.meta.lastViewedPageIndex.coerceIn(0, pages.lastIndex)
+      }
       val startPage = pages[targetIndex]
       val loadedStrokes = loadPageStrokes(startPage)
       val loadedObjects = repository.loadPageObjects(notebookId, startPage.id)
       val pdfBmp = loadPdfBitmapIfNeeded(doc.meta, startPage, loadedObjects)
       val firstLayerId = startPage.layers.firstOrNull()?.id.orEmpty()
-      val initialInvert = doc.meta.smartInversion
-        ?: if (nextSettings.syncSmartInversionWithOs) isSystemDark else false
+      val initialInvert = if (nextSettings.keepPaperWhiteInDarkMode) {
+        false
+      } else {
+        doc.meta.smartInversion ?: if (nextSettings.syncSmartInversionWithOs) isSystemDark else false
+      }
       val initRange = (targetIndex - 1).coerceAtLeast(0)..(targetIndex + 1).coerceAtMost(pages.lastIndex)
 
       _uiState.update {
@@ -390,6 +424,7 @@ class EditorViewModel(
           smartInversion = initialInvert,
         )
       }
+      ambientSoundEngine.setVolume(nextSettings.ambientSoundVolume)
       resetPageHistory(startPage, firstLayerId, loadedStrokes, loadedObjects)
       refreshHyperlinksForPage(doc.meta, startPage)
       prefetchAdjacentPdfPages(doc.meta, pages, targetIndex)
@@ -410,11 +445,13 @@ class EditorViewModel(
   private fun prefetchAdjacentPdfPages(meta: NotebookMeta, pages: List<PageMeta>, centerIdx: Int) {
     if (!meta.hasPdf) return
     val pdfFile = repository.getPdfFile(notebookId)
-    val indices = listOf(centerIdx - 1, centerIdx + 1, centerIdx + 2)
-      .mapNotNull { i -> pages.getOrNull(i)?.takeIf { it.pdfSourceFileName == null }?.pdfPageIndex }
+    val adjacentPages = listOf(centerIdx - 1, centerIdx + 1, centerIdx + 2)
+      .mapNotNull { i -> pages.getOrNull(i)?.takeIf { it.pdfSourceFileName == null && it.pdfPageIndex != null } }
+    val indices = adjacentPages.mapNotNull { it.pdfPageIndex }
+    val rotations = adjacentPages.mapNotNull { p -> p.pdfPageIndex?.let { it to p.rotationDegrees } }.toMap()
     if (indices.isNotEmpty()) {
       viewModelScope.launch {
-        PdfHelper.prefetchPdfPages(pdfFile, indices, 1440)
+        PdfHelper.prefetchPdfPages(pdfFile, indices, 1440, rotations)
       }
     }
   }
@@ -451,6 +488,8 @@ class EditorViewModel(
         layerStrokes = layerStrokes,
         pageObjects = pageObjects,
         pageMargin = page.margin,
+        pageMeta = page,
+        documentBlocks = _uiState.value.documentBlocks,
       ),
     )
     syncUndoRedoFlags()
@@ -466,6 +505,8 @@ class EditorViewModel(
       layerStrokes = state.layerStrokes,
       pageObjects = state.pageObjects,
       pageMargin = page.margin,
+      pageMeta = page,
+      documentBlocks = state.documentBlocks,
     )
     if (historyManager.current() != snapshot) {
       historyManager.push(snapshot)
@@ -572,8 +613,8 @@ class EditorViewModel(
             .toSet()
           _uiState.update { cur ->
             val curPageId = cur.currentPage?.id
-            val nextStrokes = cur.stripLayerStrokes + addedStrokes
-            val nextObjs = cur.stripPageObjects + addedObjects
+            val nextStrokes = (cur.stripLayerStrokes + addedStrokes).filterKeys { it in keepIds || it == curPageId }
+            val nextObjs = (cur.stripPageObjects + addedObjects).filterKeys { it in keepIds || it == curPageId }
             val nextBmps = (cur.stripPdfBitmaps + addedBitmaps).filterKeys { it in keepIds || it == curPageId }
             cur.copy(
               stripLayerStrokes = nextStrokes,
@@ -656,7 +697,7 @@ class EditorViewModel(
     val updatedSlot = current.copy(
       toolType = nextTool,
       colorHex = colorHex ?: current.colorHex,
-      sizeDp = (sizeDp ?: current.sizeDp).coerceIn(0.5f, 48f),
+      sizeDp = (sizeDp ?: current.sizeDp).coerceIn(0.1f, 48f),
       alpha = nextAlpha.coerceIn(0.05f, 1f),
       stabilization = (stabilization ?: current.stabilization).coerceIn(0f, 1f),
       pressureGamma = (pressureGamma ?: current.pressureGamma).coerceIn(0.5f, 2f),
@@ -664,6 +705,14 @@ class EditorViewModel(
     val updatedBox = state.penBox.toMutableList().apply { set(index, updatedSlot) }
     _uiState.update { it.copy(penBox = updatedBox) }
     persistenceQueue.trySend { repository.savePenBox(updatedBox) }
+  }
+
+  fun removeRecentPenColor(colorHex: Long) {
+    val rgb = colorHex and 0xFFFFFFL
+    val state = _uiState.value
+    val remaining = state.settings.recentPenColors.filterNot { (it and 0xFFFFFFL) == rgb }
+    if (remaining.isEmpty()) return
+    updateSettingsInline { it.copy(recentPenColors = remaining) }
   }
 
   fun selectRecentColor(colorHex: Long) {
@@ -701,7 +750,19 @@ class EditorViewModel(
   }
 
   fun transformCamera(centroid: Offset, panDelta: Offset, zoomChange: Float) {
-    _uiState.update { it.copy(camera = it.camera.transformBy(centroid, panDelta, zoomChange)) }
+    _uiState.update { st ->
+      val metrics = lastViewportMetrics
+      val nextCam = st.camera.transformBy(
+        centroid = centroid,
+        panDelta = panDelta,
+        zoomChange = if (st.isZoomLocked) 1f else zoomChange,
+        leftHandedMode = st.settings.leftHandedMode,
+        viewportWidthPx = metrics?.first ?: 0f,
+        pageWidthDp = st.currentPage?.totalWidthDp ?: PageMeta.DEFAULT_PAGE_WIDTH_DP,
+        density = metrics?.third ?: 0f,
+      )
+      st.copy(camera = nextCam)
+    }
     updateVerticalViewportIfKnown()
   }
 
@@ -770,12 +831,118 @@ class EditorViewModel(
     }
   }
 
+  fun toggleCanvasLock() {
+    val next = !_uiState.value.isCanvasLocked
+    _uiState.update {
+      it.copy(
+        isCanvasLocked = next,
+        statusMessage = if (next) "画面スクロールを完全固定しました" else "画面固定を解除しました",
+      )
+    }
+  }
+
+  fun onStylusButtonAction(action: StylusButtonAction) {
+    when (action) {
+      StylusButtonAction.UNDO -> undo()
+      StylusButtonAction.SWITCH_PEN -> {
+        val nextSlot = (_uiState.value.selectedSlotIndex + 1) % _uiState.value.penBox.size.coerceAtLeast(1)
+        selectPenSlot(nextSlot)
+      }
+      else -> Unit
+    }
+  }
+
   fun toggleRulerVisible() {
     _uiState.update { it.copy(isRulerVisible = !it.isRulerVisible) }
   }
 
-  fun moveRuler(deltaYDp: Float) {
-    _uiState.update { it.copy(rulerYDp = (it.rulerYDp + deltaYDp).coerceIn(40f, 1200f)) }
+  fun moveRuler(dxDp: Float, dyDp: Float) {
+    _uiState.update { st ->
+      val pageH = st.currentPage?.totalHeightDp ?: PageMeta.DEFAULT_PAGE_HEIGHT_DP
+      st.copy(
+        rulerOriginXDp = (st.rulerOriginXDp + dxDp).coerceIn(-300f, 700f),
+        rulerYDp = (st.rulerYDp + dyDp).coerceIn(24f, (pageH - 24f).coerceAtLeast(240f)),
+      )
+    }
+  }
+
+  fun moveRuler(deltaYDp: Float) = moveRuler(0f, deltaYDp)
+
+  fun rotateRuler(deltaDeg: Float) {
+    _uiState.update { st ->
+      var next = (st.rulerAngleDeg + deltaDeg) % 180f
+      if (next < 0f) next += 180f
+      st.copy(rulerAngleDeg = next)
+    }
+  }
+
+  fun toggleProtractorVisible() {
+    _uiState.update { it.copy(isProtractorVisible = !it.isProtractorVisible) }
+  }
+
+  fun moveProtractor(dxDp: Float, dyDp: Float) {
+    _uiState.update { st ->
+      val pageW = st.currentPage?.totalWidthDp ?: PageMeta.DEFAULT_PAGE_WIDTH_DP
+      val pageH = st.currentPage?.totalHeightDp ?: PageMeta.DEFAULT_PAGE_HEIGHT_DP
+      st.copy(
+        protractorCenterDp = Offset(
+          (st.protractorCenterDp.x + dxDp).coerceIn(40f, (pageW - 40f).coerceAtLeast(80f)),
+          (st.protractorCenterDp.y + dyDp).coerceIn(40f, (pageH - 40f).coerceAtLeast(80f)),
+        ),
+      )
+    }
+  }
+
+  fun rotateProtractor(deltaDeg: Float) {
+    _uiState.update { st ->
+      var next = (st.protractorAngleDeg + deltaDeg) % 360f
+      if (next < 0f) next += 360f
+      st.copy(protractorAngleDeg = next)
+    }
+  }
+
+  fun toggleCompassVisible() {
+    _uiState.update { it.copy(isCompassVisible = !it.isCompassVisible) }
+  }
+
+  fun moveCompass(dxDp: Float, dyDp: Float) {
+    _uiState.update { st ->
+      val pageW = st.currentPage?.totalWidthDp ?: PageMeta.DEFAULT_PAGE_WIDTH_DP
+      val pageH = st.currentPage?.totalHeightDp ?: PageMeta.DEFAULT_PAGE_HEIGHT_DP
+      st.copy(
+        compassCenterDp = Offset(
+          (st.compassCenterDp.x + dxDp).coerceIn(20f, (pageW - 20f).coerceAtLeast(80f)),
+          (st.compassCenterDp.y + dyDp).coerceIn(20f, (pageH - 20f).coerceAtLeast(80f)),
+        ),
+      )
+    }
+  }
+
+  fun resizeCompass(deltaRadiusDp: Float) {
+    _uiState.update { st ->
+      st.copy(compassRadiusDp = (st.compassRadiusDp + deltaRadiusDp).coerceIn(24f, 420f))
+    }
+  }
+
+  fun stampCompassCircle() {
+    val st = _uiState.value
+    val pageId = st.currentPage?.id ?: return
+    val c = st.compassCenterDp
+    val r = st.compassRadiusDp
+    val slot = st.currentSlot
+    val circle = ShapeItem(
+      type = ShapeType.CIRCLE,
+      x1 = c.x - r,
+      y1 = c.y - r,
+      x2 = c.x + r,
+      y2 = c.y + r,
+      strokeColorHex = slot.colorHex,
+      strokeWidthDp = slot.sizeDp.coerceIn(1.5f, 10f),
+      fillColorHex = slot.colorHex,
+      fillAlpha = 0.04f,
+    )
+    updateAndPersistObjects(pageId, st.pageObjects.copy(shapes = st.pageObjects.shapes + circle), selectObjectId = circle.id)
+    _uiState.update { it.copy(statusMessage = "コンパスで真円 (半径 ${r.toInt()}dp) を作図しました") }
   }
 
   fun toggleZoomBox() {
@@ -836,7 +1003,14 @@ class EditorViewModel(
       val nextPage = state.pages.getOrNull(state.currentPageIndex + 1) ?: return
       viewModelScope.launch {
         val nextBmp = loadPdfBitmapIfNeeded(meta, nextPage)
-        _uiState.update { it.copy(spreadNextPdfBitmap = nextBmp) }
+        val (nextStrokes, nextObjs) = loadPageContentPair(nextPage)
+        _uiState.update { cur ->
+          cur.copy(
+            spreadNextPdfBitmap = nextBmp,
+            stripLayerStrokes = cur.stripLayerStrokes + (nextPage.id to nextStrokes),
+            stripPageObjects = cur.stripPageObjects + (nextPage.id to nextObjs),
+          )
+        }
       }
     }
   }
@@ -856,6 +1030,20 @@ class EditorViewModel(
     persistenceQueue.trySend { repository.savePenCases(next) }
   }
 
+  fun renamePenCase(caseId: String, newName: String) {
+    val trimmed = newName.trim()
+    if (trimmed.isEmpty()) return
+    val next = _uiState.value.penCases.map { if (it.id == caseId) it.copy(name = trimmed) else it }
+    _uiState.update { it.copy(penCases = next, statusMessage = "ペンケース名を変更しました") }
+    persistenceQueue.trySend { repository.savePenCases(next) }
+  }
+
+  fun deletePenCase(caseId: String) {
+    val next = _uiState.value.penCases.filterNot { it.id == caseId }
+    _uiState.update { it.copy(penCases = next, statusMessage = "ペンケースを削除しました") }
+    persistenceQueue.trySend { repository.savePenCases(next) }
+  }
+
   fun setPageTemplate(template: PaperTemplate, currentPageOnly: Boolean) {
     val state = _uiState.value
     if (currentPageOnly) {
@@ -865,6 +1053,7 @@ class EditorViewModel(
         set(idx, page.copy(templateOverride = template, customSvgTemplate = null))
       }
       _uiState.update { it.copy(pages = updatedPages, statusMessage = "このページのテンプレートを変更しました") }
+      pushCurrentPageSnapshot()
     } else {
       val currentMeta = state.meta ?: return
       val idx = state.currentPageIndex
@@ -873,6 +1062,7 @@ class EditorViewModel(
         state.pages.toMutableList().apply { set(idx, page.copy(templateOverride = null, customSvgTemplate = null)) }
       } else state.pages
       _uiState.update { it.copy(meta = currentMeta.copy(template = template), pages = updatedPages, statusMessage = "ノートの標準テンプレートを変更しました") }
+      pushCurrentPageSnapshot()
     }
     persistDocument()
   }
@@ -887,6 +1077,7 @@ class EditorViewModel(
       set(idx, page.copy(paperTexture = texture, backgroundColorHex = bgColorHex))
     }
     _uiState.update { it.copy(pages = updatedPages) }
+    pushCurrentPageSnapshot()
     persistDocument()
   }
 
@@ -899,6 +1090,7 @@ class EditorViewModel(
       set(idx, page.copy(customSvgTemplate = sanitized))
     }
     _uiState.update { it.copy(pages = updatedPages, statusMessage = "カスタムSVGテンプレートを適用しました") }
+    pushCurrentPageSnapshot()
     persistDocument()
   }
 
@@ -933,6 +1125,7 @@ class EditorViewModel(
     val rotatedPage = page.copy(rotationDegrees = nextRot)
     val updatedPages = state.pages.toMutableList().apply { set(idx, rotatedPage) }
     _uiState.update { it.copy(pages = updatedPages, statusMessage = "ページを90°回転しました ($nextRot°)") }
+    pushCurrentPageSnapshot()
     viewModelScope.launch {
       val freshPdf = loadPdfBitmapIfNeeded(meta, rotatedPage)
       _uiState.update { it.copy(pdfBitmap = freshPdf) }
@@ -942,7 +1135,10 @@ class EditorViewModel(
 
   // --- Ink Strokes (with Hold-to-Shape, Scratch-out, Highlighter Straighten, & Auto-Text Pen) & Eraser ---
 
-  fun onStrokesFinished(newStrokes: List<Stroke>) {
+  fun onStrokesFinished(
+    newStrokes: List<Stroke>,
+    isPageLocalCoordinates: Boolean = false,
+  ) {
     if (newStrokes.isEmpty()) return
     if (System.currentTimeMillis() <= suppressMicroStrokeUntilMs &&
       newStrokes.all { s ->
@@ -953,7 +1149,7 @@ class EditorViewModel(
       return
     }
     var state = _uiState.value
-    if (isVerticalStrip(state)) {
+    if (!isPageLocalCoordinates && isVerticalStrip(state)) {
       val firstBox = newStrokes.first().shape.computeBoundingBox()
       val centerY = if (firstBox != null) (firstBox.yMin + firstBox.yMax) / 2f else 0f
       val targetIdx = pageIndexAtStripY(state, centerY)
@@ -962,12 +1158,43 @@ class EditorViewModel(
         state = _uiState.value
       }
     }
-    val offsetY = stripOffsetYDp(state, state.currentPageIndex)
+    val offsetY = if (isPageLocalCoordinates) 0f else stripOffsetYDp(state, state.currentPageIndex)
     val localizedStrokes = if (offsetY != 0f) {
       newStrokes.map { StrokeTransform.transform(TimedStroke(it), dx = 0f, dy = -offsetY).stroke }
     } else {
       newStrokes
     }
+    commitLocalizedStrokesOnActivePage(localizedStrokes)
+  }
+
+  fun onStrokesFinishedForPage(
+    targetPageIndex: Int,
+    newStrokes: List<Stroke>,
+  ) {
+    if (newStrokes.isEmpty()) return
+    val curIdx = _uiState.value.currentPageIndex
+    if (targetPageIndex == curIdx) {
+      onStrokesFinished(newStrokes, isPageLocalCoordinates = true)
+      return
+    }
+    val targetPage = _uiState.value.pages.getOrNull(targetPageIndex) ?: return
+    val layerId = targetPage.layers.firstOrNull()?.id ?: return
+    viewModelScope.launch {
+      val existing = _uiState.value.stripLayerStrokes[targetPage.id]?.get(layerId)
+        ?: repository.loadLayerStrokes(notebookId, targetPage.id, layerId)
+      val now = System.currentTimeMillis()
+      val added = newStrokes.map { TimedStroke(it, now) }
+      val nextList = existing + added
+      _uiState.update { cur ->
+        val pageMap = (cur.stripLayerStrokes[targetPage.id] ?: emptyMap()) + (layerId to nextList)
+        cur.copy(stripLayerStrokes = cur.stripLayerStrokes + (targetPage.id to pageMap))
+      }
+      persistLayer(targetPage.id, layerId, nextList)
+    }
+  }
+
+  private fun commitLocalizedStrokesOnActivePage(localizedStrokes: List<Stroke>) {
+    val state = _uiState.value
     val pageId = state.currentPage?.id ?: return
     val layerId = state.activeLayerId
     if (layerId.isEmpty() || state.activeLayer?.isLocked == true) return
@@ -975,9 +1202,9 @@ class EditorViewModel(
     val now = System.currentTimeMillis()
     val existing = state.layerStrokes[layerId].orEmpty()
 
-    // 1. Scratch-out zigzag erase gesture (Spec Item 23)
+    // 1. Scratch-out zigzag erase gesture across all Android devices with sensitivity control (C-12)
     if (state.settings.scratchOutToErase && localizedStrokes.size == 1 &&
-      ShapeRecognizer.isScratchOutGesture(localizedStrokes.first())
+      ShapeRecognizer.isScratchOutGesture(localizedStrokes.first(), state.settings.scribbleEraseSensitivity)
     ) {
       val scribbleBox = localizedStrokes.first().shape.computeBoundingBox()
       val survivors = if (scribbleBox != null) {
@@ -1018,11 +1245,23 @@ class EditorViewModel(
       }
     }
 
-    // 3. Highlighter horizontal/vertical auto-straighten + Stabilization + Pressure Gamma + Grid Snap
+    // 3. Straightedge Ruler Snap (R1-12) + Highlighter Straighten + Stabilization + Pressure Gamma + Grid Snap
     val activeSlot = state.currentSlot
-    val timed = localizedStrokes.map { stroke ->
-      val raw = TimedStroke(stroke, now)
-      val straightened = if (state.settings.autoStraightenHighlighter && stroke.brush.family == StockBrushes.highlighter()) {
+    val pageW = state.currentPage?.totalWidthDp ?: PageMeta.DEFAULT_PAGE_WIDTH_DP
+    val timed = localizedStrokes.map { rawStroke ->
+      val rulerSnapped = if (state.isRulerVisible) {
+        ShapeRecognizer.snapStrokeToRuler(
+          stroke = rawStroke,
+          originX = state.rulerOriginXDp + pageW * 0.5f,
+          originY = state.rulerYDp,
+          angleDeg = state.rulerAngleDeg,
+          thresholdDp = 24f,
+        )
+      } else {
+        rawStroke
+      }
+      val raw = TimedStroke(rulerSnapped, now)
+      val straightened = if (state.settings.autoStraightenHighlighter && rulerSnapped.brush.family == StockBrushes.highlighter()) {
         ShapeRecognizer.straightenIfNearlyLinear(raw)
       } else {
         raw
@@ -1050,7 +1289,7 @@ class EditorViewModel(
     }
     pushCurrentPageSnapshot()
     persistLayer(pageId, layerId, nextStrokes)
-    persistenceQueue.trySend { repository.recordStudyActivity(strokesDelta = timed.size) }
+    pendingStudyStrokes += timed.size
 
     // 4. Debounced Live Math Solver when user writes an equation ending in `=` (Item 02)
     if (!state.isConvertToTextPenActive) {
@@ -1059,8 +1298,48 @@ class EditorViewModel(
         delay(680L)
         val latest = _uiState.value
         val curList = latest.layerStrokes[layerId].orEmpty()
-        val recentSlice = curList.filter { now - it.timestampMs <= 12_000L }.takeLast(14)
+        if (curList.isEmpty()) return@launch
+        val anchorStroke = curList.last()
+        val anchorBox = anchorStroke.stroke.shape.computeBoundingBox()
+        val recentSlice = if (anchorBox != null) {
+          val targetCenterY = (anchorBox.yMin + anchorBox.yMax) * 0.5f
+          val anchorH = (anchorBox.yMax - anchorBox.yMin).coerceAtLeast(24f)
+          val yTolerance = (anchorH * 1.9f).coerceIn(48f, 110f)
+          val sameRow = curList.filter { ts ->
+            val b = ts.stroke.shape.computeBoundingBox() ?: return@filter false
+            val cy = (b.yMin + b.yMax) * 0.5f
+            kotlin.math.abs(cy - targetCenterY) <= yTolerance && kotlin.math.abs(now - ts.timestampMs) <= 45_000L
+          }.sortedBy { it.stroke.shape.computeBoundingBox()?.xMin ?: 0f }
+          // Keep contiguous expression cluster ending at anchorStroke's cluster
+          if (sameRow.size <= 1) sameRow else {
+            val anchorX = anchorBox.xMax
+            val maxGap = (anchorH * 3.5f).coerceIn(110f, 240f)
+            val cluster = mutableListOf<TimedStroke>()
+            var curLeft = anchorBox.xMin
+            for (s in sameRow.asReversed()) {
+              val b = s.stroke.shape.computeBoundingBox() ?: continue
+              if (b.xMin > anchorX + maxGap) continue
+              if (cluster.isEmpty() || (curLeft - b.xMax) <= maxGap) {
+                cluster.add(s)
+                curLeft = minOf(curLeft, b.xMin)
+              }
+            }
+            cluster.asReversed().takeLast(24)
+          }
+        } else {
+          curList.filter { now - it.timestampMs <= 12_000L }.takeLast(14)
+        }
         if (recentSlice.isEmpty()) return@launch
+        var eqMaxRight = Float.NEGATIVE_INFINITY
+        var eqMinY = Float.POSITIVE_INFINITY
+        var eqMaxY = Float.NEGATIVE_INFINITY
+        recentSlice.forEach { ts ->
+          ts.stroke.shape.computeBoundingBox()?.let { b ->
+            eqMaxRight = maxOf(eqMaxRight, b.xMax)
+            eqMinY = minOf(eqMinY, b.yMin)
+            eqMaxY = maxOf(eqMaxY, b.yMax)
+          }
+        }
         HandwritingRecognizer.recognizeStrokes(recentSlice, languageTag = "en")
           .onSuccess { recognized ->
             val mathRes = HandwritingAiEngine.evaluateIfTrailingEquals(recognized)
@@ -1069,6 +1348,8 @@ class EditorViewModel(
                 it.copy(
                   liveMathExpression = mathRes.expression,
                   liveMathResult = mathRes.answer,
+                  liveMathAnchorRightX = if (eqMaxRight.isFinite()) eqMaxRight else null,
+                  liveMathAnchorCenterY = if (eqMinY.isFinite() && eqMaxY.isFinite()) (eqMinY + eqMaxY) * 0.5f else null,
                 )
               }
             }
@@ -1225,25 +1506,25 @@ class EditorViewModel(
 
   private fun applyHistorySnapshot(snapshot: PageUndoSnapshot) {
     val state = _uiState.value
+    val snapshotBlocks = snapshot.documentBlocks
+    val blocksChanged = snapshotBlocks != null && snapshotBlocks != state.documentBlocks
     val pageIdx = state.currentPageIndex
     val currentPage = state.currentPage
     if (currentPage?.id == snapshot.pageId) {
       val prevStrokes = state.layerStrokes
       val prevObjects = state.pageObjects
-      val prevMargin = currentPage.margin
-      val prevLayers = currentPage.layers
-      val docChanged = prevMargin != snapshot.pageMargin || prevLayers != snapshot.layers
-      val updatedPages = if (docChanged) {
-        state.pages.toMutableList().apply {
-          set(pageIdx, currentPage.copy(margin = snapshot.pageMargin, layers = snapshot.layers))
-        }
+      val targetPage = snapshot.pageMeta ?: currentPage.copy(margin = snapshot.pageMargin, layers = snapshot.layers)
+      val docChanged = targetPage != currentPage || blocksChanged
+      val rotationChanged = targetPage.rotationDegrees != currentPage.rotationDegrees
+      val updatedPages = if (targetPage != currentPage) {
+        state.pages.toMutableList().apply { set(pageIdx, targetPage) }
       } else {
         state.pages
       }
-      val safeActiveLayerId = if (snapshot.layers.any { it.id == snapshot.activeLayerId }) {
+      val safeActiveLayerId = if (targetPage.layers.any { it.id == snapshot.activeLayerId }) {
         snapshot.activeLayerId
       } else {
-        snapshot.layers.firstOrNull()?.id.orEmpty()
+        targetPage.layers.firstOrNull()?.id.orEmpty()
       }
 
       _uiState.update {
@@ -1254,10 +1535,11 @@ class EditorViewModel(
           stripLayerStrokes = it.stripLayerStrokes + (snapshot.pageId to snapshot.layerStrokes),
           pageObjects = snapshot.pageObjects,
           stripPageObjects = it.stripPageObjects + (snapshot.pageId to snapshot.pageObjects),
+          documentBlocks = snapshotBlocks ?: it.documentBlocks,
+          strokeRenderGeneration = it.strokeRenderGeneration + 1L,
         )
       }
 
-      // Persist only what actually changed
       snapshot.layerStrokes.forEach { (layerId, strokes) ->
         if (prevStrokes[layerId] != strokes) {
           persistLayer(snapshot.pageId, layerId, strokes)
@@ -1266,13 +1548,23 @@ class EditorViewModel(
       if (prevObjects != snapshot.pageObjects) {
         persistObjects(snapshot.pageId, snapshot.pageObjects)
         if (prevObjects.pdfTextEdits != snapshot.pageObjects.pdfTextEdits) {
-          val updatedPage = updatedPages.getOrNull(pageIdx) ?: currentPage
-          syncPdfPreviewForPage(updatedPage, snapshot.pageObjects)
+          syncPdfPreviewForPage(targetPage, snapshot.pageObjects)
+        }
+      }
+      if (rotationChanged) {
+        state.meta?.let { m ->
+          viewModelScope.launch {
+            val freshPdf = loadPdfBitmapIfNeeded(m, targetPage)
+            _uiState.update { it.copy(pdfBitmap = freshPdf) }
+          }
         }
       }
       if (docChanged) {
         persistDocument()
       }
+    } else if (blocksChanged && snapshotBlocks != null) {
+      _uiState.update { it.copy(documentBlocks = snapshotBlocks) }
+      persistDocument()
     }
     clearLassoSelection()
     syncUndoRedoFlags()
@@ -1314,11 +1606,7 @@ class EditorViewModel(
       _uiState.update { it.copy(lassoWorldPoints = emptyList()) }
       return
     }
-    val minX = points.minOf { it.x }
-    val maxX = points.maxOf { it.x }
-    val minY = points.minOf { it.y }
-    val maxY = points.maxOf { it.y }
-    val lassoRect = Rect(minX, minY, maxX, maxY)
+    val polyPairs = points.map { it.x to it.y }
 
     val activeStrokes = state.layerStrokes[state.activeLayerId].orEmpty()
     val hitIndices = mutableSetOf<Int>()
@@ -1329,11 +1617,13 @@ class EditorViewModel(
 
     activeStrokes.forEachIndexed { idx, timed ->
       val box = timed.stroke.shape.computeBoundingBox() ?: return@forEachIndexed
-      val strokeRect = Rect(box.xMin, box.yMin, box.xMax, box.yMax)
-      val cx = (box.xMin + box.xMax) / 2f
-      val cy = (box.yMin + box.yMax) / 2f
-      val centerInside = cx in minX..maxX && cy in minY..maxY
-      if (centerInside && lassoRect.overlaps(strokeRect)) {
+      val cx = (box.xMin + box.xMax) * 0.5f
+      val cy = (box.yMin + box.yMax) * 0.5f
+      val centerHit = StrokeTransform.isPointInPolygon(cx, cy, polyPairs)
+      val anyCornerHit = centerHit ||
+        StrokeTransform.isPointInPolygon(box.xMin, box.yMin, polyPairs) ||
+        StrokeTransform.isPointInPolygon(box.xMax, box.yMax, polyPairs)
+      if (anyCornerHit) {
         hitIndices.add(idx)
         bLeft = minOf(bLeft, box.xMin)
         bTop = minOf(bTop, box.yMin)
@@ -1342,55 +1632,200 @@ class EditorViewModel(
       }
     }
 
-    val finalBounds = if (hitIndices.isNotEmpty()) Rect(bLeft, bTop, bRight, bBottom) else null
+    // Ray-casting selection across all 6 structured object types (R2-10, R4-02)
+    val hitObjIds = mutableSetOf<String>()
+    fun checkObjBounds(id: String, b: WorldBounds) {
+      val cx = (b.left + b.right) * 0.5f
+      val cy = (b.top + b.bottom) * 0.5f
+      if (StrokeTransform.isPointInPolygon(cx, cy, polyPairs)) {
+        hitObjIds.add(id)
+        bLeft = minOf(bLeft, b.left)
+        bTop = minOf(bTop, b.top)
+        bRight = maxOf(bRight, b.right)
+        bBottom = maxOf(bBottom, b.bottom)
+      }
+    }
+    state.pageObjects.shapes.forEach { checkObjBounds(it.id, CanvasObjectHitTester.boundsOf(it)) }
+    state.pageObjects.textBoxes.forEach { checkObjBounds(it.id, CanvasObjectHitTester.boundsOf(it)) }
+    state.pageObjects.images.forEach { checkObjBounds(it.id, CanvasObjectHitTester.boundsOf(it)) }
+    state.pageObjects.tables.forEach { checkObjBounds(it.id, CanvasObjectHitTester.boundsOf(it)) }
+    state.pageObjects.stickyNotes.forEach { checkObjBounds(it.id, CanvasObjectHitTester.boundsOf(it)) }
+    state.pageObjects.tapes.forEach { checkObjBounds(it.id, CanvasObjectHitTester.boundsOf(it)) }
+
+    val finalBounds = if (hitIndices.isNotEmpty() || hitObjIds.isNotEmpty()) {
+      Rect(bLeft, bTop, bRight, bBottom)
+    } else {
+      null
+    }
     _uiState.update {
       it.copy(
         lassoWorldPoints = emptyList(),
         selectedStrokeIndices = hitIndices,
+        selectedObjectIds = hitObjIds,
         selectedStrokeBoundsWorld = finalBounds,
       )
     }
   }
 
+  private fun transformSelectedObjectsInPage(
+    objects: PageObjects,
+    selectedIds: Set<String>,
+    dx: Float,
+    dy: Float,
+    scaleFactor: Float = 1f,
+    pivotX: Float = 0f,
+    pivotY: Float = 0f,
+  ): PageObjects {
+    if (selectedIds.isEmpty()) return objects
+    fun tx(v: Float) = pivotX + (v - pivotX) * scaleFactor + dx
+    fun ty(v: Float) = pivotY + (v - pivotY) * scaleFactor + dy
+    val movedShapes = StrokeTransform.syncConnectorEndpoints(
+      objects.shapes.map { s ->
+        if (s.id !in selectedIds) s
+        else s.copy(x1 = tx(s.x1), y1 = ty(s.y1), x2 = tx(s.x2), y2 = ty(s.y2))
+      },
+    )
+    return objects.copy(
+      shapes = movedShapes,
+      textBoxes = objects.textBoxes.map { tb ->
+        if (tb.id !in selectedIds) tb
+        else tb.copy(x = tx(tb.x), y = ty(tb.y), widthDp = (tb.widthDp * scaleFactor).coerceIn(60f, 900f))
+      },
+      images = objects.images.map { img ->
+        if (img.id !in selectedIds) img
+        else img.copy(
+          x = tx(img.x),
+          y = ty(img.y),
+          widthDp = (img.widthDp * scaleFactor).coerceIn(36f, 1200f),
+          heightDp = (img.heightDp * scaleFactor).coerceIn(36f, 1200f),
+        )
+      },
+      tables = objects.tables.map { tbl ->
+        if (tbl.id !in selectedIds) tbl
+        else tbl.copy(
+          x = tx(tbl.x),
+          y = ty(tbl.y),
+          cellWidthDp = (tbl.cellWidthDp * scaleFactor).coerceIn(40f, 320f),
+          cellHeightDp = (tbl.cellHeightDp * scaleFactor).coerceIn(28f, 160f),
+        )
+      },
+      stickyNotes = objects.stickyNotes.map { sn ->
+        if (sn.id !in selectedIds) sn else sn.copy(x = tx(sn.x), y = ty(sn.y))
+      },
+      tapes = objects.tapes.map { tp ->
+        if (tp.id !in selectedIds) tp
+        else tp.copy(
+          x = tx(tp.x),
+          y = ty(tp.y),
+          widthDp = (tp.widthDp * scaleFactor).coerceIn(36f, 900f),
+          heightDp = (tp.heightDp * scaleFactor).coerceIn(20f, 400f),
+        )
+      },
+    )
+  }
+
   /**
-   * Updates lasso-selected strokes in memory during drag; call [commitLassoMove] on drag end.
+   * Updates lasso-selected strokes & objects in memory during drag; call [commitLassoMove] on drag end.
    */
   fun moveLassoSelection(dxDp: Float, dyDp: Float) {
     val state = _uiState.value
     val indices = state.selectedStrokeIndices
-    if (indices.isEmpty()) return
+    val objIds = state.selectedObjectIds
+    if (indices.isEmpty() && objIds.isEmpty()) return
     val layerId = state.activeLayerId
+    val pageId = state.currentPage?.id
     val currentStrokes = state.layerStrokes[layerId].orEmpty()
-    if (currentStrokes.isEmpty()) return
 
-    val updated = currentStrokes.mapIndexed { idx, item ->
-      if (idx in indices) StrokeTransform.transform(item, dx = dxDp, dy = dyDp) else item
+    val updatedStrokes = if (indices.isNotEmpty() && currentStrokes.isNotEmpty()) {
+      currentStrokes.mapIndexed { idx, item ->
+        if (idx in indices) StrokeTransform.transform(item, dx = dxDp, dy = dyDp) else item
+      }
+    } else {
+      currentStrokes
     }
+    val updatedObjects = transformSelectedObjectsInPage(state.pageObjects, objIds, dxDp, dyDp)
     val nextBounds = state.selectedStrokeBoundsWorld?.translate(dxDp, dyDp)
-    _uiState.update {
-      it.copy(
-        layerStrokes = it.layerStrokes + (layerId to updated),
+    _uiState.update { cur ->
+      val nextMap = cur.layerStrokes + (layerId to updatedStrokes)
+      cur.copy(
+        layerStrokes = nextMap,
+        stripLayerStrokes = if (pageId != null) cur.stripLayerStrokes + (pageId to nextMap) else cur.stripLayerStrokes,
+        pageObjects = updatedObjects,
+        stripPageObjects = if (pageId != null) cur.stripPageObjects + (pageId to updatedObjects) else cur.stripPageObjects,
         selectedStrokeBoundsWorld = nextBounds,
       )
     }
   }
 
+  fun scaleAndRotateLassoSelection(scaleFactor: Float, rotationRad: Float) {
+    val state = _uiState.value
+    val indices = state.selectedStrokeIndices
+    val objIds = state.selectedObjectIds
+    val bounds = state.selectedStrokeBoundsWorld ?: return
+    if (indices.isEmpty() && objIds.isEmpty()) return
+    val layerId = state.activeLayerId
+    val pageId = state.currentPage?.id
+    val cx = (bounds.left + bounds.right) * 0.5f
+    val cy = (bounds.top + bounds.bottom) * 0.5f
+
+    val currentStrokes = state.layerStrokes[layerId].orEmpty()
+    val updatedStrokes = if (indices.isNotEmpty()) {
+      currentStrokes.mapIndexed { idx, item ->
+        if (idx in indices) {
+          StrokeTransform.transform(
+            item,
+            dx = 0f,
+            dy = 0f,
+            scaleFactor = scaleFactor.coerceIn(0.6f, 1.8f),
+            pivotX = cx,
+            pivotY = cy,
+            rotationRad = rotationRad,
+          )
+        } else {
+          item
+        }
+      }
+    } else {
+      currentStrokes
+    }
+    val effScale = scaleFactor.coerceIn(0.6f, 1.8f)
+    val updatedObjects = transformSelectedObjectsInPage(state.pageObjects, objIds, 0f, 0f, effScale, cx, cy)
+    val halfW = (bounds.width * 0.5f * effScale).coerceAtLeast(18f)
+    val halfH = (bounds.height * 0.5f * effScale).coerceAtLeast(18f)
+    _uiState.update { cur ->
+      val nextMap = cur.layerStrokes + (layerId to updatedStrokes)
+      cur.copy(
+        layerStrokes = nextMap,
+        stripLayerStrokes = if (pageId != null) cur.stripLayerStrokes + (pageId to nextMap) else cur.stripLayerStrokes,
+        pageObjects = updatedObjects,
+        stripPageObjects = if (pageId != null) cur.stripPageObjects + (pageId to updatedObjects) else cur.stripPageObjects,
+        selectedStrokeBoundsWorld = Rect(cx - halfW, cy - halfH, cx + halfW, cy + halfH),
+      )
+    }
+  }
+
   /**
-   * Persists the active layer and pushes an Undo snapshot after a lasso drag completes.
+   * Persists the active layer/objects and pushes an Undo snapshot after a lasso transform completes.
    */
   fun commitLassoMove() {
     val state = _uiState.value
     val pageId = state.currentPage?.id ?: return
     val layerId = state.activeLayerId
-    val strokes = state.layerStrokes[layerId] ?: return
+    val strokes = state.layerStrokes[layerId].orEmpty()
     pushCurrentPageSnapshot()
-    persistLayer(pageId, layerId, strokes)
+    if (state.selectedStrokeIndices.isNotEmpty()) {
+      persistLayer(pageId, layerId, strokes)
+    }
+    if (state.selectedObjectIds.isNotEmpty()) {
+      persistObjects(pageId, state.pageObjects)
+    }
   }
 
   fun duplicateLassoSelection() {
     val state = _uiState.value
     val indices = state.selectedStrokeIndices
-    if (indices.isEmpty()) return
+    val objIds = state.selectedObjectIds
+    if (indices.isEmpty() && objIds.isEmpty()) return
     val layerId = state.activeLayerId
     val pageId = state.currentPage?.id ?: return
     val currentStrokes = state.layerStrokes[layerId].orEmpty()
@@ -1398,36 +1833,197 @@ class EditorViewModel(
       .map { StrokeTransform.transform(it, dx = 28f, dy = 28f) }
     val nextStrokes = currentStrokes + clones
     val newIndices = (currentStrokes.size until nextStrokes.size).toSet()
+
+    val clonedIds = mutableSetOf<String>()
+    fun cloneSelectedObjs(): PageObjects {
+      if (objIds.isEmpty()) return state.pageObjects
+      val o = state.pageObjects
+      val newShapes = o.shapes.filter { it.id in objIds }.map {
+        val nid = UUID.randomUUID().toString(); clonedIds.add(nid)
+        it.copy(id = nid, x1 = it.x1 + 28f, y1 = it.y1 + 28f, x2 = it.x2 + 28f, y2 = it.y2 + 28f)
+      }
+      val newTbs = o.textBoxes.filter { it.id in objIds }.map {
+        val nid = UUID.randomUUID().toString(); clonedIds.add(nid)
+        it.copy(id = nid, x = it.x + 28f, y = it.y + 28f)
+      }
+      val newImgs = o.images.filter { it.id in objIds }.map {
+        val nid = UUID.randomUUID().toString(); clonedIds.add(nid)
+        it.copy(id = nid, x = it.x + 28f, y = it.y + 28f)
+      }
+      val newTbls = o.tables.filter { it.id in objIds }.map {
+        val nid = UUID.randomUUID().toString(); clonedIds.add(nid)
+        it.copy(id = nid, x = it.x + 28f, y = it.y + 28f)
+      }
+      val newStickies = o.stickyNotes.filter { it.id in objIds }.map {
+        val nid = UUID.randomUUID().toString(); clonedIds.add(nid)
+        it.copy(id = nid, x = it.x + 28f, y = it.y + 28f)
+      }
+      val newTapes = o.tapes.filter { it.id in objIds }.map {
+        val nid = UUID.randomUUID().toString(); clonedIds.add(nid)
+        it.copy(id = nid, x = it.x + 28f, y = it.y + 28f)
+      }
+      return o.copy(
+        shapes = o.shapes + newShapes,
+        textBoxes = o.textBoxes + newTbs,
+        images = o.images + newImgs,
+        tables = o.tables + newTbls,
+        stickyNotes = o.stickyNotes + newStickies,
+        tapes = o.tapes + newTapes,
+      )
+    }
+
+    val nextObjects = cloneSelectedObjs()
     val nextBounds = state.selectedStrokeBoundsWorld?.translate(28f, 28f)
 
-    _uiState.update {
-      it.copy(
-        layerStrokes = it.layerStrokes + (layerId to nextStrokes),
+    _uiState.update { cur ->
+      val nextMap = cur.layerStrokes + (layerId to nextStrokes)
+      cur.copy(
+        layerStrokes = nextMap,
+        stripLayerStrokes = cur.stripLayerStrokes + (pageId to nextMap),
+        pageObjects = nextObjects,
+        stripPageObjects = cur.stripPageObjects + (pageId to nextObjects),
         selectedStrokeIndices = newIndices,
+        selectedObjectIds = clonedIds,
         selectedStrokeBoundsWorld = nextBounds,
       )
     }
     pushCurrentPageSnapshot()
-    persistLayer(pageId, layerId, nextStrokes)
+    if (clones.isNotEmpty()) persistLayer(pageId, layerId, nextStrokes)
+    if (clonedIds.isNotEmpty()) persistObjects(pageId, nextObjects)
+  }
+
+  fun copyLassoSelection(cutAfterCopy: Boolean = false) {
+    val state = _uiState.value
+    val indices = state.selectedStrokeIndices
+    val objIds = state.selectedObjectIds
+    if (indices.isEmpty() && objIds.isEmpty()) return
+    val currentStrokes = state.layerStrokes[state.activeLayerId].orEmpty()
+    copiedLassoStrokes = indices.sorted().mapNotNull { currentStrokes.getOrNull(it) }
+    val o = state.pageObjects
+    copiedLassoObjects = PageObjects(
+      shapes = o.shapes.filter { it.id in objIds },
+      textBoxes = o.textBoxes.filter { it.id in objIds },
+      images = o.images.filter { it.id in objIds },
+      tables = o.tables.filter { it.id in objIds },
+      stickyNotes = o.stickyNotes.filter { it.id in objIds },
+      tapes = o.tapes.filter { it.id in objIds },
+    )
+    if (cutAfterCopy) {
+      deleteLassoSelection()
+    }
+    _uiState.update {
+      it.copy(
+        hasCopiedLassoSelection = copiedLassoStrokes.isNotEmpty() || objIds.isNotEmpty(),
+        statusMessage = if (cutAfterCopy) "選択範囲を切り取りました" else "選択範囲をコピーしました（別ページへ貼付可）",
+      )
+    }
+  }
+
+  fun pasteLassoSelection(targetCenterWorld: Offset? = null) {
+    val state = _uiState.value
+    val pageId = state.currentPage?.id ?: return
+    val layerId = state.activeLayerId
+    if (copiedLassoStrokes.isEmpty() &&
+      copiedLassoObjects.shapes.isEmpty() &&
+      copiedLassoObjects.textBoxes.isEmpty() &&
+      copiedLassoObjects.images.isEmpty() &&
+      copiedLassoObjects.tables.isEmpty() &&
+      copiedLassoObjects.stickyNotes.isEmpty() &&
+      copiedLassoObjects.tapes.isEmpty()
+    ) {
+      return
+    }
+    val pasteDx = targetCenterWorld?.let { it.x - 240f } ?: 28f
+    val pasteDy = targetCenterWorld?.let { it.y - 240f } ?: 28f
+    val currentStrokes = state.layerStrokes[layerId].orEmpty()
+    val pastedStrokes = copiedLassoStrokes.map { StrokeTransform.transform(it, dx = pasteDx, dy = pasteDy) }
+    val nextStrokes = currentStrokes + pastedStrokes
+    val newIndices = (currentStrokes.size until nextStrokes.size).toSet()
+
+    val newObjIds = mutableSetOf<String>()
+    val co = copiedLassoObjects
+    val newShapes = co.shapes.map {
+      val nid = UUID.randomUUID().toString(); newObjIds.add(nid)
+      it.copy(id = nid, x1 = it.x1 + pasteDx, y1 = it.y1 + pasteDy, x2 = it.x2 + pasteDx, y2 = it.y2 + pasteDy)
+    }
+    val newTbs = co.textBoxes.map {
+      val nid = UUID.randomUUID().toString(); newObjIds.add(nid)
+      it.copy(id = nid, x = it.x + pasteDx, y = it.y + pasteDy)
+    }
+    val newImgs = co.images.map {
+      val nid = UUID.randomUUID().toString(); newObjIds.add(nid)
+      it.copy(id = nid, x = it.x + pasteDx, y = it.y + pasteDy)
+    }
+    val newTbls = co.tables.map {
+      val nid = UUID.randomUUID().toString(); newObjIds.add(nid)
+      it.copy(id = nid, x = it.x + pasteDx, y = it.y + pasteDy)
+    }
+    val newStickies = co.stickyNotes.map {
+      val nid = UUID.randomUUID().toString(); newObjIds.add(nid)
+      it.copy(id = nid, x = it.x + pasteDx, y = it.y + pasteDy)
+    }
+    val newTapes = co.tapes.map {
+      val nid = UUID.randomUUID().toString(); newObjIds.add(nid)
+      it.copy(id = nid, x = it.x + pasteDx, y = it.y + pasteDy)
+    }
+    val nextObjects = state.pageObjects.copy(
+      shapes = state.pageObjects.shapes + newShapes,
+      textBoxes = state.pageObjects.textBoxes + newTbs,
+      images = state.pageObjects.images + newImgs,
+      tables = state.pageObjects.tables + newTbls,
+      stickyNotes = state.pageObjects.stickyNotes + newStickies,
+      tapes = state.pageObjects.tapes + newTapes,
+    )
+    _uiState.update { cur ->
+      val nextMap = cur.layerStrokes + (layerId to nextStrokes)
+      cur.copy(
+        layerStrokes = nextMap,
+        stripLayerStrokes = cur.stripLayerStrokes + (pageId to nextMap),
+        pageObjects = nextObjects,
+        stripPageObjects = cur.stripPageObjects + (pageId to nextObjects),
+        selectedStrokeIndices = newIndices,
+        selectedObjectIds = newObjIds,
+        statusMessage = "選択範囲を貼り付けました",
+      )
+    }
+    pushCurrentPageSnapshot()
+    if (pastedStrokes.isNotEmpty()) persistLayer(pageId, layerId, nextStrokes)
+    if (newObjIds.isNotEmpty()) persistObjects(pageId, nextObjects)
   }
 
   fun deleteLassoSelection() {
     val state = _uiState.value
     val indices = state.selectedStrokeIndices
-    if (indices.isEmpty()) return
+    val objIds = state.selectedObjectIds
+    if (indices.isEmpty() && objIds.isEmpty()) return
     val layerId = state.activeLayerId
     val pageId = state.currentPage?.id ?: return
     val nextStrokes = state.layerStrokes[layerId].orEmpty().filterIndexed { idx, _ -> idx !in indices }
+    val o = state.pageObjects
+    val nextObjects = if (objIds.isEmpty()) o else o.copy(
+      shapes = o.shapes.filterNot { it.id in objIds || it.fromShapeId in objIds || it.toShapeId in objIds },
+      textBoxes = o.textBoxes.filterNot { it.id in objIds },
+      images = o.images.filterNot { it.id in objIds },
+      tables = o.tables.filterNot { it.id in objIds },
+      stickyNotes = o.stickyNotes.filterNot { it.id in objIds },
+      tapes = o.tapes.filterNot { it.id in objIds },
+    )
 
-    _uiState.update {
-      it.copy(
-        layerStrokes = it.layerStrokes + (layerId to nextStrokes),
+    _uiState.update { cur ->
+      val nextMap = cur.layerStrokes + (layerId to nextStrokes)
+      cur.copy(
+        layerStrokes = nextMap,
+        stripLayerStrokes = cur.stripLayerStrokes + (pageId to nextMap),
+        pageObjects = nextObjects,
+        stripPageObjects = cur.stripPageObjects + (pageId to nextObjects),
         selectedStrokeIndices = emptySet(),
+        selectedObjectIds = emptySet(),
         selectedStrokeBoundsWorld = null,
       )
     }
     pushCurrentPageSnapshot()
-    persistLayer(pageId, layerId, nextStrokes)
+    if (indices.isNotEmpty()) persistLayer(pageId, layerId, nextStrokes)
+    if (objIds.isNotEmpty()) persistObjects(pageId, nextObjects)
   }
 
   /**
@@ -1570,6 +2166,7 @@ class EditorViewModel(
       it.copy(
         lassoWorldPoints = emptyList(),
         selectedStrokeIndices = emptySet(),
+        selectedObjectIds = emptySet(),
         selectedStrokeBoundsWorld = null,
       )
     }
@@ -1619,13 +2216,16 @@ class EditorViewModel(
     }
     val shiftedObjects = StrokeTransform.shiftObjectsBelowY(state.pageObjects, splitY, deltaY)
     _uiState.update {
+      val nextObjs = shiftedObjects.copy(shapes = StrokeTransform.syncConnectorEndpoints(shiftedObjects.shapes))
       it.copy(
         layerStrokes = updatedMap,
-        pageObjects = shiftedObjects,
+        stripLayerStrokes = it.stripLayerStrokes + (page.id to updatedMap),
+        pageObjects = nextObjs,
+        stripPageObjects = it.stripPageObjects + (page.id to nextObjs),
         statusMessage = if (deltaY > 0) "縦スペースを ${deltaY.toInt()}dp 挿入しました" else "縦スペースを ${(-deltaY).toInt()}dp 詰めました",
       )
     }
-    persistObjects(page.id, shiftedObjects)
+    persistObjects(page.id, _uiState.value.pageObjects)
     pushCurrentPageSnapshot()
   }
 
@@ -1689,7 +2289,9 @@ class EditorViewModel(
   fun deleteShape(shapeId: String) {
     val pageId = _uiState.value.currentPage?.id ?: return
     val next = _uiState.value.pageObjects.copy(
-      shapes = _uiState.value.pageObjects.shapes.filterNot { it.id == shapeId },
+      shapes = _uiState.value.pageObjects.shapes.filterNot {
+        it.id == shapeId || it.fromShapeId == shapeId || it.toShapeId == shapeId
+      },
     )
     clearSelectionIfDeleted(shapeId)
     updateAndPersistObjects(pageId, next)
@@ -1697,17 +2299,24 @@ class EditorViewModel(
 
   fun moveShape(id: String, dxDp: Float, dyDp: Float) {
     _uiState.update { st ->
-      val updated = st.pageObjects.shapes.map { s ->
+      val pageId = st.currentPage?.id
+      val movedShapes = st.pageObjects.shapes.map { s ->
         if (s.id != id) s
         else s.copy(x1 = s.x1 + dxDp, y1 = s.y1 + dyDp, x2 = s.x2 + dxDp, y2 = s.y2 + dyDp)
       }
-      st.copy(pageObjects = st.pageObjects.copy(shapes = updated))
+      val synced = StrokeTransform.syncConnectorEndpoints(movedShapes)
+      val nextObjs = st.pageObjects.copy(shapes = synced)
+      st.copy(
+        pageObjects = nextObjs,
+        stripPageObjects = if (pageId != null) st.stripPageObjects + (pageId to nextObjs) else st.stripPageObjects,
+      )
     }
   }
 
   fun resizeShape(id: String, dwDp: Float, dhDp: Float) {
     _uiState.update { st ->
-      val updated = st.pageObjects.shapes.map { s ->
+      val pageId = st.currentPage?.id
+      val resized = st.pageObjects.shapes.map { s ->
         if (s.id != id) s
         else {
           if (s.type == ShapeType.LINE || s.type == ShapeType.ARROW) {
@@ -1721,8 +2330,48 @@ class EditorViewModel(
           }
         }
       }
-      st.copy(pageObjects = st.pageObjects.copy(shapes = updated))
+      val synced = StrokeTransform.syncConnectorEndpoints(resized)
+      val nextObjs = st.pageObjects.copy(shapes = synced)
+      st.copy(
+        pageObjects = nextObjs,
+        stripPageObjects = if (pageId != null) st.stripPageObjects + (pageId to nextObjs) else st.stripPageObjects,
+      )
     }
+  }
+
+  fun createConnectorFromShape(fromShapeId: String, toShapeId: String? = null) {
+    val st = _uiState.value
+    val pageId = st.currentPage?.id ?: return
+    val fromS = st.pageObjects.shapes.firstOrNull { it.id == fromShapeId } ?: return
+    val partner = if (toShapeId != null) {
+      st.pageObjects.shapes.firstOrNull { it.id == toShapeId }
+    } else {
+      st.pageObjects.shapes
+        .filter { it.id != fromShapeId && !it.isConnector }
+        .minByOrNull { other ->
+          val dx = ((other.x1 + other.x2) - (fromS.x1 + fromS.x2)) * 0.5f
+          val dy = ((other.y1 + other.y2) - (fromS.y1 + fromS.y2)) * 0.5f
+          dx * dx + dy * dy
+        }
+    } ?: return
+    val slot = st.currentSlot
+    val connector = ShapeItem(
+      type = ShapeType.ARROW,
+      x1 = (fromS.x1 + fromS.x2) * 0.5f,
+      y1 = (fromS.y1 + fromS.y2) * 0.5f,
+      x2 = (partner.x1 + partner.x2) * 0.5f,
+      y2 = (partner.y1 + partner.y2) * 0.5f,
+      strokeColorHex = slot.colorHex,
+      strokeWidthDp = slot.sizeDp.coerceIn(2f, 8f),
+      fillColorHex = slot.colorHex,
+      fillAlpha = 0f,
+      isConnector = true,
+      fromShapeId = fromShapeId,
+      toShapeId = partner.id,
+    )
+    val synced = StrokeTransform.syncConnectorEndpoints(st.pageObjects.shapes + connector)
+    updateAndPersistObjects(pageId, st.pageObjects.copy(shapes = synced), selectObjectId = connector.id)
+    _uiState.update { it.copy(statusMessage = "図形コネクタを接続しました（図形移動に自動追従）") }
   }
 
   fun startTape(worldPos: Offset) {
@@ -1759,8 +2408,10 @@ class EditorViewModel(
 
   fun endTape() {
     tapeStartWorld = null
-    val rect = _uiState.value.previewTape ?: return
-    val pageId = _uiState.value.currentPage?.id ?: return
+    val state = _uiState.value
+    val rect = state.previewTape ?: return
+    val curPage = state.currentPage ?: return
+    val pageId = curPage.id
     _uiState.update { it.copy(previewTape = null) }
     if (rect.width < 12f && rect.height < 10f) return
     val tape = TapeItem(
@@ -1769,8 +2420,81 @@ class EditorViewModel(
       widthDp = rect.width.coerceAtLeast(36f),
       heightDp = rect.height.coerceAtLeast(24f),
     )
-    val next = _uiState.value.pageObjects.copy(tapes = _uiState.value.pageObjects.tapes + tape)
+    val next = state.pageObjects.copy(tapes = state.pageObjects.tapes + tape)
     updateAndPersistObjects(pageId, next, selectObjectId = tape.id)
+
+    // R4-08: Auto-extract PDF text or ML Kit handwriting under the newly placed memory tape
+    viewModelScope.launch {
+      val autoLabel = extractAutoLabelUnderTape(curPage, tape, state.layerStrokes.values.flatten())
+      if (autoLabel.isNotBlank()) {
+        val latest = _uiState.value
+        val curObjs = if (latest.currentPage?.id == pageId) latest.pageObjects else latest.stripPageObjects[pageId]
+        val existingTape = curObjs?.tapes?.firstOrNull { it.id == tape.id }
+        if (existingTape != null && existingTape.label.isBlank()) {
+          val updated = curObjs.copy(
+            tapes = curObjs.tapes.map { if (it.id == tape.id) it.copy(label = autoLabel) else it },
+          )
+          if (latest.currentPage?.id == pageId) {
+            updateAndPersistObjects(pageId, updated, recordHistory = false)
+          } else {
+            _uiState.update { it.copy(stripPageObjects = it.stripPageObjects + (pageId to updated)) }
+            persistObjects(pageId, updated)
+          }
+        }
+      }
+    }
+  }
+
+  private suspend fun extractAutoLabelUnderTape(
+    page: PageMeta,
+    tape: TapeItem,
+    allStrokes: List<TimedStroke>,
+  ): String {
+    val tapeRight = tape.x + tape.widthDp
+    val tapeBottom = tape.y + tape.heightDp
+    val cachedBlocks = _uiState.value.extractedPdfParagraphsByPage[page.id]
+      ?: if (page.pdfPageIndex != null) {
+        val pdfFile = if (!page.pdfSourceFileName.isNullOrBlank()) {
+          repository.getPdfSourceFile(notebookId, page.pdfSourceFileName)
+        } else {
+          repository.getPdfFile(notebookId)
+        }
+        PdfDirectTextEditor.extractParagraphs(pdfFile, page.pdfPageIndex)
+      } else emptyList()
+
+    if (cachedBlocks.isNotEmpty()) {
+      val hits = cachedBlocks.filter { b ->
+        val sx = page.effectiveWidthDp / b.pageWidthPt.coerceAtLeast(1f)
+        val sy = page.effectiveHeightDp / b.pageHeightPt.coerceAtLeast(1f)
+        val bx0 = page.margin.leftDp + b.leftPt * sx
+        val by0 = page.margin.topDp + b.topPt * sy
+        val bx1 = page.margin.leftDp + b.rightPt * sx
+        val by1 = page.margin.topDp + b.bottomPt * sy
+        bx0 <= tapeRight && bx1 >= tape.x && by0 <= tapeBottom && by1 >= tape.y
+      }.map { it.text.trim() }.filter { it.isNotEmpty() }
+      if (hits.isNotEmpty()) return hits.joinToString(" ").take(120)
+    }
+
+    val overlapping = allStrokes.filter { ts ->
+      val box = ts.stroke.shape.computeBoundingBox() ?: return@filter false
+      box.xMin <= tapeRight && box.xMax >= tape.x && box.yMin <= tapeBottom && box.yMax >= tape.y
+    }
+    if (overlapping.isNotEmpty()) {
+      val res = HandwritingRecognizer.recognizeStrokes(overlapping)
+      val recognized = res.getOrNull()?.trim().orEmpty()
+      if (recognized.isNotEmpty()) return recognized.take(120)
+    }
+    return ""
+  }
+
+  fun updateTapeLabel(tapeId: String, label: String) {
+    val pageId = _uiState.value.currentPage?.id ?: return
+    val next = _uiState.value.pageObjects.copy(
+      tapes = _uiState.value.pageObjects.tapes.map {
+        if (it.id == tapeId) it.copy(label = label.trim()) else it
+      },
+    )
+    updateAndPersistObjects(pageId, next)
   }
 
   fun moveTape(id: String, dxDp: Float, dyDp: Float) {
@@ -2177,6 +2901,22 @@ class EditorViewModel(
     updateAndPersistObjects(pageId, next)
   }
 
+  fun resizeStickyNote(id: String, dwDp: Float, dhDp: Float) {
+    _uiState.update { st ->
+      val updated = st.pageObjects.stickyNotes.map { sn ->
+        if (sn.id != id) sn
+        else {
+          val curH = if (sn.heightDp > 0f) sn.heightDp else if (sn.isExpanded) 132f else 56f
+          sn.copy(
+            widthDp = (sn.widthDp + dwDp).coerceIn(120f, 640f),
+            heightDp = (curH + dhDp).coerceIn(48f, 600f),
+          )
+        }
+      }
+      st.copy(pageObjects = st.pageObjects.copy(stickyNotes = updated))
+    }
+  }
+
   fun deleteStickyNote(id: String) {
     val pageId = _uiState.value.currentPage?.id ?: return
     val next = _uiState.value.pageObjects.copy(
@@ -2246,7 +2986,13 @@ class EditorViewModel(
   fun commitObjectMove() {
     val state = _uiState.value
     val pageId = state.currentPage?.id ?: return
-    _uiState.update { it.copy(snapGuideXWorld = null, snapGuideYWorld = null) }
+    _uiState.update { cur ->
+      cur.copy(
+        snapGuideXWorld = null,
+        snapGuideYWorld = null,
+        stripPageObjects = cur.stripPageObjects + (pageId to state.pageObjects),
+      )
+    }
     pushCurrentPageSnapshot()
     persistObjects(pageId, state.pageObjects)
   }
@@ -2274,6 +3020,75 @@ class EditorViewModel(
       tables = _uiState.value.pageObjects.tables.filterNot { it.id == tableId },
     )
     clearSelectionIfDeleted(tableId)
+    updateAndPersistObjects(pageId, next)
+  }
+
+  fun addTableRow(tableId: String) {
+    val pageId = _uiState.value.currentPage?.id ?: return
+    val next = _uiState.value.pageObjects.copy(
+      tables = _uiState.value.pageObjects.tables.map { tbl ->
+        if (tbl.id != tableId || tbl.rows >= 20) tbl
+        else {
+          val cells = tbl.cells.toMutableList()
+          while (cells.size < tbl.rows * tbl.cols) cells.add("")
+          repeat(tbl.cols) { cells.add("") }
+          tbl.copy(rows = tbl.rows + 1, cells = cells)
+        }
+      },
+    )
+    updateAndPersistObjects(pageId, next)
+  }
+
+  fun removeTableRow(tableId: String) {
+    val pageId = _uiState.value.currentPage?.id ?: return
+    val next = _uiState.value.pageObjects.copy(
+      tables = _uiState.value.pageObjects.tables.map { tbl ->
+        if (tbl.id != tableId || tbl.rows <= 1) tbl
+        else {
+          val newRows = tbl.rows - 1
+          val cells = tbl.cells.take(newRows * tbl.cols)
+          tbl.copy(rows = newRows, cells = cells)
+        }
+      },
+    )
+    updateAndPersistObjects(pageId, next)
+  }
+
+  fun addTableCol(tableId: String) {
+    val pageId = _uiState.value.currentPage?.id ?: return
+    val next = _uiState.value.pageObjects.copy(
+      tables = _uiState.value.pageObjects.tables.map { tbl ->
+        if (tbl.id != tableId || tbl.cols >= 15) tbl
+        else {
+          val padded = tbl.cells.toMutableList().apply { while (size < tbl.rows * tbl.cols) add("") }
+          val newCells = mutableListOf<String>()
+          for (r in 0 until tbl.rows) {
+            for (c in 0 until tbl.cols) newCells.add(padded[r * tbl.cols + c])
+            newCells.add("")
+          }
+          tbl.copy(cols = tbl.cols + 1, cells = newCells)
+        }
+      },
+    )
+    updateAndPersistObjects(pageId, next)
+  }
+
+  fun removeTableCol(tableId: String) {
+    val pageId = _uiState.value.currentPage?.id ?: return
+    val next = _uiState.value.pageObjects.copy(
+      tables = _uiState.value.pageObjects.tables.map { tbl ->
+        if (tbl.id != tableId || tbl.cols <= 1) tbl
+        else {
+          val padded = tbl.cells.toMutableList().apply { while (size < tbl.rows * tbl.cols) add("") }
+          val newCols = tbl.cols - 1
+          val newCells = mutableListOf<String>()
+          for (r in 0 until tbl.rows) {
+            for (c in 0 until newCols) newCells.add(padded[r * tbl.cols + c])
+          }
+          tbl.copy(cols = newCols, cells = newCells)
+        }
+      },
+    )
     updateAndPersistObjects(pageId, next)
   }
 
@@ -2351,7 +3166,7 @@ class EditorViewModel(
   ) {
     val state = _uiState.value
     val origin = JumpOrigin(pageIndex = state.currentPageIndex, camera = state.camera)
-    val nextStack = (state.jumpBackStack + origin).takeLast(10)
+    val nextStack = (state.jumpBackStack + origin).takeLast(12)
     val targetCamera = state.camera.centerOnWorldPoint(
       world = Offset(bookmark.worldX, bookmark.worldY),
       viewportWidthPx = viewportWidthPx,
@@ -2359,10 +3174,10 @@ class EditorViewModel(
       density = density,
     )
     if (bookmark.pageIndex != state.currentPageIndex) {
-      _uiState.update { it.copy(jumpBackStack = nextStack) }
+      _uiState.update { it.copy(jumpBackStack = nextStack, jumpForwardStack = emptyList()) }
       selectPage(bookmark.pageIndex, targetCamera = targetCamera)
     } else {
-      _uiState.update { it.copy(jumpBackStack = nextStack, camera = targetCamera) }
+      _uiState.update { it.copy(jumpBackStack = nextStack, jumpForwardStack = emptyList(), camera = targetCamera) }
     }
   }
 
@@ -2370,13 +3185,36 @@ class EditorViewModel(
     val state = _uiState.value
     val target = state.jumpBackStack.lastOrNull() ?: return
     val remainingStack = state.jumpBackStack.dropLast(1)
+    val currentOrigin = JumpOrigin(pageIndex = state.currentPageIndex, camera = state.camera)
+    val nextFwd = (state.jumpForwardStack + currentOrigin).takeLast(12)
     if (target.pageIndex != state.currentPageIndex) {
-      _uiState.update { it.copy(jumpBackStack = remainingStack) }
+      _uiState.update { it.copy(jumpBackStack = remainingStack, jumpForwardStack = nextFwd) }
       selectPage(target.pageIndex, targetCamera = target.camera)
     } else {
       _uiState.update {
         it.copy(
           jumpBackStack = remainingStack,
+          jumpForwardStack = nextFwd,
+          camera = target.camera,
+        )
+      }
+    }
+  }
+
+  fun navigateForwardFromJump() {
+    val state = _uiState.value
+    val target = state.jumpForwardStack.lastOrNull() ?: return
+    val remainingFwd = state.jumpForwardStack.dropLast(1)
+    val currentOrigin = JumpOrigin(pageIndex = state.currentPageIndex, camera = state.camera)
+    val nextBack = (state.jumpBackStack + currentOrigin).takeLast(12)
+    if (target.pageIndex != state.currentPageIndex) {
+      _uiState.update { it.copy(jumpBackStack = nextBack, jumpForwardStack = remainingFwd) }
+      selectPage(target.pageIndex, targetCamera = target.camera)
+    } else {
+      _uiState.update {
+        it.copy(
+          jumpBackStack = nextBack,
+          jumpForwardStack = remainingFwd,
           camera = target.camera,
         )
       }
@@ -2435,11 +3273,13 @@ class EditorViewModel(
     val updatedPages = state.pages.toMutableList().apply {
       set(idx, page.copy(margin = clamped))
     }
-    _uiState.update {
-      it.copy(
+    _uiState.update { cur ->
+      cur.copy(
         pages = updatedPages,
         layerStrokes = updatedStrokes,
+        stripLayerStrokes = cur.stripLayerStrokes + (page.id to updatedStrokes),
         pageObjects = updatedObjects,
+        stripPageObjects = cur.stripPageObjects + (page.id to updatedObjects),
         bookmarks = updatedBookmarks,
       )
     }
@@ -2468,11 +3308,12 @@ class EditorViewModel(
     val updatedPages = state.pages.toMutableList().apply { set(pageIndex, updatedPage) }
     val updatedStrokes = state.layerStrokes + (newLayer.id to emptyList())
 
-    _uiState.update {
-      it.copy(
+    _uiState.update { cur ->
+      cur.copy(
         pages = updatedPages,
         activeLayerId = newLayer.id,
         layerStrokes = updatedStrokes,
+        stripLayerStrokes = cur.stripLayerStrokes + (page.id to updatedStrokes),
       )
     }
     pushCurrentPageSnapshot()
@@ -2512,10 +3353,11 @@ class EditorViewModel(
         pages = updatedPages,
         activeLayerId = nextActiveId,
         layerStrokes = nextStrokes,
+        stripLayerStrokes = it.stripLayerStrokes + (page.id to nextStrokes),
         canRestoreLayer = true,
       )
     }
-    resetPageHistory(updatedPage, nextActiveId, nextStrokes, state.pageObjects)
+    pushCurrentPageSnapshot()
     persistDocument()
   }
 
@@ -2636,6 +3478,41 @@ class EditorViewModel(
   }
 
   /**
+   * Remaps `bookmarks`, `audioClips`, `mindMapNodes`, `jumpBackStack`, and `jumpForwardStack`
+   * consistently whenever pages are inserted, deleted, or reordered (`R1-10`).
+   */
+  private fun remapPageIndicesInState(
+    state: EditorUiState,
+    oldToNew: Map<Int, Int?>,
+  ): EditorUiState {
+    val remappedBookmarks = state.bookmarks.mapNotNull { bm ->
+      val nextIdx = oldToNew[bm.pageIndex] ?: return@mapNotNull null
+      bm.copy(pageIndex = nextIdx)
+    }
+    val remappedClips = state.audioClips.mapNotNull { clip ->
+      val nextIdx = oldToNew[clip.pageIndex] ?: return@mapNotNull null
+      clip.copy(pageIndex = nextIdx)
+    }
+    val remappedNodes = state.mindMapNodes.map { node ->
+      val mapped = oldToNew[node.sourcePageIndex]
+      if (mapped != null) node.copy(sourcePageIndex = mapped) else node.copy(sourcePageIndex = 0)
+    }
+    val remappedBack = state.jumpBackStack.mapNotNull { j ->
+      oldToNew[j.pageIndex]?.let { j.copy(pageIndex = it) }
+    }
+    val remappedFwd = state.jumpForwardStack.mapNotNull { j ->
+      oldToNew[j.pageIndex]?.let { j.copy(pageIndex = it) }
+    }
+    return state.copy(
+      bookmarks = remappedBookmarks,
+      audioClips = remappedClips,
+      mindMapNodes = remappedNodes,
+      jumpBackStack = remappedBack,
+      jumpForwardStack = remappedFwd,
+    )
+  }
+
+  /**
    * Adds or jumps to Page 0 Cover Page so users can hand-decorate the notebook cover (Spec Item 30).
    */
   fun openOrAddCoverPage() {
@@ -2652,9 +3529,8 @@ class EditorViewModel(
       backgroundColorHex = state.meta?.coverColorHex ?: 0xFF3949AB,
       isCoverPage = true,
     )
+    val oldToNew = state.pages.indices.associateWith { it + 1 }
     val updatedPages = listOf(coverPage) + state.pages
-    val shiftedBookmarks = state.bookmarks.map { it.copy(pageIndex = it.pageIndex + 1) }
-    val shiftedClips = state.audioClips.map { it.copy(pageIndex = it.pageIndex + 1) }
     val layerId = coverPage.layers.first().id
     val emptyStrokes = mapOf(layerId to emptyList<TimedStroke>())
     val emptyObjects = PageObjects(
@@ -2669,15 +3545,16 @@ class EditorViewModel(
         ),
       ),
     )
-    _uiState.update {
-      it.copy(
+    _uiState.update { cur ->
+      val remapped = remapPageIndicesInState(cur, oldToNew)
+      remapped.copy(
         pages = updatedPages,
-        bookmarks = shiftedBookmarks,
-        audioClips = shiftedClips,
         currentPageIndex = 0,
         activeLayerId = layerId,
         layerStrokes = emptyStrokes,
+        stripLayerStrokes = cur.stripLayerStrokes + (coverPage.id to emptyStrokes),
         pageObjects = emptyObjects,
+        stripPageObjects = cur.stripPageObjects + (coverPage.id to emptyObjects),
         pdfBitmap = null,
         statusMessage = "0ページ目（表紙デコ）を作成しました",
       )
@@ -2698,10 +3575,18 @@ class EditorViewModel(
     }
     val removed = state.pages[index]
     val nextPages = state.pages.toMutableList().apply { removeAt(index) }
+    val oldToNew = state.pages.indices.associateWith { oldIdx ->
+      when {
+        oldIdx == index -> null
+        oldIdx > index -> oldIdx - 1
+        else -> oldIdx
+      }
+    }
     val nextDeleted = (state.deletedPages + removed).takeLast(20)
     val nextIdx = state.currentPageIndex.coerceAtMost(nextPages.lastIndex)
-    _uiState.update {
-      it.copy(
+    _uiState.update { cur ->
+      val remapped = remapPageIndicesInState(cur, oldToNew)
+      remapped.copy(
         pages = nextPages,
         deletedPages = nextDeleted,
         statusMessage = "ページを削除しました（一覧から復元できます）",
@@ -2746,12 +3631,17 @@ class EditorViewModel(
   fun reorderPage(fromIdx: Int, toIdx: Int) {
     val state = _uiState.value
     if (fromIdx !in state.pages.indices || toIdx !in state.pages.indices || fromIdx == toIdx) return
-    val moved = state.pages.toMutableList()
-    val item = moved.removeAt(fromIdx)
-    moved.add(toIdx, item)
+    val indexed = state.pages.mapIndexed { oldIdx, p -> oldIdx to p }.toMutableList()
+    val movedPair = indexed.removeAt(fromIdx)
+    indexed.add(toIdx, movedPair)
+    val moved = indexed.map { it.second }
+    val oldToNew = indexed.mapIndexed { newIdx, (oldIdx, _) -> oldIdx to newIdx }.toMap()
     val currentId = state.currentPage?.id
     val newCurIdx = moved.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
-    _uiState.update { it.copy(pages = moved, currentPageIndex = newCurIdx) }
+    _uiState.update { cur ->
+      val remapped = remapPageIndicesInState(cur, oldToNew)
+      remapped.copy(pages = moved, currentPageIndex = newCurIdx)
+    }
     persistDocument()
   }
 
@@ -2795,9 +3685,11 @@ class EditorViewModel(
       val loadedStrokes = loadPageStrokes(targetPage)
       val loadedObjects = repository.loadPageObjects(notebookId, targetPage.id)
       val pdfBmp = loadPdfBitmapIfNeeded(meta, targetPage, loadedObjects)
-      val spreadNextBmp = if (state.pageLayoutMode == PageLayoutMode.TWO_PAGE_SPREAD) {
-        state.pages.getOrNull(index + 1)?.let { loadPdfBitmapIfNeeded(meta, it) }
+      val spreadNextPage = if (state.pageLayoutMode == PageLayoutMode.TWO_PAGE_SPREAD) {
+        state.pages.getOrNull(index + 1)
       } else null
+      val spreadNextBmp = spreadNextPage?.let { loadPdfBitmapIfNeeded(meta, it) }
+      val spreadNextContent = spreadNextPage?.let { loadPageContentPair(it) }
       val resolvedLayerId = preferredActiveLayerId
         ?.takeIf { id -> targetPage.layers.any { it.id == id } }
         ?: targetPage.layers.firstOrNull()?.id.orEmpty()
@@ -2807,14 +3699,20 @@ class EditorViewModel(
         state.visibleStripRange
       }
       _uiState.update { cur ->
+        val extraStrokes = if (spreadNextPage != null && spreadNextContent != null) {
+          mapOf(spreadNextPage.id to spreadNextContent.first)
+        } else emptyMap()
+        val extraObjs = if (spreadNextPage != null && spreadNextContent != null) {
+          mapOf(spreadNextPage.id to spreadNextContent.second)
+        } else emptyMap()
         cur.copy(
           currentPageIndex = index,
           selectedObjectId = null,
           activeLayerId = resolvedLayerId,
           layerStrokes = loadedStrokes,
-          stripLayerStrokes = cur.stripLayerStrokes + (targetPage.id to loadedStrokes),
+          stripLayerStrokes = cur.stripLayerStrokes + (targetPage.id to loadedStrokes) + extraStrokes,
           pageObjects = loadedObjects,
-          stripPageObjects = cur.stripPageObjects + (targetPage.id to loadedObjects),
+          stripPageObjects = cur.stripPageObjects + (targetPage.id to loadedObjects) + extraObjs,
           pdfBitmap = pdfBmp,
           stripPdfBitmaps = if (pdfBmp != null) cur.stripPdfBitmaps + (targetPage.id to pdfBmp) else cur.stripPdfBitmaps,
           visibleStripRange = visRange,
@@ -3254,34 +4152,38 @@ class EditorViewModel(
     }
   }
 
-  fun replaceInNotebook(findText: String, replaceText: String) {
+  fun replaceInNotebook(findText: String, replaceText: String, ignoreCase: Boolean = true) {
     if (findText.isEmpty()) return
     val state = _uiState.value
     viewModelScope.launch {
       var replacedCount = 0
+      var currentPageUpdated = false
       state.pages.forEachIndexed { idx, p ->
         val objs = if (idx == state.currentPageIndex) state.pageObjects else repository.loadPageObjects(notebookId, p.id)
         var pageChanged = false
         val newTextBoxes = objs.textBoxes.map { tb ->
-          if (tb.text.contains(findText)) {
+          if (tb.text.contains(findText, ignoreCase = ignoreCase)) {
             pageChanged = true
             replacedCount++
-            tb.copy(text = tb.text.replace(findText, replaceText))
+            tb.copy(text = tb.text.replace(findText, replaceText, ignoreCase = ignoreCase))
           } else tb
         }
         val newStickies = objs.stickyNotes.map { sn ->
-          if (sn.title.contains(findText) || sn.body.contains(findText)) {
+          if (sn.title.contains(findText, ignoreCase = ignoreCase) || sn.body.contains(findText, ignoreCase = ignoreCase)) {
             pageChanged = true
             replacedCount++
-            sn.copy(title = sn.title.replace(findText, replaceText), body = sn.body.replace(findText, replaceText))
+            sn.copy(
+              title = sn.title.replace(findText, replaceText, ignoreCase = ignoreCase),
+              body = sn.body.replace(findText, replaceText, ignoreCase = ignoreCase),
+            )
           } else sn
         }
         val newTables = objs.tables.map { tbl ->
           val newCells = tbl.cells.map { c ->
-            if (c.contains(findText)) {
+            if (c.contains(findText, ignoreCase = ignoreCase)) {
               pageChanged = true
               replacedCount++
-              c.replace(findText, replaceText)
+              c.replace(findText, replaceText, ignoreCase = ignoreCase)
             } else c
           }
           tbl.copy(cells = newCells)
@@ -3289,13 +4191,166 @@ class EditorViewModel(
         if (pageChanged) {
           val updated = objs.copy(textBoxes = newTextBoxes, stickyNotes = newStickies, tables = newTables)
           if (idx == state.currentPageIndex) {
-            _uiState.update { it.copy(pageObjects = updated) }
+            currentPageUpdated = true
+            _uiState.update { cur ->
+              cur.copy(
+                pageObjects = updated,
+                stripPageObjects = cur.stripPageObjects + (p.id to updated),
+              )
+            }
+          } else {
+            _uiState.update { cur -> cur.copy(stripPageObjects = cur.stripPageObjects + (p.id to updated)) }
           }
           persistenceQueue.trySend { repository.savePageObjects(notebookId, p.id, updated) }
         }
       }
+      if (currentPageUpdated) {
+        pushCurrentPageSnapshot()
+      }
       searchInNotebook(replaceText)
       _uiState.update { it.copy(statusMessage = "${replacedCount}箇所を置換しました") }
+    }
+  }
+
+  fun insertExternalPdfAtCurrent(context: Context, uri: Uri) {
+    val state = _uiState.value
+    val insertPos = (state.currentPageIndex + 1).coerceIn(0, state.pages.size)
+    viewModelScope.launch {
+      val pdfFileName = "ext_${UUID.randomUUID()}.pdf"
+      val destFile = repository.getPdfSourceFile(notebookId, pdfFileName)
+      val newPages = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        context.contentResolver.openInputStream(uri)?.use { inp ->
+          destFile.outputStream().use { out -> inp.copyTo(out) }
+        }
+        if (!destFile.exists() || destFile.length() == 0L) return@withContext emptyList<PageMeta>()
+        val created = mutableListOf<PageMeta>()
+        ParcelFileDescriptor.open(destFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+          PdfRenderer(pfd).use { renderer ->
+            for (pIdx in 0 until renderer.pageCount) {
+              renderer.openPage(pIdx).use { pg ->
+                val aspect = (pg.height.toFloat() / pg.width.toFloat().coerceAtLeast(1f)).coerceIn(0.4f, 3.0f)
+                created.add(
+                  PageMeta(
+                    widthDp = PageMeta.DEFAULT_PAGE_WIDTH_DP,
+                    heightDp = PageMeta.DEFAULT_PAGE_WIDTH_DP * aspect,
+                    pdfPageIndex = pIdx,
+                    pdfSourceFileName = pdfFileName,
+                  ),
+                )
+              }
+            }
+          }
+        }
+        created
+      }
+      if (newPages.isEmpty()) {
+        _uiState.update { it.copy(statusMessage = "PDFを読み込めませんでした") }
+        return@launch
+      }
+      val latest = _uiState.value
+      val oldToNew = latest.pages.indices.associateWith { oldIdx ->
+        if (oldIdx < insertPos) oldIdx else oldIdx + newPages.size
+      }
+      val combined = latest.pages.toMutableList().apply { addAll(insertPos, newPages) }
+      _uiState.update { cur ->
+        val remapped = remapPageIndicesInState(cur, oldToNew)
+        remapped.copy(
+          pages = combined,
+          statusMessage = "別PDF (${newPages.size}ページ) をP.${insertPos + 1}へ差し込みました",
+        )
+      }
+      persistDocument()
+      selectPage(insertPos, forceReload = true)
+    }
+  }
+
+  fun insertExternalImageAtCurrent(context: Context, uri: Uri) {
+    val state = _uiState.value
+    val insertPos = (state.currentPageIndex + 1).coerceIn(0, state.pages.size)
+    viewModelScope.launch {
+      val origName = resolveUriFileName(context, uri)
+      val ext = File(origName).extension.ifBlank { "jpg" }
+      val savedName = "img_${UUID.randomUUID()}.$ext"
+      val destFile = repository.resolveMediaFile(notebookId, savedName)
+      val imgDims = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        context.contentResolver.openInputStream(uri)?.use { inp ->
+          destFile.outputStream().use { out -> inp.copyTo(out) }
+        }
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(destFile.absolutePath, opts)
+        opts.outWidth to opts.outHeight
+      }
+      if (!destFile.exists() || destFile.length() == 0L) {
+        _uiState.update { it.copy(statusMessage = "画像を読み込めませんでした") }
+        return@launch
+      }
+      val pageW = PageMeta.DEFAULT_PAGE_WIDTH_DP
+      val pageH = PageMeta.DEFAULT_PAGE_HEIGHT_DP
+      val maxW = pageW - 48f
+      val maxH = pageH - 48f
+      val natW = imgDims.first.coerceAtLeast(1).toFloat()
+      val natH = imgDims.second.coerceAtLeast(1).toFloat()
+      val scaleFactor = minOf(maxW / natW, maxH / natH)
+      val fitW = (natW * scaleFactor).coerceIn(120f, maxW)
+      val fitH = (natH * scaleFactor).coerceIn(120f, maxH)
+      val newPage = PageMeta(widthDp = pageW, heightDp = pageH, templateOverride = PaperTemplate.BLANK)
+      val newObjs = PageObjects(
+        images = listOf(
+          ImageItem(
+            fileName = savedName,
+            x = ((pageW - fitW) * 0.5f).coerceAtLeast(16f),
+            y = 32f,
+            widthDp = fitW,
+            heightDp = fitH,
+            caption = origName,
+          ),
+        ),
+      )
+      val latest = _uiState.value
+      val oldToNew = latest.pages.indices.associateWith { oldIdx ->
+        if (oldIdx < insertPos) oldIdx else oldIdx + 1
+      }
+      val combined = latest.pages.toMutableList().apply { add(insertPos, newPage) }
+      _uiState.update { cur ->
+        val remapped = remapPageIndicesInState(cur, oldToNew)
+        remapped.copy(
+          pages = combined,
+          stripPageObjects = remapped.stripPageObjects + (newPage.id to newObjs),
+          statusMessage = "画像をP.${insertPos + 1}として差し込みました",
+        )
+      }
+      persistenceQueue.trySend { repository.savePageObjects(notebookId, newPage.id, newObjs) }
+      persistDocument()
+      selectPage(insertPos, forceReload = true)
+    }
+  }
+
+  fun insertCapturedBitmap(bitmap: Bitmap, centerWorld: Offset) {
+    val pageId = _uiState.value.currentPage?.id ?: return
+    val copyBmp = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return
+    viewModelScope.launch {
+      val fileName = "clip_${UUID.randomUUID()}.png"
+      val destFile = repository.resolveMediaFile(notebookId, fileName)
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        destFile.outputStream().use { out ->
+          copyBmp.compress(Bitmap.CompressFormat.PNG, 92, out)
+        }
+        copyBmp.recycle()
+      }
+      val aspect = (bitmap.height.toFloat() / bitmap.width.toFloat().coerceAtLeast(1f)).coerceIn(0.3f, 2.5f)
+      val w = 320f
+      val h = (w * aspect).coerceIn(100f, 640f)
+      val img = ImageItem(
+        fileName = fileName,
+        x = (centerWorld.x - w * 0.5f).coerceAtLeast(24f),
+        y = (centerWorld.y - h * 0.5f).coerceAtLeast(24f),
+        widthDp = w,
+        heightDp = h,
+        caption = "Webクリップ",
+      )
+      val next = _uiState.value.pageObjects.copy(images = _uiState.value.pageObjects.images + img)
+      updateAndPersistObjects(pageId, next, selectObjectId = img.id)
+      _uiState.update { it.copy(statusMessage = "画面キャプチャをページへ貼り付けました") }
     }
   }
 
@@ -3351,11 +4406,13 @@ class EditorViewModel(
   }
 
   fun exportTimelapseGif(outputStream: OutputStream, onDone: (Boolean) -> Unit) {
-    val page = _uiState.value.currentPage ?: run { onDone(false); return }
-    val allStrokes = _uiState.value.layerStrokes.values.flatten()
+    val st = _uiState.value
+    val page = st.currentPage ?: run { onDone(false); return }
+    val bgInt = (page.backgroundColorHex ?: st.meta?.paperBackgroundColorHex ?: 0xFFFFFEFBL).toInt()
+    val allStrokes = st.layerStrokes.values.flatten()
     viewModelScope.launch {
       val res = outputStream.use { out ->
-        TimelapseExporter.exportGif(page.totalWidthDp, page.totalHeightDp, allStrokes, out)
+        TimelapseExporter.exportGif(page.totalWidthDp, page.totalHeightDp, allStrokes, out, backgroundColorInt = bgInt)
       }
       res.onSuccess {
         _uiState.update { it.copy(statusMessage = "手書きタイムラプスGIFを書き出しました") }
@@ -3368,12 +4425,14 @@ class EditorViewModel(
   }
 
   fun exportTimelapseMp4(outputUri: Uri, onDone: (Boolean) -> Unit) {
-    val page = _uiState.value.currentPage ?: run { onDone(false); return }
-    val allStrokes = _uiState.value.layerStrokes.values.flatten()
+    val st = _uiState.value
+    val page = st.currentPage ?: run { onDone(false); return }
+    val bgInt = (page.backgroundColorHex ?: st.meta?.paperBackgroundColorHex ?: 0xFFFFFEFBL).toInt()
+    val allStrokes = st.layerStrokes.values.flatten()
     val appCtx = getApplication<Application>()
     viewModelScope.launch {
       val tmpFile = File(appCtx.cacheDir, "tl_${System.currentTimeMillis()}.mp4")
-      val res = TimelapseExporter.exportMp4(page.totalWidthDp, page.totalHeightDp, allStrokes, tmpFile.absolutePath)
+      val res = TimelapseExporter.exportMp4(page.totalWidthDp, page.totalHeightDp, allStrokes, tmpFile.absolutePath, backgroundColorInt = bgInt)
       res.onSuccess {
         withContext(Dispatchers.IO) {
           appCtx.contentResolver.openOutputStream(outputUri)?.use { out ->
@@ -3429,20 +4488,19 @@ class EditorViewModel(
     }
   }
 
+  fun resolveMediaFilePath(fileName: String): File = repository.resolveMediaFile(notebookId, fileName)
+  fun resolveFontDir(): File = repository.getFontDir()
+
   fun exportNotebookPdf(
     outputStream: OutputStream,
-    includeBg: Boolean,
-    includeTapes: Boolean,
-    quality: Int,
+    options: PdfExportOptions,
     onDone: (Boolean) -> Unit,
   ) {
-    val state = _uiState.value
-    val meta = state.meta ?: run {
+    val doc = snapshotCurrentDocument() ?: run {
       _uiState.update { it.copy(statusMessage = "PDFの書き出しに失敗しました") }
       onDone(false)
       return
     }
-    val doc = NotebookDocument(meta, state.pages, state.bookmarks, state.audioClips)
     viewModelScope.launch {
       try {
         outputStream.use {
@@ -3450,9 +4508,7 @@ class EditorViewModel(
             repository = repository,
             document = doc,
             outputStream = it,
-            includeBackground = includeBg,
-            includeTapes = includeTapes,
-            jpegQuality = quality,
+            options = options,
             context = getApplication<Application>().applicationContext,
           )
         }
@@ -3480,17 +4536,13 @@ class EditorViewModel(
 
   fun exportNotebookPdfToFile(
     file: File,
-    includeBg: Boolean,
-    includeTapes: Boolean,
-    quality: Int,
+    options: PdfExportOptions,
     onDone: (Boolean) -> Unit,
   ) {
-    val state = _uiState.value
-    val meta = state.meta ?: run {
+    val doc = snapshotCurrentDocument() ?: run {
       onDone(false)
       return
     }
-    val doc = NotebookDocument(meta, state.pages, state.bookmarks, state.audioClips)
     viewModelScope.launch {
       try {
         file.outputStream().use {
@@ -3498,9 +4550,7 @@ class EditorViewModel(
             repository = repository,
             document = doc,
             outputStream = it,
-            includeBackground = includeBg,
-            includeTapes = includeTapes,
-            jpegQuality = quality,
+            options = options,
             context = getApplication<Application>().applicationContext,
           )
         }
@@ -3527,8 +4577,12 @@ class EditorViewModel(
   private fun snapshotCurrentDocument(): NotebookDocument? {
     val state = _uiState.value
     val meta = state.meta ?: return null
+    val persistedMeta = meta.copy(
+      lastViewedPageIndex = state.currentPageIndex.coerceIn(0, (state.pages.size - 1).coerceAtLeast(0)),
+      lastScrollYDp = state.camera.panY,
+    )
     return NotebookDocument(
-      meta = meta,
+      meta = persistedMeta,
       pages = state.pages,
       bookmarks = state.bookmarks,
       audioClips = state.audioClips,
@@ -3538,29 +4592,60 @@ class EditorViewModel(
     )
   }
 
-  private fun persistLayer(pageId: String, layerId: String, strokes: List<TimedStroke>) {
-    val docSnapshot = snapshotCurrentDocument()
-    persistenceQueue.trySend {
-      repository.saveLayerStrokes(notebookId, pageId, layerId, strokes)
-      if (docSnapshot != null) {
+  private fun scheduleDeferredMetaFlush() {
+    deferredMetaFlushJob?.cancel()
+    deferredMetaFlushJob = viewModelScope.launch {
+      delay(2_500L)
+      val docSnapshot = snapshotCurrentDocument() ?: return@launch
+      val strokesDelta = pendingStudyStrokes
+      pendingStudyStrokes = 0
+      persistenceQueue.trySend {
         repository.saveNotebookDocument(docSnapshot)
+        if (strokesDelta > 0) repository.recordStudyActivity(strokesDelta = strokesDelta)
+        repository.runSafAutoBackupIfConfigured(getApplication())
+      }
+    }
+  }
+
+  fun flushPendingPersistence() {
+    deferredMetaFlushJob?.cancel()
+    deferredMetaFlushJob = null
+    val curPage = _uiState.value.currentPage
+    val curObjects = _uiState.value.pageObjects
+    val docSnap = snapshotCurrentDocument()
+    val strokesDelta = pendingStudyStrokes
+    pendingStudyStrokes = 0
+    persistenceQueue.trySend {
+      if (curPage != null) {
+        repository.savePageObjects(notebookId, curPage.id, curObjects)
+      }
+      if (docSnap != null) {
+        repository.saveNotebookDocument(docSnap)
+      }
+      if (strokesDelta > 0) {
+        repository.recordStudyActivity(strokesDelta = strokesDelta)
       }
       repository.runSafAutoBackupIfConfigured(getApplication())
     }
+  }
+
+  private fun persistLayer(pageId: String, layerId: String, strokes: List<TimedStroke>) {
+    persistenceQueue.trySend {
+      repository.saveLayerStrokes(notebookId, pageId, layerId, strokes)
+    }
+    scheduleDeferredMetaFlush()
   }
 
   private fun persistObjects(pageId: String, objects: PageObjects) {
-    val docSnapshot = snapshotCurrentDocument()
     persistenceQueue.trySend {
       repository.savePageObjects(notebookId, pageId, objects)
-      if (docSnapshot != null) {
-        repository.saveNotebookDocument(docSnapshot)
-      }
-      repository.runSafAutoBackupIfConfigured(getApplication())
     }
+    scheduleDeferredMetaFlush()
   }
 
   private fun persistDocument() {
+    deferredMetaFlushJob?.cancel()
+    deferredMetaFlushJob = null
     val docSnapshot = snapshotCurrentDocument() ?: return
     persistenceQueue.trySend {
       repository.saveNotebookDocument(docSnapshot)
@@ -3851,11 +4936,126 @@ class EditorViewModel(
 
   fun updateDocumentBlocks(blocks: List<DocumentBlock>) {
     _uiState.update { it.copy(documentBlocks = blocks) }
+    pushCurrentPageSnapshot()
     persistDocument()
   }
 
   fun setToolbarPosition(pos: ToolbarPosition) {
     updateSettingsInline { it.copy(toolbarPosition = pos) }
+  }
+
+  fun setOrientationToolbarPosition(isLandscape: Boolean, pos: ToolbarPosition) {
+    updateSettingsInline {
+      if (isLandscape) {
+        it.copy(landscapeToolbarPosition = pos, toolbarPosition = pos)
+      } else {
+        it.copy(portraitToolbarPosition = pos, toolbarPosition = pos)
+      }
+    }
+  }
+
+  fun toggleOneHandedBarOnRight() {
+    updateSettingsInline { it.copy(oneHandedBarOnRight = !it.oneHandedBarOnRight) }
+  }
+
+  fun setStylusPrimaryButtonAction(action: StylusButtonAction) {
+    updateSettingsInline { it.copy(stylusPrimaryButtonAction = action) }
+  }
+
+  fun setStylusSecondaryButtonAction(action: StylusButtonAction) {
+    updateSettingsInline { it.copy(stylusSecondaryButtonAction = action) }
+  }
+
+  fun setStylusDoubleTapAction(action: StylusButtonAction) {
+    updateSettingsInline { it.copy(stylusDoubleTapAction = action) }
+  }
+
+  fun setScribbleEraseSensitivity(sensitivity: Float) {
+    updateSettingsInline { it.copy(scribbleEraseSensitivity = sensitivity.coerceIn(0.1f, 1f)) }
+  }
+
+  fun toggleLeftHandedMode() {
+    updateSettingsInline { it.copy(leftHandedMode = !it.leftHandedMode) }
+  }
+
+  fun toggleShowPageNumberHud() {
+    updateSettingsInline { it.copy(showPageNumberHud = !it.showPageNumberHud) }
+  }
+
+  fun toggleShowQuickHud() {
+    updateSettingsInline { it.copy(showQuickHud = !it.showQuickHud) }
+  }
+
+  fun toggleKeepPaperWhiteInDarkMode() {
+    val nextKeepWhite = !_uiState.value.settings.keepPaperWhiteInDarkMode
+    updateSettingsInline { it.copy(keepPaperWhiteInDarkMode = nextKeepWhite) }
+    if (nextKeepWhite && _uiState.value.smartInversion) {
+      _uiState.update { it.copy(smartInversion = false, meta = it.meta?.copy(smartInversion = false)) }
+      persistDocument()
+    }
+  }
+
+  fun togglePersistentPageNavButtons() {
+    updateSettingsInline { it.copy(showPersistentPageNavButtons = !it.showPersistentPageNavButtons) }
+  }
+
+  fun setAmbientSoundVolume(volume01: Float) {
+    val v = volume01.coerceIn(0.05f, 1f)
+    ambientSoundEngine.setVolume(v)
+    updateSettingsInline { it.copy(ambientSoundVolume = v) }
+  }
+
+  fun setPomodoroDurationMinutes(minutes: Int) {
+    val safeMin = minutes.coerceIn(1, 180)
+    timerJob?.cancel()
+    ambientSoundEngine.stop()
+    _uiState.update {
+      it.copy(
+        pomodoro = it.pomodoro.copy(
+          isVisible = true,
+          isRunning = false,
+          isStopwatchMode = false,
+          presetMinutes = safeMin,
+          remainingSeconds = safeMin * 60,
+          overtimeSeconds = 0,
+        ),
+        statusMessage = "ポモドーロタイマーを${safeMin}分に設定しました",
+      )
+    }
+  }
+
+  fun jumpToMindMapSource(
+    pageIndex: Int,
+    worldY: Float,
+    viewportWidthPx: Float,
+    viewportHeightPx: Float,
+    density: Float,
+  ) {
+    val state = _uiState.value
+    val targetPage = state.pages.getOrNull(pageIndex) ?: return
+    val fitted = CanvasCamera.fitPageToViewport(
+      viewportWidthPx = viewportWidthPx.coerceAtLeast(320f),
+      viewportHeightPx = viewportHeightPx.coerceAtLeast(480f),
+      pageWidthDp = targetPage.totalWidthDp,
+      pageHeightDp = targetPage.totalHeightDp,
+      density = density.coerceAtLeast(1f),
+      paddingPx = 36f * density.coerceAtLeast(1f),
+    )
+    val zoomScale = fitted.zoom * density.coerceAtLeast(1f)
+    val desiredScreenY = viewportHeightPx * 0.35f
+    val targetPanY = if (isVerticalStrip(state)) {
+      val topDp = VerticalStripLayout.computeMetrics(state.pages).getOrNull(pageIndex)?.topYDp ?: 0f
+      desiredScreenY - (topDp + worldY) * zoomScale
+    } else {
+      desiredScreenY - worldY * zoomScale
+    }
+    val nextCamera = fitted.copy(panY = targetPanY)
+    selectPage(pageIndex, targetCamera = nextCamera)
+    viewModelScope.launch {
+      _uiState.update { it.copy(snapGuideYWorld = worldY) }
+      delay(1_400L)
+      _uiState.update { if (it.snapGuideYWorld == worldY) it.copy(snapGuideYWorld = null) else it }
+    }
   }
 
   fun toggleEditLayerMode() {
@@ -4066,6 +5266,9 @@ class EditorViewModel(
     gridLineColorHex: Long? = _uiState.value.currentPage?.gridLineColorHex,
     clearGridLineColor: Boolean = false,
     gridLineAlpha: Float? = null,
+    gridLineSpacingDp: Float? = null,
+    customSectionTitles: List<String>? = null,
+    recordUndo: Boolean = true,
   ) {
     val st = _uiState.value
     val curPage = st.currentPage ?: return
@@ -4078,9 +5281,14 @@ class EditorViewModel(
       showTemplateLines = showTemplateLines ?: curPage.showTemplateLines,
       gridLineColorHex = if (clearGridLineColor) null else gridLineColorHex,
       gridLineAlpha = (gridLineAlpha ?: curPage.gridLineAlpha).coerceIn(0.08f, 1f),
+      gridLineSpacingDp = (gridLineSpacingDp ?: curPage.gridLineSpacingDp).coerceIn(14f, 64f),
+      customSectionTitles = customSectionTitles ?: curPage.customSectionTitles,
     )
     val nextPages = st.pages.toMutableList().apply { set(st.currentPageIndex, updatedPage) }
     _uiState.update { it.copy(pages = nextPages) }
+    if (recordUndo) {
+      pushCurrentPageSnapshot()
+    }
     persistDocument()
   }
 
@@ -4088,7 +5296,19 @@ class EditorViewModel(
     val st = _uiState.value
     val page = st.currentPage ?: return
     val meta = st.meta ?: return
+    val presetId = UUID.randomUUID().toString()
+    val clonedDecors = st.pageObjects.backgroundDecors.map { decor ->
+      val origFn = decor.fileName
+      if (!origFn.isNullOrBlank()) {
+        val ext = File(origFn).extension.ifBlank { "png" }
+        val sharedName = "preset_${presetId.take(8)}_${UUID.randomUUID().toString().take(8)}.$ext"
+        decor.copy(id = UUID.randomUUID().toString(), fileName = sharedName) to origFn
+      } else {
+        decor.copy(id = UUID.randomUUID().toString()) to null
+      }
+    }
     val preset = PaperStylePreset(
+      id = presetId,
       name = name.trim().ifBlank { "マイ用紙 ${st.paperStylePresets.size + 1}" },
       template = page.templateOverride ?: meta.template,
       backgroundColorHex = page.backgroundColorHex ?: meta.paperBackgroundColorHex,
@@ -4099,11 +5319,21 @@ class EditorViewModel(
       gridLineColorHex = page.gridLineColorHex,
       gridLineAlpha = page.gridLineAlpha,
       customSvgTemplate = page.customSvgTemplate,
-      backgroundDecors = st.pageObjects.backgroundDecors.map { it.copy(id = UUID.randomUUID().toString()) },
+      backgroundDecors = clonedDecors.map { it.first },
     )
     val nextList = st.paperStylePresets + preset
     _uiState.update { it.copy(paperStylePresets = nextList, statusMessage = "マイ用紙「${preset.name}」を保存しました") }
-    persistenceQueue.trySend { repository.savePaperStylePresets(nextList) }
+    persistenceQueue.trySend {
+      clonedDecors.forEach { (newDecor, origFn) ->
+        if (origFn != null && newDecor.fileName != null) {
+          val src = repository.resolveMediaFile(notebookId, origFn)
+          if (src.exists()) {
+            src.copyTo(repository.getSharedPresetMediaFile(newDecor.fileName), overwrite = true)
+          }
+        }
+      }
+      repository.savePaperStylePresets(nextList)
+    }
   }
 
   fun applyPaperPresetToCurrentPage(preset: PaperStylePreset) {
@@ -4268,6 +5498,7 @@ class EditorViewModel(
     if (selected.isEmpty()) return
     viewModelScope.launch {
       _uiState.update { it.copy(aiBusy = true) }
+      HandwritingAiEngine.ensureDictionaryLoaded(getApplication())
       HandwritingRecognizer.recognizeStrokes(selected, languageTag = "en")
         .onSuccess { recognized ->
           val issues = HandwritingAiEngine.checkSpelling(recognized, _uiState.value.settings.personalDictionary)
@@ -4276,7 +5507,7 @@ class EditorViewModel(
           } else {
             issues.joinToString("\n") { "${it.word} → 候補: ${it.suggestions.joinToString(", ")}" }
           }
-          _uiState.update { it.copy(aiBusy = false, spellCheckBanner = msg) }
+          _uiState.update { it.copy(aiBusy = false, spellCheckBanner = msg, spellCheckIssues = issues) }
         }
         .onFailure { err ->
           _uiState.update { it.copy(aiBusy = false, statusMessage = err.message) }
@@ -4290,11 +5521,21 @@ class EditorViewModel(
     updateSettingsInline {
       it.copy(personalDictionary = (it.personalDictionary + clean).distinct())
     }
-    _uiState.update { it.copy(statusMessage = "「$clean」を個人辞書に登録しました", spellCheckBanner = null) }
+    _uiState.update { cur ->
+      val remaining = cur.spellCheckIssues.filterNot { it.word.equals(clean, ignoreCase = true) }
+      val nextBanner = if (remaining.isEmpty()) null else remaining.joinToString("\n") {
+        "${it.word} → 候補: ${it.suggestions.joinToString(", ")}"
+      }
+      cur.copy(
+        statusMessage = "「$clean」を個人辞書に登録しました",
+        spellCheckBanner = nextBanner,
+        spellCheckIssues = remaining,
+      )
+    }
   }
 
   fun dismissSpellCheckBanner() {
-    _uiState.update { it.copy(spellCheckBanner = null) }
+    _uiState.update { it.copy(spellCheckBanner = null, spellCheckIssues = emptyList()) }
   }
 
   fun translateSelectedToJapaneseOverlay() {
@@ -4355,7 +5596,14 @@ class EditorViewModel(
   }
 
   fun dismissLiveMath() {
-    _uiState.update { it.copy(liveMathResult = null, liveMathExpression = null) }
+    _uiState.update {
+      it.copy(
+        liveMathResult = null,
+        liveMathExpression = null,
+        liveMathAnchorRightX = null,
+        liveMathAnchorCenterY = null,
+      )
+    }
   }
 
   fun insertLiveMathResultAsTextBox() {
@@ -4363,11 +5611,14 @@ class EditorViewModel(
     val expr = st.liveMathExpression ?: return
     val res = st.liveMathResult ?: return
     val pageId = st.currentPage?.id ?: return
+    val pageW = (st.currentPage?.widthDp ?: 794f).coerceAtLeast(320f)
+    val anchorX = ((st.liveMathAnchorRightX ?: 80f) + 12f).coerceIn(24f, (pageW - 140f).coerceAtLeast(24f))
+    val anchorY = ((st.liveMathAnchorCenterY ?: 154f) - 16f).coerceAtLeast(24f)
     val tb = TextBoxItem(
-      x = 80f,
-      y = 140f,
-      widthDp = 280f,
-      text = "$expr = $res",
+      x = anchorX,
+      y = anchorY,
+      widthDp = 180f,
+      text = res,
       fontSizeSp = 18f,
       textColorHex = st.currentSlot.colorHex,
       customFontFileName = st.meta?.defaultHandwritingFontFileName ?: st.settings.defaultHandwritingFontFileName,
@@ -4481,6 +5732,19 @@ class EditorViewModel(
     persistDocument()
   }
 
+  private suspend fun loadPageContentPair(page: PageMeta): Pair<Map<String, List<TimedStroke>>, PageObjects> {
+    val existing = _uiState.value.stripLayerStrokes[page.id]
+    val existingObj = _uiState.value.stripPageObjects[page.id]
+    if (existing != null && existingObj != null) return existing to existingObj
+    val strokes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+      page.layers.associate { layer -> layer.id to repository.loadLayerStrokes(notebookId, page.id, layer.id) }
+    }
+    val objs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+      repository.loadPageObjects(notebookId, page.id)
+    }
+    return strokes to objs
+  }
+
   fun toggleFoldCompare(compareIndex: Int? = null) {
     val st = _uiState.value
     if (st.pages.size < 2) {
@@ -4502,7 +5766,15 @@ class EditorViewModel(
     val cmpPage = st.pages.getOrNull(targetIdx) ?: return
     viewModelScope.launch {
       val bmp = loadPdfBitmapIfNeeded(meta, cmpPage)
-      _uiState.update { it.copy(foldComparePageIndex = targetIdx, foldComparePdfBitmap = bmp) }
+      val (cmpStrokes, cmpObjs) = loadPageContentPair(cmpPage)
+      _uiState.update { cur ->
+        cur.copy(
+          foldComparePageIndex = targetIdx,
+          foldComparePdfBitmap = bmp,
+          stripLayerStrokes = cur.stripLayerStrokes + (cmpPage.id to cmpStrokes),
+          stripPageObjects = cur.stripPageObjects + (cmpPage.id to cmpObjs),
+        )
+      }
     }
   }
 
@@ -4633,24 +5905,27 @@ class EditorViewModel(
     }
   }
 
-  fun mirrorPdfToDrive(context: Context, isAutoExit: Boolean = false) {
+  fun mirrorPdfToDrive(context: Context, isAutoExit: Boolean = false, forceOverwrite: Boolean = true) {
     val st = _uiState.value
     if (isAutoExit && !st.settings.drivePdfAutoMirror) return
     val doc = snapshotCurrentDocument() ?: return
-    if (st.settings.googleDriveAccessToken.isBlank() && isAutoExit) return
-    viewModelScope.launch {
-      _uiState.update { it.copy(isMirroringDrive = true) }
+    val cachedToken = st.settings.googleDriveAccessToken
+    if (cachedToken.isBlank() && isAutoExit) return
+    val appCtx = context.applicationContext
+    _uiState.update { it.copy(isMirroringDrive = true) }
+    MyNotePersistenceScope.scope.launch {
       PdfAdvancedHelper.mirrorNotebookPdfToDrive(
-        context = context,
+        context = appCtx,
         repository = repository,
         document = doc,
-        cachedToken = _uiState.value.settings.googleDriveAccessToken,
+        cachedToken = cachedToken,
         onTokenUpdated = { newToken ->
           updateSettingsInline { it.copy(googleDriveAccessToken = newToken, isGoogleDriveLinked = true) }
         },
         onNeedsConsent = { pi ->
           if (!isAutoExit) _uiState.update { it.copy(pendingDriveConsent = pi) }
         },
+        forceOverwrite = forceOverwrite,
       ).onSuccess { uploaded ->
         _uiState.update {
           it.copy(isMirroringDrive = false, statusMessage = "DriveへPDFミラー完了: ${uploaded.name}")
@@ -4763,15 +6038,21 @@ class EditorViewModel(
   }
 
   override fun onCleared() {
+    deferredMetaFlushJob?.cancel()
     val docSnap = snapshotCurrentDocument()
     val curPage = _uiState.value.currentPage
     val curObjects = _uiState.value.pageObjects
+    val strokesDelta = pendingStudyStrokes
+    pendingStudyStrokes = 0
     persistenceQueue.trySend {
       if (curPage != null) {
         repository.savePageObjects(notebookId, curPage.id, curObjects)
       }
       if (docSnap != null) {
         repository.saveNotebookDocument(docSnap)
+      }
+      if (strokesDelta > 0) {
+        repository.recordStudyActivity(strokesDelta = strokesDelta)
       }
       repository.pruneOrphanMediaFiles(notebookId)
     }

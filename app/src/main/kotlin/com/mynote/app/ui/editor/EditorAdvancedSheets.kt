@@ -106,6 +106,7 @@ import com.mynote.app.data.PageMeta
 import com.mynote.app.data.PaperTemplate
 import com.mynote.app.data.PaperTexture
 import com.mynote.app.data.PAPER_BG_COLOR_PRESETS
+import com.mynote.app.data.StylusButtonAction
 import com.mynote.app.data.TimedStroke
 import com.mynote.app.data.ToolbarPosition
 import kotlinx.coroutines.delay
@@ -128,8 +129,15 @@ fun PageOverviewSheet(
   onReorderPage: (Int, Int) -> Unit,
   onDeletePage: (Int) -> Unit,
   onRestoreDeletedPage: (String) -> Unit,
+  bookmarkedPageIndices: Set<Int> = emptySet(),
 ) {
   var jumpInput by remember { mutableStateOf("") }
+  var bookmarkedOnly by remember { mutableStateOf(false) }
+  val indexedPages = remember(pages, bookmarkedOnly, bookmarkedPageIndices) {
+    pages.mapIndexedNotNull { idx, page ->
+      if (!bookmarkedOnly || idx in bookmarkedPageIndices) idx to page else null
+    }
+  }
 
   ModalBottomSheet(onDismissRequest = onDismiss) {
     Column(
@@ -162,6 +170,19 @@ fun PageOverviewSheet(
         ) { Text("移動") }
       }
 
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        FilterChip(
+          selected = !bookmarkedOnly,
+          onClick = { bookmarkedOnly = false },
+          label = { Text("すべて (${pages.size})") },
+        )
+        FilterChip(
+          selected = bookmarkedOnly,
+          onClick = { bookmarkedOnly = true },
+          label = { Text("ブックマーク付きのみ (${bookmarkedPageIndices.size})") },
+        )
+      }
+
       LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 148.dp),
         modifier = Modifier
@@ -170,7 +191,9 @@ fun PageOverviewSheet(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        itemsIndexed(pages, key = { _, p -> p.id }) { idx, page ->
+        itemsIndexed(indexedPages, key = { _, pair -> pair.second.id }) { _, pair ->
+          val idx = pair.first
+          val page = pair.second
           val isCurrent = idx == currentPageIndex
           Surface(
             onClick = {
@@ -261,12 +284,13 @@ fun PageOverviewSheet(
 fun InNoteSearchSheet(
   results: List<InNoteSearchHit>,
   onSearch: (String) -> Unit,
-  onReplaceAll: (find: String, replace: String) -> Unit,
+  onReplaceAll: (find: String, replace: String, ignoreCase: Boolean) -> Unit,
   onJumpToPage: (Int) -> Unit,
   onDismiss: () -> Unit,
 ) {
   var query by remember { mutableStateOf("") }
   var replaceWith by remember { mutableStateOf("") }
+  var ignoreCase by remember { mutableStateOf(true) }
 
   ModalBottomSheet(onDismissRequest = onDismiss) {
     Column(
@@ -301,12 +325,16 @@ fun InNoteSearchSheet(
         )
         FilledTonalButton(
           enabled = query.isNotBlank(),
-          onClick = { onReplaceAll(query, replaceWith) },
+          onClick = { onReplaceAll(query, replaceWith, ignoreCase) },
         ) {
           Icon(Icons.Default.FindReplace, contentDescription = null, modifier = Modifier.size(16.dp))
           Spacer(Modifier.width(4.dp))
           Text("一括置換")
         }
+      }
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("置換時に大文字・小文字を区別しない", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+        Switch(checked = ignoreCase, onCheckedChange = { ignoreCase = it })
       }
 
       Text("一致結果: ${results.size}件", style = MaterialTheme.typography.labelLarge)
@@ -835,6 +863,20 @@ fun EditorMoreMenuSheet(
   onPasteClipboard: (ClipboardEntry) -> Unit,
   onApplyCustomTemplate: (CustomTemplateItem) -> Unit,
   onAddPolygonTriangle: () -> Unit,
+  onSetEyeCareStrength: (Float) -> Unit = {},
+  onToggleOneHandedBarOnRight: () -> Unit = {},
+  onSetStylusPrimaryAction: (StylusButtonAction) -> Unit = {},
+  onSetStylusSecondaryAction: (StylusButtonAction) -> Unit = {},
+  onSetStylusDoubleTapAction: (StylusButtonAction) -> Unit = {},
+  onSetScribbleSensitivity: (Float) -> Unit = {},
+  onToggleLeftHandedMode: () -> Unit = {},
+  onSetAmbientVolume: (Float) -> Unit = {},
+  isLandscape: Boolean = false,
+  onSetOrientationToolbarPosition: (ToolbarPosition) -> Unit = { onSetToolbarPosition(it) },
+  onToggleShowPageNumberHud: () -> Unit = {},
+  onToggleShowQuickHud: () -> Unit = {},
+  onToggleKeepPaperWhiteInDarkMode: () -> Unit = {},
+  onTogglePersistentPageNavButtons: () -> Unit = {},
 ) {
   var titleEdit by remember(uiState.meta?.title) { mutableStateOf(uiState.meta?.title.orEmpty()) }
   var tagsEdit by remember(uiState.meta?.tags) { mutableStateOf(uiState.meta?.tags?.joinToString(", ").orEmpty()) }
@@ -936,6 +978,101 @@ fun EditorMoreMenuSheet(
       Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("片手用フローティングミニバー", modifier = Modifier.weight(1f))
         Switch(checked = uiState.settings.oneHandedFloatingBar, onCheckedChange = { onToggleOneHandedBar() })
+      }
+      if (uiState.settings.oneHandedFloatingBar) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          Text("片手ミニバーを右側に配置", modifier = Modifier.weight(1f))
+          Switch(checked = uiState.settings.oneHandedBarOnRight, onCheckedChange = { onToggleOneHandedBarOnRight() })
+        }
+      }
+      Text(
+        "現在の向き (${if (isLandscape) "横向き" else "縦向き"}) 専用ツールバー位置記憶",
+        style = MaterialTheme.typography.labelLarge,
+      )
+      val orientationPos = if (isLandscape) uiState.settings.landscapeToolbarPosition else uiState.settings.portraitToolbarPosition
+      Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        ToolbarPosition.entries.forEach { pos ->
+          FilterChip(
+            selected = orientationPos == pos,
+            onClick = { onSetOrientationToolbarPosition(pos) },
+            label = { Text(pos.displayName) },
+          )
+        }
+      }
+
+      HorizontalDivider()
+
+      // Stylus / Scribble / Canvas Accessibility & Display (C-11, C-12, C-16, C-17, C-21, C-22, R2-06, N-05)
+      Text("スタイラス・操作・HUD カスタマイズ", style = MaterialTheme.typography.labelLarge)
+      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("左利きモード（左端拡大オフセット保護）", modifier = Modifier.weight(1f))
+        Switch(checked = uiState.settings.leftHandedMode, onCheckedChange = { onToggleLeftHandedMode() })
+      }
+      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("ダークUIでも白紙キャンバスを維持", modifier = Modifier.weight(1f))
+        Switch(checked = uiState.settings.keepPaperWhiteInDarkMode, onCheckedChange = { onToggleKeepPaperWhiteInDarkMode() })
+      }
+      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("ページ番号 HUD を表示", modifier = Modifier.weight(1f))
+        Switch(checked = uiState.settings.showPageNumberHud, onCheckedChange = { onToggleShowPageNumberHud() })
+      }
+      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("ズーム/操作クイック HUD を表示", modifier = Modifier.weight(1f))
+        Switch(checked = uiState.settings.showQuickHud, onCheckedChange = { onToggleShowQuickHud() })
+      }
+      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("画面端「前へ/次へ」ページ送りボタンを表示", modifier = Modifier.weight(1f))
+        Switch(checked = uiState.settings.showPersistentPageNavButtons, onCheckedChange = { onTogglePersistentPageNavButtons() })
+      }
+
+      Text("塗りつぶし消しゴム感度: ${(uiState.settings.scribbleEraseSensitivity * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
+      Slider(
+        value = uiState.settings.scribbleEraseSensitivity,
+        onValueChange = onSetScribbleSensitivity,
+        valueRange = 0.1f..1f,
+      )
+      Text("アイケア温色フィルタ強度: ${(uiState.settings.eyeCareStrength * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
+      Slider(
+        value = uiState.settings.eyeCareStrength,
+        onValueChange = onSetEyeCareStrength,
+        valueRange = 0.05f..0.55f,
+      )
+      Text("環境音ボリューム: ${(uiState.settings.ambientSoundVolume * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
+      Slider(
+        value = uiState.settings.ambientSoundVolume,
+        onValueChange = onSetAmbientVolume,
+        valueRange = 0.05f..1f,
+      )
+
+      Text("スタイラス第1ボタン割当", style = MaterialTheme.typography.labelMedium)
+      Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        StylusButtonAction.entries.forEach { act ->
+          FilterChip(
+            selected = uiState.settings.stylusPrimaryButtonAction == act,
+            onClick = { onSetStylusPrimaryAction(act) },
+            label = { Text(act.displayName) },
+          )
+        }
+      }
+      Text("スタイラス第2ボタン割当", style = MaterialTheme.typography.labelMedium)
+      Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        StylusButtonAction.entries.forEach { act ->
+          FilterChip(
+            selected = uiState.settings.stylusSecondaryButtonAction == act,
+            onClick = { onSetStylusSecondaryAction(act) },
+            label = { Text(act.displayName) },
+          )
+        }
+      }
+      Text("スタイラス ダブルタップ割当", style = MaterialTheme.typography.labelMedium)
+      Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        StylusButtonAction.entries.forEach { act ->
+          FilterChip(
+            selected = uiState.settings.stylusDoubleTapAction == act,
+            onClick = { onSetStylusDoubleTapAction(act) },
+            label = { Text(act.displayName) },
+          )
+        }
       }
 
       HorizontalDivider()

@@ -24,14 +24,15 @@ class PaperGradientMathTest {
   }
 
   @Test
-  fun endpoints_135deg_runsTopRightTowardBottomLeftWithMidpointSymmetry() {
+  fun endpoints_135deg_runsTopRightTowardBottomLeftThroughCorners() {
     val ep = PaperGradientMath.endpoints(angleDeg = 135f, left = 0f, top = 0f, width = 200f, height = 100f)
-    // cos(135) = -sqrt(2)/2 -> startX > endX; sin(135) = +sqrt(2)/2 -> startY < endY
-    val halfDiagRatio = 0.70710677f
-    assertEquals(100f + 100f * halfDiagRatio, ep.startX, 1e-2f)
-    assertEquals(50f - 50f * halfDiagRatio, ep.startY, 1e-2f)
-    assertEquals(100f - 100f * halfDiagRatio, ep.endX, 1e-2f)
-    assertEquals(50f + 50f * halfDiagRatio, ep.endY, 1e-2f)
+    // cos(135) = -sqrt(2)/2, sin(135) = +sqrt(2)/2
+    // Corner projection length = |cos|*halfW + |sin|*halfH = sqrt(2)/2 * 150
+    // -> extentX = -75, extentY = +75
+    assertEquals(175f, ep.startX, 1e-2f)
+    assertEquals(-25f, ep.startY, 1e-2f)
+    assertEquals(25f, ep.endX, 1e-2f)
+    assertEquals(125f, ep.endY, 1e-2f)
     assertEquals(100f, (ep.startX + ep.endX) / 2f, 1e-3f)
     assertEquals(50f, (ep.startY + ep.endY) / 2f, 1e-3f)
   }

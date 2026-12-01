@@ -29,6 +29,7 @@ object TimelapseExporter {
     strokes: List<TimedStroke>,
     outputStream: OutputStream,
     maxFrames: Int = 28,
+    backgroundColorInt: Int = Color.rgb(255, 254, 251),
   ): Result<Unit> = withContext(Dispatchers.IO) {
     val ordered = strokes.sortedBy { it.timestampMs }
     if (ordered.isEmpty()) {
@@ -46,16 +47,18 @@ object TimelapseExporter {
       val frameIndices = buildFrameCutoffs(ordered.size, maxFrames)
       val bmp = createBitmap(width, height)
       val canvas = Canvas(bmp)
+      canvas.drawColor(backgroundColorInt)
 
       try {
+        var prevCutoff = 0
         for (cutoff in frameIndices) {
-          canvas.drawColor(Color.rgb(255, 254, 251))
-          for (i in 0 until cutoff) {
+          for (i in prevCutoff until cutoff) {
             canvas.withSave {
               concat(strokeMatrix)
               renderer.draw(canvas = this, stroke = ordered[i].stroke, strokeToScreenTransform = strokeMatrix)
             }
           }
+          prevCutoff = cutoff
           encoder.addFrame(bmp)
         }
         // Hold final frame longer
@@ -76,6 +79,7 @@ object TimelapseExporter {
     strokes: List<TimedStroke>,
     outputFilePath: String,
     maxFrames: Int = 45,
+    backgroundColorInt: Int = Color.rgb(255, 254, 251),
   ): Result<Unit> = withContext(Dispatchers.IO) {
     val ordered = strokes.sortedBy { it.timestampMs }
     if (ordered.isEmpty()) {
@@ -83,6 +87,7 @@ object TimelapseExporter {
     }
     var codec: MediaCodec? = null
     var muxer: MediaMuxer? = null
+    var inputSurface: android.view.Surface? = null
     var muxerStarted = false
     try {
       // H.264 requires even dimensions
@@ -94,13 +99,14 @@ object TimelapseExporter {
       val strokeMatrix = Matrix().apply { setScale(scale, scale) }
 
       val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-        setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+        setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
         setInteger(MediaFormat.KEY_BIT_RATE, 1_500_000)
         setInteger(MediaFormat.KEY_FRAME_RATE, 12)
         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
       }
       codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
       codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+      inputSurface = codec.createInputSurface()
       codec.start()
 
       muxer = MediaMuxer(outputFilePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
@@ -110,28 +116,24 @@ object TimelapseExporter {
 
       val bmp = createBitmap(width, height)
       val canvas = Canvas(bmp)
-      val argbPixels = IntArray(width * height)
-      val yuvBytes = ByteArray(width * height * 3 / 2)
+      canvas.drawColor(backgroundColorInt)
 
       try {
-        frameCutoffs.forEachIndexed { frameIdx, cutoff ->
-          canvas.drawColor(Color.rgb(255, 254, 251))
-          for (i in 0 until cutoff) {
+        var prevCutoff = 0
+        for (cutoff in frameCutoffs) {
+          for (i in prevCutoff until cutoff) {
             canvas.withSave {
               concat(strokeMatrix)
               renderer.draw(canvas = this, stroke = ordered[i].stroke, strokeToScreenTransform = strokeMatrix)
             }
           }
-          bmp.getPixels(argbPixels, 0, width, 0, 0, width, height)
-          encodeArgbToYuv420SemiPlanar(argbPixels, width, height, yuvBytes)
+          prevCutoff = cutoff
 
-          val inputIdx = codec.dequeueInputBuffer(10_000L)
-          if (inputIdx >= 0) {
-            val inputBuf = codec.getInputBuffer(inputIdx)
-            inputBuf?.clear()
-            inputBuf?.put(yuvBytes, 0, minOf(yuvBytes.size, inputBuf.capacity()))
-            val ptsUs = frameIdx * (1_000_000L / 12L)
-            codec.queueInputBuffer(inputIdx, 0, yuvBytes.size, ptsUs, 0)
+          val surfaceCanvas = inputSurface.lockCanvas(null)
+          try {
+            surfaceCanvas.drawBitmap(bmp, 0f, 0f, null)
+          } finally {
+            inputSurface.unlockCanvasAndPost(surfaceCanvas)
           }
 
           val nextTrack = drainEncoder(codec, muxer, bufferInfo, trackIndex, muxerStarted, endOfStream = false)
@@ -141,11 +143,7 @@ object TimelapseExporter {
           }
         }
 
-        val eosIdx = codec.dequeueInputBuffer(10_000L)
-        if (eosIdx >= 0) {
-          val ptsUs = frameCutoffs.size * (1_000_000L / 12L)
-          codec.queueInputBuffer(eosIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-        }
+        codec.signalEndOfInputStream()
         val finalTrack = drainEncoder(codec, muxer, bufferInfo, trackIndex, muxerStarted, endOfStream = true)
         if (finalTrack >= 0) muxerStarted = true
       } finally {
@@ -155,6 +153,7 @@ object TimelapseExporter {
     } catch (e: Exception) {
       Result.failure(e)
     } finally {
+      runCatching { inputSurface?.release() }
       runCatching { codec?.stop() }
       runCatching { codec?.release() }
       if (muxerStarted) {
@@ -181,10 +180,14 @@ object TimelapseExporter {
   ): Int {
     var currentTrack = trackIdx
     var started = muxerStarted
-    while (true) {
+    var iterations = 0
+    while (iterations < 250) {
+      iterations++
       val outIdx = codec.dequeueOutputBuffer(info, if (endOfStream) 10_000L else 0L)
       when {
-        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!endOfStream) break
+        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+          if (!endOfStream) break
+        }
         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
           if (!started) {
             currentTrack = muxer.addTrack(codec.outputFormat)
@@ -205,33 +208,6 @@ object TimelapseExporter {
       }
     }
     return currentTrack
-  }
-
-  private fun encodeArgbToYuv420SemiPlanar(
-    argb: IntArray,
-    width: Int,
-    height: Int,
-    yuv: ByteArray,
-  ) {
-    val frameSize = width * height
-    var yIdx = 0
-    var uvIdx = frameSize
-    for (j in 0 until height) {
-      for (i in 0 until width) {
-        val px = argb[j * width + i]
-        val r = (px shr 16) and 0xFF
-        val g = (px shr 8) and 0xFF
-        val b = px and 0xFF
-        val y = ((66 * r + 129 * g + 25 * b + 128) shr 8) + 16
-        yuv[yIdx++] = y.coerceIn(0, 255).toByte()
-        if ((j and 1) == 0 && (i and 1) == 0 && uvIdx + 1 < yuv.size) {
-          val u = ((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128
-          val v = ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128
-          yuv[uvIdx++] = u.coerceIn(0, 255).toByte()
-          yuv[uvIdx++] = v.coerceIn(0, 255).toByte()
-        }
-      }
-    }
   }
 }
 

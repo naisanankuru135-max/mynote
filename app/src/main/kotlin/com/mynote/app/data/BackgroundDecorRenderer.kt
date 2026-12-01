@@ -26,11 +26,38 @@ object BackgroundDecorRenderer {
     override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
   }
 
+  fun decodeSampledBitmap(file: File, maxEdgePx: Int = 2048): Bitmap? {
+    if (!file.exists()) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    val sample = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxEdgePx)
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return runCatching { BitmapFactory.decodeFile(file.absolutePath, opts) }.getOrNull()
+  }
+
+  fun decodeSampledBitmap(bytes: ByteArray, maxEdgePx: Int = 2048): Bitmap? {
+    if (bytes.isEmpty()) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    val sample = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxEdgePx)
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) }.getOrNull()
+  }
+
+  private fun computeInSampleSize(rawWidth: Int, rawHeight: Int, maxEdgePx: Int): Int {
+    if (rawWidth <= 0 || rawHeight <= 0 || maxEdgePx <= 0) return 1
+    var inSampleSize = 1
+    while ((rawWidth / inSampleSize) > maxEdgePx || (rawHeight / inSampleSize) > maxEdgePx) {
+      inSampleSize *= 2
+    }
+    return inSampleSize.coerceAtLeast(1)
+  }
+
   private fun loadCachedBitmap(file: File): Bitmap? {
     if (!file.exists()) return null
     val key = "${file.absolutePath}:${file.lastModified()}"
     bitmapCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
-    val decoded = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull() ?: return null
+    val decoded = decodeSampledBitmap(file, 2048) ?: return null
     bitmapCache.put(key, decoded)
     return decoded
   }

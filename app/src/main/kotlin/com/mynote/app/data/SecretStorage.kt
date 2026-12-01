@@ -14,11 +14,14 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Encrypts sensitive user credentials (such as the Gemini API key) using an AES-256-GCM key
- * stored in AndroidKeyStore so keys are never persisted in plaintext JSON files.
- * Falls back cleanly on non-Android JVM unit-test environments where AndroidKeyStore is absent.
+ * Encrypts sensitive user credentials (Gemini API key / Google Drive OAuth token) using an AES-256-GCM key
+ * stored in AndroidKeyStore with a per-file [keyAlias] so regenerating one entry never invalidates others
+ * (Ticket R3-05).
  */
-internal class SecretStorage(private val secretFile: File) {
+internal class SecretStorage(
+  private val secretFile: File,
+  private val keyAlias: String = DEFAULT_KEY_ALIAS,
+) {
 
   fun saveApiKey(apiKey: String) {
     val trimmed = apiKey.trim()
@@ -54,20 +57,18 @@ internal class SecretStorage(private val secretFile: File) {
 
   private fun encryptOrFallback(plaintext: String): String {
     if (!hasAndroidKeyStore()) {
-      // Non-Android JVM test environment fallback
       val encoded = Base64.getEncoder().encodeToString(plaintext.toByteArray(Charsets.UTF_8))
       return "$PREFIX_JVM_FALLBACK:$encoded"
     }
     return try {
       encryptWithKeystore(plaintext, forceRegenerate = false)
     } catch (_: Exception) {
-      // Regenerate key once if an existing KeyStore entry became invalid (e.g. lockscreen change)
       encryptWithKeystore(plaintext, forceRegenerate = true)
     }
   }
 
   private fun encryptWithKeystore(plaintext: String, forceRegenerate: Boolean): String {
-    val key = getOrCreateKeystoreKey(forceRegenerate)
+    val key = getOrCreateKeystoreKey(keyAlias, forceRegenerate)
     val cipher = Cipher.getInstance(TRANSFORMATION)
     cipher.init(Cipher.ENCRYPT_MODE, key)
     val iv = cipher.iv
@@ -86,10 +87,14 @@ internal class SecretStorage(private val secretFile: File) {
           val dec = Base64.getDecoder()
           val iv = dec.decode(parts[1])
           val ciphertext = dec.decode(parts[2])
-          val key = getOrCreateKeystoreKey(forceRegenerate = false)
-          val cipher = Cipher.getInstance(TRANSFORMATION)
-          cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
-          String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+          val decrypted = tryDecryptWithAlias(keyAlias, iv, ciphertext)
+            ?: if (keyAlias != DEFAULT_KEY_ALIAS) {
+              // Transparently migrate entries encrypted under the legacy shared alias
+              tryDecryptWithAlias(DEFAULT_KEY_ALIAS, iv, ciphertext)?.also { plain ->
+                runCatching { saveApiKey(plain) }
+              }
+            } else null
+          decrypted.orEmpty()
         }
         payload.startsWith("$PREFIX_JVM_FALLBACK:") -> {
           if (hasAndroidKeyStore()) return ""
@@ -103,18 +108,29 @@ internal class SecretStorage(private val secretFile: File) {
     }
   }
 
-  private fun getOrCreateKeystoreKey(forceRegenerate: Boolean): SecretKey {
+  private fun tryDecryptWithAlias(alias: String, iv: ByteArray, ciphertext: ByteArray): String? =
+    try {
+      val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+      val key = keyStore.getKey(alias, null) as? SecretKey ?: return null
+      val cipher = Cipher.getInstance(TRANSFORMATION)
+      cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+      String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+    } catch (_: Throwable) {
+      null
+    }
+
+  private fun getOrCreateKeystoreKey(alias: String, forceRegenerate: Boolean): SecretKey {
     val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-    if (forceRegenerate && keyStore.containsAlias(KEY_ALIAS)) {
-      keyStore.deleteEntry(KEY_ALIAS)
+    if (forceRegenerate && keyStore.containsAlias(alias)) {
+      keyStore.deleteEntry(alias)
     } else {
-      val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+      val existing = keyStore.getKey(alias, null) as? SecretKey
       if (existing != null) return existing
     }
 
     val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
     val spec = KeyGenParameterSpec.Builder(
-      KEY_ALIAS,
+      alias,
       KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
     )
       .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -127,7 +143,7 @@ internal class SecretStorage(private val secretFile: File) {
 
   companion object {
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
-    private const val KEY_ALIAS = "mynote_secrets_aes_gcm_v1"
+    private const val DEFAULT_KEY_ALIAS = "mynote_secrets_aes_gcm_v1"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val GCM_TAG_BITS = 128
     private const val PREFIX_KEYSTORE = "ks1"

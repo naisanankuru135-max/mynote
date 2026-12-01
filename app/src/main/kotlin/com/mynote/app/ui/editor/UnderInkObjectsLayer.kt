@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,6 +37,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -176,7 +178,7 @@ private fun ImageVisualItem(
     Image(
       bitmap = bmp,
       contentDescription = item.caption,
-      contentScale = if (item.isSvg) ContentScale.Fit else ContentScale.FillBounds,
+      contentScale = ContentScale.Fit,
       alpha = item.opacity.coerceIn(0.1f, 1f),
       modifier = Modifier.fillMaxSize(),
     )
@@ -279,8 +281,15 @@ private fun TextBoxVisualItem(
       text = item.text,
       color = effectiveTextColor,
       fontFamily = customFontFamily,
+      fontWeight = if (item.isBold) FontWeight.Bold else FontWeight.Normal,
+      textAlign = when (item.textAlign) {
+        1 -> TextAlign.Center
+        2 -> TextAlign.End
+        else -> TextAlign.Start
+      },
       fontSize = (item.fontSizeSp * camera.zoom).coerceIn(8f, 48f).sp,
       lineHeight = (item.fontSizeSp * 1.35f * camera.zoom).coerceIn(11f, 64f).sp,
+      modifier = Modifier.fillMaxWidth(),
     )
     if (item.decorationUnderline) {
       Box(

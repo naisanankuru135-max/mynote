@@ -3,6 +3,8 @@ package com.mynote.app.ui.home
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
@@ -33,11 +35,14 @@ import com.mynote.app.data.NotebookMeta
 import com.mynote.app.data.NotebookMode
 import com.mynote.app.data.NotebookRepository
 import com.mynote.app.data.NotebookSortOrder
+import com.mynote.app.data.PageMeta
 import com.mynote.app.data.PageObjects
 import com.mynote.app.data.PaperOrientation
 import com.mynote.app.data.PaperSize
 import com.mynote.app.data.PaperTemplate
 import com.mynote.app.data.PaperTexture
+import com.mynote.app.data.PdfExportOptions
+import com.mynote.app.data.PdfHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -113,6 +118,7 @@ private data class HomeFilterState(
   val isListView: Boolean = false,
   val isSelectionMode: Boolean = false,
   val selectedNotebookIds: Set<String> = emptySet(),
+  val contentMatchedNotebookIds: Set<String> = emptySet(),
 )
 
 private data class HomeRemoteState(
@@ -174,7 +180,8 @@ class NotebookListViewModel(
       }
       val matchesQuery = fs.query.isBlank() ||
         meta.title.contains(fs.query, ignoreCase = true) ||
-        meta.tags.any { it.contains(fs.query, ignoreCase = true) }
+        meta.tags.any { it.contains(fs.query, ignoreCase = true) } ||
+        meta.id in fs.contentMatchedNotebookIds
       val matchesFilter = when (fs.filter) {
         NotebookFilter.ALL, NotebookFilter.TRASH -> true
         NotebookFilter.PINNED -> meta.isPinned
@@ -282,8 +289,22 @@ class NotebookListViewModel(
     remoteState.update { it.copy(statusMessage = message) }
   }
 
+  private var contentSearchJob: kotlinx.coroutines.Job? = null
+
   fun onSearchQueryChange(query: String) {
     filterState.update { it.copy(query = query) }
+    contentSearchJob?.cancel()
+    if (query.isBlank()) {
+      filterState.update { it.copy(contentMatchedNotebookIds = emptySet()) }
+      return
+    }
+    contentSearchJob = viewModelScope.launch {
+      kotlinx.coroutines.delay(180L)
+      val matchedIds = repository.findMatchingNotebookIds(query)
+      filterState.update { cur ->
+        if (cur.query == query) cur.copy(contentMatchedNotebookIds = matchedIds) else cur
+      }
+    }
   }
 
   fun onFilterSelected(filter: NotebookFilter) {
@@ -409,6 +430,103 @@ class NotebookListViewModel(
         else "${ids.size}件のノートをフォルダから外しました",
       )
     }
+  }
+
+  fun bulkMoveSelectedToTrash() {
+    val ids = uiState.value.selectedNotebookIds
+    if (ids.isEmpty()) return
+    viewModelScope.launch {
+      ids.forEach { repository.moveToTrash(it) }
+      clearSelection()
+      reportStatus("${ids.size}件のノートをゴミ箱へ移動しました")
+    }
+  }
+
+  fun bulkAddTagToSelected(tagsRaw: String) {
+    val ids = uiState.value.selectedNotebookIds
+    val newTags = tagsRaw.split(',', '、', ' ').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    if (ids.isEmpty() || newTags.isEmpty()) return
+    viewModelScope.launch {
+      val byId = uiState.value.notebooks.associateBy { it.id }
+      ids.forEach { id ->
+        val meta = byId[id] ?: return@forEach
+        val merged = (meta.tags + newTags).distinct()
+        repository.updateNotebookTags(id, merged)
+      }
+      clearSelection()
+      reportStatus("${ids.size}件のノートにタグを追加しました")
+    }
+  }
+
+  fun bulkExportSelectedPdfsToZip(context: Context, outputStream: java.io.OutputStream) {
+    val ids = uiState.value.selectedNotebookIds.toList()
+    if (ids.isEmpty()) return
+    viewModelScope.launch {
+      var exportedCount = 0
+      val zipResult = withContext(Dispatchers.IO) {
+        runCatching {
+          java.util.zip.ZipOutputStream(outputStream).use { zip ->
+            val usedNames = mutableSetOf<String>()
+            ids.forEach { id ->
+              val doc = repository.loadNotebookDocument(id) ?: return@forEach
+              val safeBase = doc.meta.title.replace(Regex("""[\\/:*?"<>|]"""), "_").ifBlank { id }
+              var entryName = "$safeBase.pdf"
+              var suffix = 2
+              while (entryName in usedNames) {
+                entryName = "${safeBase}_$suffix.pdf"
+                suffix++
+              }
+              usedNames.add(entryName)
+              val pdfBytes = java.io.ByteArrayOutputStream().also { baos ->
+                PdfHelper.exportNotebookToPdf(
+                  repository = repository,
+                  document = doc,
+                  outputStream = baos,
+                  options = PdfExportOptions(),
+                  context = context,
+                )
+              }.toByteArray()
+              zip.putNextEntry(java.util.zip.ZipEntry(entryName))
+              zip.write(pdfBytes)
+              zip.closeEntry()
+              exportedCount++
+            }
+          }
+        }
+      }
+      clearSelection()
+      if (zipResult.isSuccess) {
+        reportStatus("${exportedCount}件のノートをPDF一括ZIP書き出ししました")
+      } else {
+        reportStatus("一括PDF書き出しエラー: ${zipResult.exceptionOrNull()?.message ?: "失敗"}")
+      }
+    }
+  }
+
+  suspend fun loadFirstPagePreviewBitmap(meta: NotebookMeta): Bitmap? = withContext(Dispatchers.IO) {
+    val doc = repository.loadNotebookDocument(meta.id) ?: return@withContext null
+    val firstPage = doc.pages.firstOrNull() ?: return@withContext null
+    val pdfIdx = firstPage.pdfPageIndex
+    if (pdfIdx != null) {
+      val pdfFile = if (!firstPage.pdfSourceFileName.isNullOrBlank()) {
+        repository.getPdfSourceFile(meta.id, firstPage.pdfSourceFileName)
+      } else {
+        repository.getPdfFile(meta.id)
+      }
+      if (pdfFile.exists()) {
+        return@withContext PdfHelper.renderPdfPageBitmap(pdfFile, pdfIdx, 480, firstPage.rotationDegrees)
+      }
+    }
+    val objs = repository.loadPageObjects(meta.id, firstPage.id)
+    val firstImg = objs.images.firstOrNull { !it.isSvg } ?: return@withContext null
+    val f = repository.resolveMediaFile(meta.id, firstImg.fileName)
+    if (!f.exists()) return@withContext null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(f.absolutePath, bounds)
+    val maxSide = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+    var sample = 1
+    while (maxSide / (sample * 2) >= 480) sample *= 2
+    BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
   }
 
   fun createFolderAndMoveSelected(folderName: String, colorHex: Long = COVER_COLOR_PRESETS.first()) {
@@ -547,10 +665,23 @@ class NotebookListViewModel(
           target
         }
         if (dest.exists() && dest.length() > 0L) {
+          val imgDims = withContext(Dispatchers.IO) {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(dest.absolutePath, opts)
+            opts.outWidth to opts.outHeight
+          }
+          val maxW = PageMeta.DEFAULT_PAGE_WIDTH_DP - 48f
+          val maxH = PageMeta.DEFAULT_PAGE_HEIGHT_DP - 48f
+          val natW = imgDims.first.coerceAtLeast(1).toFloat()
+          val natH = imgDims.second.coerceAtLeast(1).toFloat()
+          val scale = minOf(maxW / natW, maxH / natH)
+          val fitW = (natW * scale).coerceIn(120f, maxW)
+          val fitH = (natH * scale).coerceIn(120f, maxH)
+          val startX = ((PageMeta.DEFAULT_PAGE_WIDTH_DP - fitW) * 0.5f).coerceAtLeast(16f)
           repository.savePageObjects(
             created.id,
             firstPageId,
-            PageObjects(images = listOf(ImageItem(fileName = fileName, x = 40f, y = 40f, widthDp = 700f, heightDp = 960f))),
+            PageObjects(images = listOf(ImageItem(fileName = fileName, x = startX, y = 32f, widthDp = fitW, heightDp = fitH))),
           )
         }
       }

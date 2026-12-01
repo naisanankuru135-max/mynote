@@ -4,6 +4,7 @@ import android.content.Context
 import com.tom_roush.pdfbox.contentstream.operator.Operator
 import com.tom_roush.pdfbox.cos.COSBase
 import com.tom_roush.pdfbox.cos.COSNumber
+import com.tom_roush.pdfbox.cos.COSString
 import com.tom_roush.pdfbox.pdfparser.PDFStreamParser
 import com.tom_roush.pdfbox.pdfwriter.ContentStreamWriter
 import com.tom_roush.pdfbox.pdmodel.PDDocument
@@ -333,7 +334,14 @@ object PdfDirectTextEditor {
     var textMatrix = Affine2D()
     var textLineMatrix = Affine2D()
     var leading = 0f
-    var btMatchesEdit = false
+    var totalTextOpsInBt = 0
+    var matchedTextOpsInBt = 0
+    var hasQuoteOpsInBt = false
+    val matchedOpOperandStartIndices = HashSet<Int>()
+    val opMatchedEditIds = HashSet<String>()
+    val strippedEditIds = HashSet<String>()
+    val fallbackMaskEditIds = HashSet<String>()
+    var opOperandStartInBt = 0
 
     fun topDownPoint(tm: Affine2D): Pair<Float, Float> {
       val (rawX, rawY) = tm.mapPoint(0f, 0f)
@@ -341,8 +349,8 @@ object PdfDirectTextEditor {
       return (pageX - cropBox.lowerLeftX) to (cropBox.upperRightY - pageY)
     }
 
-    fun checkPointInEdits(tx: Float, ty: Float): Boolean {
-      return edits.any { edit ->
+    fun findMatchingEdits(tx: Float, ty: Float): List<PdfDirectEditRecord> {
+      return edits.filter { edit ->
         val tolX = maxOf(6f, edit.fontSizePt * 0.6f)
         val tolY = maxOf(6f, edit.fontSizePt * 0.8f)
         tx >= edit.origLeftPt - tolX &&
@@ -370,18 +378,33 @@ object PdfDirectTextEditor {
       when (opName) {
         "q" -> {
           ctmStack.addLast(ctm)
-          if (insideBt) btBuffer.add(token) else keptTokens.add(token)
+          if (insideBt) {
+            btBuffer.add(token)
+            opOperandStartInBt = btBuffer.size
+          } else {
+            keptTokens.add(token)
+          }
         }
         "Q" -> {
           if (ctmStack.isNotEmpty()) ctm = ctmStack.removeLast()
-          if (insideBt) btBuffer.add(token) else keptTokens.add(token)
+          if (insideBt) {
+            btBuffer.add(token)
+            opOperandStartInBt = btBuffer.size
+          } else {
+            keptTokens.add(token)
+          }
         }
         "cm" -> {
           if (operands.size >= 6) {
             val m = extractMatrix(operands, operands.size - 6)
             if (m != null) ctm = ctm.concatenate(m)
           }
-          if (insideBt) btBuffer.add(token) else keptTokens.add(token)
+          if (insideBt) {
+            btBuffer.add(token)
+            opOperandStartInBt = btBuffer.size
+          } else {
+            keptTokens.add(token)
+          }
         }
         "BT" -> {
           insideBt = true
@@ -390,13 +413,45 @@ object PdfDirectTextEditor {
           textMatrix = Affine2D()
           textLineMatrix = Affine2D()
           leading = 0f
-          btMatchesEdit = false
+          totalTextOpsInBt = 0
+          matchedTextOpsInBt = 0
+          hasQuoteOpsInBt = false
+          matchedOpOperandStartIndices.clear()
+          opMatchedEditIds.clear()
+          opOperandStartInBt = btBuffer.size
         }
         "ET" -> {
           if (insideBt) {
             btBuffer.add(token)
-            if (!btMatchesEdit) {
-              keptTokens.addAll(btBuffer)
+            when {
+              matchedTextOpsInBt == 0 -> keptTokens.addAll(btBuffer)
+              matchedTextOpsInBt == totalTextOpsInBt -> {
+                strippedEditIds.addAll(opMatchedEditIds)
+              }
+              !hasQuoteOpsInBt && matchedOpOperandStartIndices.isNotEmpty() -> {
+                // Selectively blank only matching Tj/TJ operators inside BT..ET while keeping
+                // positioning commands intact so sibling lines in the same block remain untouched.
+                var k = 0
+                while (k < btBuffer.size) {
+                  if (k in matchedOpOperandStartIndices) {
+                    var opIdx = k
+                    while (opIdx < btBuffer.size && btBuffer[opIdx] !is Operator) {
+                      opIdx++
+                    }
+                    keptTokens.add(COSString(""))
+                    keptTokens.add(Operator.getOperator("Tj"))
+                    k = opIdx + 1
+                  } else {
+                    keptTokens.add(btBuffer[k])
+                    k++
+                  }
+                }
+                strippedEditIds.addAll(opMatchedEditIds)
+              }
+              else -> {
+                keptTokens.addAll(btBuffer)
+                fallbackMaskEditIds.addAll(opMatchedEditIds)
+              }
             }
             btBuffer.clear()
             insideBt = false
@@ -406,6 +461,7 @@ object PdfDirectTextEditor {
         }
         else -> {
           if (insideBt) {
+            val curOpStart = opOperandStartInBt
             btBuffer.add(token)
             when (opName) {
               "Tm" -> if (operands.size >= 6) {
@@ -435,16 +491,29 @@ object PdfDirectTextEditor {
                 textMatrix = textLineMatrix
               }
               "'", "\"" -> {
+                hasQuoteOpsInBt = true
+                totalTextOpsInBt++
                 textLineMatrix = textLineMatrix.concatenate(Affine2D(e = 0f, f = -leading))
                 textMatrix = textLineMatrix
                 val (px, py) = topDownPoint(textMatrix)
-                if (checkPointInEdits(px, py)) btMatchesEdit = true
+                val hits = findMatchingEdits(px, py)
+                if (hits.isNotEmpty()) {
+                  matchedTextOpsInBt++
+                  hits.forEach { opMatchedEditIds.add(it.id) }
+                }
               }
               "Tj", "TJ" -> {
+                totalTextOpsInBt++
                 val (px, py) = topDownPoint(textMatrix)
-                if (checkPointInEdits(px, py)) btMatchesEdit = true
+                val hits = findMatchingEdits(px, py)
+                if (hits.isNotEmpty()) {
+                  matchedTextOpsInBt++
+                  matchedOpOperandStartIndices.add(curOpStart)
+                  hits.forEach { opMatchedEditIds.add(it.id) }
+                }
               }
             }
+            opOperandStartInBt = btBuffer.size
           } else {
             keptTokens.add(token)
           }
@@ -452,7 +521,7 @@ object PdfDirectTextEditor {
       }
       operands.clear()
     }
-    if (insideBt && !btMatchesEdit) {
+    if (insideBt && matchedTextOpsInBt == 0) {
       keptTokens.addAll(btBuffer)
     }
 
@@ -463,11 +532,21 @@ object PdfDirectTextEditor {
     }
     page.setContents(newStream)
 
-    // Step 2: Append replacement vector text blocks cleanly using 3-tier font resolution
+    // Step 2: Append replacement vector text blocks cleanly using 3-tier font resolution,
+    // drawing a white background mask when falling back for complex BT..ET / XObject blocks.
     val fontCache = mutableMapOf<String, PDFont>()
     PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
       for (edit in edits) {
         val text = edit.newText.trimEnd()
+        val needsMask = (edit.id in fallbackMaskEditIds) || (edit.id !in strippedEditIds)
+        if (needsMask) {
+          val maskW = (edit.origRightPt - edit.origLeftPt).coerceAtLeast(8f)
+          val maskH = (edit.origBottomPt - edit.origTopPt).coerceAtLeast(8f)
+          val maskY = cropBox.upperRightY - edit.origBottomPt
+          cs.setNonStrokingColor(1f, 1f, 1f)
+          cs.addRect(cropBox.lowerLeftX + edit.origLeftPt - 1f, maskY - 1f, maskW + 2f, maskH + 2f)
+          cs.fill()
+        }
         if (text.isEmpty()) continue
         val origKey = edit.baseFontName.substringAfter('+', edit.baseFontName).lowercase()
         val resolvedFont = PdfFontResolver.resolveFont(

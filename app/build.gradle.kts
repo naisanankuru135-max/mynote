@@ -11,8 +11,8 @@ android {
     applicationId = "com.mynote.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 9
-    versionName = "3.2.0"
+    versionCode = 10
+    versionName = "3.3.0"
   }
 
   buildTypes {
@@ -57,6 +57,7 @@ dependencies {
 
   // Core Android dependencies
   implementation(libs.androidx.core.ktx)
+  implementation(libs.androidx.biometric)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.activity.compose)
 

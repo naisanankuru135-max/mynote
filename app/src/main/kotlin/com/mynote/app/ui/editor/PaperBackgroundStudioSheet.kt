@@ -48,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -97,6 +98,9 @@ fun PaperBackgroundStudioSheet(
     gridColorHex: Long?,
     clearGridColor: Boolean,
     gridAlpha: Float?,
+    gridSpacingDp: Float?,
+    sectionTitles: List<String>?,
+    recordUndo: Boolean,
   ) -> Unit,
   onSetEditLayerMode: (EditorEditLayerMode) -> Unit,
   onAddDecoSvg: (svg: String, w: Float, h: Float) -> Unit,
@@ -124,6 +128,31 @@ fun PaperBackgroundStudioSheet(
   val effectiveTexture = currentPage.paperTexture ?: meta.paperTexture
   val effectiveTemplate = currentPage.templateOverride ?: meta.template
   val selectedDecor = backgroundDecors.firstOrNull { it.id == selectedDecorId } ?: backgroundDecors.lastOrNull()
+  var draftGradAngle by remember(currentPage.id, currentPage.paperGradientAngleDeg) {
+    mutableFloatStateOf(currentPage.paperGradientAngleDeg)
+  }
+  var draftGridAlpha by remember(currentPage.id, currentPage.gridLineAlpha) {
+    mutableFloatStateOf(currentPage.gridLineAlpha)
+  }
+  var draftGridSpacing by remember(currentPage.id, currentPage.gridLineSpacingDp) {
+    mutableFloatStateOf(currentPage.gridLineSpacingDp)
+  }
+  val defaultSectionTitles = remember(effectiveTemplate) {
+    when (effectiveTemplate) {
+      PaperTemplate.CORNELL -> listOf("キーワード・疑問", "ノート本文", "まとめ")
+      PaperTemplate.PLANNER -> listOf("ToDo / タスク", "スケジュール・メモ")
+      else -> emptyList()
+    }
+  }
+  var draftSection0 by remember(currentPage.id, effectiveTemplate, currentPage.customSectionTitles) {
+    mutableStateOf(currentPage.customSectionTitles.getOrNull(0) ?: defaultSectionTitles.getOrNull(0).orEmpty())
+  }
+  var draftSection1 by remember(currentPage.id, effectiveTemplate, currentPage.customSectionTitles) {
+    mutableStateOf(currentPage.customSectionTitles.getOrNull(1) ?: defaultSectionTitles.getOrNull(1).orEmpty())
+  }
+  var draftSection2 by remember(currentPage.id, effectiveTemplate, currentPage.customSectionTitles) {
+    mutableStateOf(currentPage.customSectionTitles.getOrNull(2) ?: defaultSectionTitles.getOrNull(2).orEmpty())
+  }
 
   val gridTintPresets = remember {
     listOf(
@@ -196,7 +225,7 @@ fun PaperBackgroundStudioSheet(
                       )
                       .clickable {
                         val nextTex = if (hex == 0xFFF3E1C8L) PaperTexture.CRAFT else PaperTexture.PLAIN
-                        onUpdatePagePaperStyle(hex, null, true, null, nextTex, effectiveTemplate, null, currentPage.gridLineColorHex, false, null)
+                        onUpdatePagePaperStyle(hex, null, true, null, nextTex, effectiveTemplate, null, currentPage.gridLineColorHex, false, null, null, null, true)
                       },
                   )
                   Text(label, style = MaterialTheme.typography.labelSmall)
@@ -208,7 +237,7 @@ fun PaperBackgroundStudioSheet(
               Text("2色グラデーション下地", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
               if (effectiveGradEnd != null) {
                 TextButton(onClick = {
-                  onUpdatePagePaperStyle(effectiveBg, null, true, null, effectiveTexture, effectiveTemplate, null, currentPage.gridLineColorHex, false, null)
+                  onUpdatePagePaperStyle(effectiveBg, null, true, null, effectiveTexture, effectiveTemplate, null, currentPage.gridLineColorHex, false, null, null, null, true)
                 }) { Text("単色に戻す") }
               }
             }
@@ -236,6 +265,9 @@ fun PaperBackgroundStudioSheet(
                       currentPage.gridLineColorHex,
                       false,
                       null,
+                      null,
+                      null,
+                      true,
                     )
                   },
                 ) {
@@ -257,11 +289,15 @@ fun PaperBackgroundStudioSheet(
               }
             }
             if (effectiveGradEnd != null) {
-              Text("グラデーション角度: ${currentPage.paperGradientAngleDeg.roundToInt()}°", style = MaterialTheme.typography.labelMedium)
+              Text("グラデーション角度: ${draftGradAngle.roundToInt()}°", style = MaterialTheme.typography.labelMedium)
               Slider(
-                value = currentPage.paperGradientAngleDeg,
+                value = draftGradAngle,
                 onValueChange = { deg ->
-                  onUpdatePagePaperStyle(effectiveBg, effectiveGradEnd, false, deg, effectiveTexture, effectiveTemplate, null, currentPage.gridLineColorHex, false, null)
+                  draftGradAngle = deg
+                  onUpdatePagePaperStyle(effectiveBg, effectiveGradEnd, false, deg, effectiveTexture, effectiveTemplate, null, currentPage.gridLineColorHex, false, null, null, null, false)
+                },
+                onValueChangeFinished = {
+                  onUpdatePagePaperStyle(effectiveBg, effectiveGradEnd, false, draftGradAngle, effectiveTexture, effectiveTemplate, null, currentPage.gridLineColorHex, false, null, null, null, true)
                 },
                 valueRange = 0f..360f,
               )
@@ -274,7 +310,7 @@ fun PaperBackgroundStudioSheet(
                 FilterChip(
                   selected = effectiveTexture == tex,
                   onClick = {
-                    onUpdatePagePaperStyle(effectiveBg, effectiveGradEnd, effectiveGradEnd == null, null, tex, effectiveTemplate, null, currentPage.gridLineColorHex, false, null)
+                    onUpdatePagePaperStyle(effectiveBg, effectiveGradEnd, effectiveGradEnd == null, null, tex, effectiveTemplate, null, currentPage.gridLineColorHex, false, null, null, null, true)
                   },
                   label = { Text(tex.displayName) },
                 )
@@ -287,7 +323,7 @@ fun PaperBackgroundStudioSheet(
                 FilterChip(
                   selected = effectiveTemplate == tmpl,
                   onClick = {
-                    onUpdatePagePaperStyle(effectiveBg, effectiveGradEnd, effectiveGradEnd == null, null, effectiveTexture, tmpl, null, currentPage.gridLineColorHex, false, null)
+                    onUpdatePagePaperStyle(effectiveBg, effectiveGradEnd, effectiveGradEnd == null, null, effectiveTexture, tmpl, null, currentPage.gridLineColorHex, false, null, null, null, true)
                   },
                   label = { Text(tmpl.displayName) },
                 )
@@ -299,7 +335,7 @@ fun PaperBackgroundStudioSheet(
               Switch(
                 checked = currentPage.showTemplateLines,
                 onCheckedChange = { show ->
-                  onUpdatePagePaperStyle(effectiveBg, effectiveGradEnd, effectiveGradEnd == null, null, effectiveTexture, effectiveTemplate, show, currentPage.gridLineColorHex, false, null)
+                  onUpdatePagePaperStyle(effectiveBg, effectiveGradEnd, effectiveGradEnd == null, null, effectiveTexture, effectiveTemplate, show, currentPage.gridLineColorHex, false, null, null, null, true)
                 },
               )
             }
@@ -310,20 +346,55 @@ fun PaperBackgroundStudioSheet(
                   FilterChip(
                     selected = currentPage.gridLineColorHex == hex,
                     onClick = {
-                      onUpdatePagePaperStyle(effectiveBg, effectiveGradEnd, effectiveGradEnd == null, null, effectiveTexture, effectiveTemplate, null, hex, hex == null, null)
+                      onUpdatePagePaperStyle(effectiveBg, effectiveGradEnd, effectiveGradEnd == null, null, effectiveTexture, effectiveTemplate, null, hex, hex == null, null, null, null, true)
                     },
                     label = { Text(label) },
                   )
                 }
               }
-              Text("罫線の濃さ: ${(currentPage.gridLineAlpha * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
+              Text("罫線の濃さ: ${(draftGridAlpha * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
               Slider(
-                value = currentPage.gridLineAlpha,
+                value = draftGridAlpha,
                 onValueChange = { a ->
-                  onUpdatePagePaperStyle(effectiveBg, effectiveGradEnd, effectiveGradEnd == null, null, effectiveTexture, effectiveTemplate, null, currentPage.gridLineColorHex, false, a)
+                  draftGridAlpha = a
+                  onUpdatePagePaperStyle(effectiveBg, effectiveGradEnd, effectiveGradEnd == null, null, effectiveTexture, effectiveTemplate, null, currentPage.gridLineColorHex, false, a, null, null, false)
+                },
+                onValueChangeFinished = {
+                  onUpdatePagePaperStyle(effectiveBg, effectiveGradEnd, effectiveGradEnd == null, null, effectiveTexture, effectiveTemplate, null, currentPage.gridLineColorHex, false, draftGridAlpha, null, null, true)
                 },
                 valueRange = 0.1f..1f,
               )
+              Text("罫線・方眼の間隔: ${draftGridSpacing.roundToInt()} dp", style = MaterialTheme.typography.labelMedium)
+              Slider(
+                value = draftGridSpacing,
+                onValueChange = { sp ->
+                  draftGridSpacing = sp
+                  onUpdatePagePaperStyle(effectiveBg, effectiveGradEnd, effectiveGradEnd == null, null, effectiveTexture, effectiveTemplate, null, currentPage.gridLineColorHex, false, null, sp, null, false)
+                },
+                onValueChangeFinished = {
+                  onUpdatePagePaperStyle(effectiveBg, effectiveGradEnd, effectiveGradEnd == null, null, effectiveTexture, effectiveTemplate, null, currentPage.gridLineColorHex, false, null, draftGridSpacing, null, true)
+                },
+                valueRange = 14f..56f,
+              )
+              if (effectiveTemplate == PaperTemplate.CORNELL || effectiveTemplate == PaperTemplate.PLANNER) {
+                HorizontalDivider()
+                Text("見出し項目の事前編集（空白で非表示）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(value = draftSection0, onValueChange = { draftSection0 = it }, label = { Text("左/上セクション名") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = draftSection1, onValueChange = { draftSection1 = it }, label = { Text("右/メインセクション名") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (effectiveTemplate == PaperTemplate.CORNELL) {
+                  OutlinedTextField(value = draftSection2, onValueChange = { draftSection2 = it }, label = { Text("まとめセクション名") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+                FilledTonalButton(onClick = {
+                  val list = if (effectiveTemplate == PaperTemplate.CORNELL) {
+                    listOf(draftSection0, draftSection1, draftSection2)
+                  } else {
+                    listOf(draftSection0, draftSection1)
+                  }
+                  onUpdatePagePaperStyle(effectiveBg, effectiveGradEnd, effectiveGradEnd == null, null, effectiveTexture, effectiveTemplate, null, currentPage.gridLineColorHex, false, null, null, list, true)
+                }) {
+                  Text("見出し構成をページへ適用")
+                }
+              }
             }
           }
 

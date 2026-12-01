@@ -8,6 +8,7 @@ import androidx.ink.strokes.StrokeInput
 import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
@@ -140,6 +141,81 @@ object ShapeRecognizer {
       )
     }
 
+    // 1b. Single-stroke Arrow check (open shaft + backward-pointing barb tail)
+    if (points.size >= 8) {
+      var tipIdx = -1
+      var maxDistFromStart = 0f
+      val minTipIdx = (points.size * 0.42f).toInt().coerceAtLeast(3)
+      val maxTipIdx = (points.size - 2).coerceAtLeast(minTipIdx)
+      for (idx in minTipIdx..maxTipIdx) {
+        val d = hypot(points[idx].x - start.x, points[idx].y - start.y)
+        if (d > maxDistFromStart) {
+          maxDistFromStart = d
+          tipIdx = idx
+        }
+      }
+      if (tipIdx in 3 until points.size - 1 && maxDistFromStart >= 32f) {
+        val tip = points[tipIdx]
+        var shaftLen = 0f
+        for (idx in 1..tipIdx) {
+          shaftLen += hypot(points[idx].x - points[idx - 1].x, points[idx].y - points[idx - 1].y)
+        }
+        if (shaftLen / maxDistFromStart <= 1.20f) {
+          val ux = (tip.x - start.x) / maxDistFromStart
+          val uy = (tip.y - start.y) / maxDistFromStart
+          val tailPts = points.subList(tipIdx + 1, points.size)
+          var maxBarbLen = 0f
+          var maxPerpOffset = 0f
+          var hasAngledBackwardBarb = false
+          var exceedsTailSpan = false
+          val maxAllowedTailSpan = maxOf(22f, maxDistFromStart * 0.52f)
+          for (p in tailPts) {
+            val vx = p.x - tip.x
+            val vy = p.y - tip.y
+            val distFromTip = hypot(vx, vy)
+            if (distFromTip > maxAllowedTailSpan) {
+              exceedsTailSpan = true
+              break
+            }
+            if (distFromTip > maxBarbLen) maxBarbLen = distFromTip
+            if (distFromTip >= maxOf(10f, maxDistFromStart * 0.12f)) {
+              // Dot against backward shaft vector (-ux, -uy)
+              val cosBack = ((-ux * vx) + (-uy * vy)) / distFromTip
+              val perp = abs(ux * vy - uy * vx)
+              if (perp > maxPerpOffset) maxPerpOffset = perp
+              if (cosBack in 0.25f..0.96f && perp >= 5f) {
+                hasAngledBackwardBarb = true
+              }
+            }
+          }
+          if (!exceedsTailSpan && hasAngledBackwardBarb && maxBarbLen >= 10f && maxPerpOffset >= 5f) {
+            var sx = start.x
+            var sy = start.y
+            var ex = tip.x
+            var ey = tip.y
+            if (abs(ey - sy) < maxDistFromStart * 0.08f) {
+              val avgY = (sy + ey) / 2f
+              sy = avgY; ey = avgY
+            } else if (abs(ex - sx) < maxDistFromStart * 0.08f) {
+              val avgX = (sx + ex) / 2f
+              sx = avgX; ex = avgX
+            }
+            return ShapeItem(
+              type = ShapeType.ARROW,
+              x1 = sx,
+              y1 = sy,
+              x2 = ex,
+              y2 = ey,
+              strokeColorHex = colorHex,
+              strokeWidthDp = strokeWidthDp.coerceIn(1.5f, 12f),
+              fillColorHex = colorHex,
+              fillAlpha = 0f,
+            )
+          }
+        }
+      }
+    }
+
     // Closed-shape checks
     val closeDist = hypot(end.x - start.x, end.y - start.y)
     if (closeDist <= maxOf(36f, diag * 0.28f) && width >= 18f && height >= 18f) {
@@ -202,12 +278,21 @@ object ShapeRecognizer {
   }
 
   /**
-   * Detects rapid back-and-forth scribble/scratch-out strokes (>= 3 sharp reversals > 125°).
+   * Detects rapid back-and-forth scribble/scratch-out strokes across all Android devices (`C-12`).
+   * [sensitivity] in `0.2f..1.0f` adjusts reversal count & RDP simplification tolerance.
    */
-  fun isScratchOutPoints(points: List<Offset>): Boolean {
-    if (points.size < 10) return false
-    val simplified = simplifyRdp(points, epsilon = 6f)
-    if (simplified.size < 5) return false
+  fun isScratchOutPoints(points: List<Offset>, sensitivity: Float = 0.55f): Boolean {
+    val sens = sensitivity.coerceIn(0.2f, 1.0f)
+    val minPts = if (sens >= 0.7f) 7 else 10
+    if (points.size < minPts) return false
+    val epsilon = (9f - sens * 5f).coerceIn(3.5f, 9f)
+    val simplified = simplifyRdp(points, epsilon = epsilon)
+    val reqReversals = when {
+      sens >= 0.8f -> 2
+      sens <= 0.35f -> 4
+      else -> 3
+    }
+    if (simplified.size < reqReversals + 2) return false
 
     var reversals = 0
     for (i in 1 until simplified.size - 1) {
@@ -217,18 +302,66 @@ object ShapeRecognizer {
       val v2y = simplified[i + 1].y - simplified[i].y
       val len1 = hypot(v1x, v1y)
       val len2 = hypot(v2x, v2y)
-      if (len1 < 8f || len2 < 8f) continue
+      if (len1 < 6f || len2 < 6f) continue
       val cosTheta = ((v1x * v2x + v1y * v2y) / (len1 * len2)).coerceIn(-1f, 1f)
       val angleDeg = Math.toDegrees(acos(cosTheta).toDouble())
-      if (angleDeg >= 125.0) {
+      val angleThresh = 135.0 - sens * 20.0
+      if (angleDeg >= angleThresh) {
         reversals++
       }
     }
-    return reversals >= 3
+    return reversals >= reqReversals
   }
 
-  fun isScratchOutGesture(stroke: Stroke): Boolean =
-    isScratchOutPoints(extractPoints(stroke))
+  fun isScratchOutGesture(stroke: Stroke, sensitivity: Float = 0.55f): Boolean =
+    isScratchOutPoints(extractPoints(stroke), sensitivity)
+
+  /**
+   * Projects stroke points within [thresholdDp] of an active rotated ruler edge cleanly onto the
+   * ruler line (`R1-12`).
+   */
+  fun snapStrokeToRuler(
+    stroke: Stroke,
+    originX: Float,
+    originY: Float,
+    angleDeg: Float,
+    thresholdDp: Float = 24f,
+  ): Stroke {
+    val inp = stroke.inputs
+    if (inp.size < 2) return stroke
+    val rad = Math.toRadians(angleDeg.toDouble())
+    val ux = kotlin.math.cos(rad).toFloat()
+    val uy = kotlin.math.sin(rad).toFloat()
+    val reusable = StrokeInput()
+    var sumPerp = 0f
+    for (i in 0 until inp.size) {
+      inp.populate(i, reusable)
+      val vx = reusable.x - originX
+      val vy = reusable.y - originY
+      sumPerp += abs(ux * vy - uy * vx)
+    }
+    val avgPerp = sumPerp / inp.size.toFloat()
+    if (avgPerp > thresholdDp) return stroke
+
+    val batch = MutableStrokeInputBatch()
+    for (i in 0 until inp.size) {
+      inp.populate(i, reusable)
+      val vx = reusable.x - originX
+      val vy = reusable.y - originY
+      val proj = vx * ux + vy * uy
+      batch.add(
+        type = reusable.toolType,
+        x = originX + ux * proj,
+        y = originY + uy * proj,
+        elapsedTimeMillis = reusable.elapsedTimeMillis,
+        strokeUnitLengthCm = reusable.strokeUnitLengthCm,
+        pressure = reusable.pressure,
+        tiltRadians = reusable.tiltRadians,
+        orientationRadians = reusable.orientationRadians,
+      )
+    }
+    return Stroke(brush = stroke.brush, inputs = batch)
+  }
 
   /**
    * Auto-straightens nearly horizontal/vertical strokes (< 9° tilt and near-linear path).
@@ -269,22 +402,36 @@ object ShapeRecognizer {
 
     val firstInput = StrokeInput().also { inp.populate(0, it) }
     val lastInput = StrokeInput().also { inp.populate(inp.size - 1, it) }
+    val sampleInput = StrokeInput()
+    var positivePressureSum = 0f
+    var positivePressureCount = 0
+    for (i in 0 until inp.size) {
+      inp.populate(i, sampleInput)
+      if (sampleInput.pressure >= 0f) {
+        positivePressureSum += sampleInput.pressure
+        positivePressureCount++
+      }
+    }
+    val avgPressure = if (positivePressureCount > 0) (positivePressureSum / positivePressureCount) else firstInput.pressure
     val batch = MutableStrokeInputBatch()
-    val steps = 8
+    val steps = (chord / 12f).roundToInt().coerceIn(8, 32)
     for (step in 0..steps) {
       val t = step.toFloat() / steps.toFloat()
       val x = fixedStartX + (targetEndX - fixedStartX) * t
       val y = fixedStartY + (targetEndY - fixedStartY) * t
+      val sampleIdx = ((inp.size - 1) * t).roundToInt().coerceIn(0, inp.size - 1)
+      inp.populate(sampleIdx, sampleInput)
       val elapsed = (firstInput.elapsedTimeMillis + ((lastInput.elapsedTimeMillis - firstInput.elapsedTimeMillis) * t).toLong())
+      val pressure = if (sampleInput.pressure >= 0f) sampleInput.pressure else avgPressure
       batch.add(
         type = firstInput.toolType,
         x = x,
         y = y,
         elapsedTimeMillis = elapsed,
         strokeUnitLengthCm = firstInput.strokeUnitLengthCm,
-        pressure = firstInput.pressure,
-        tiltRadians = firstInput.tiltRadians,
-        orientationRadians = firstInput.orientationRadians,
+        pressure = pressure,
+        tiltRadians = sampleInput.tiltRadians,
+        orientationRadians = sampleInput.orientationRadians,
       )
     }
     return timedStroke.copy(stroke = androidx.ink.strokes.Stroke(src.brush, batch))

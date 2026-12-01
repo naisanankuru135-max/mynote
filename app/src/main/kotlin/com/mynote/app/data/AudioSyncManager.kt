@@ -1,6 +1,9 @@
 package com.mynote.app.data
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
@@ -27,7 +30,8 @@ data class AudioPlaybackState(
 )
 
 /**
- * Manages AAC audio recording and synchronized playback for Audio-to-Ink Sync.
+ * Manages AAC audio recording (backed by [RecordingForegroundService] and [AudioFocusRequest])
+ * and synchronized playback for Audio-to-Ink Sync (Ticket N-05).
  */
 class AudioSyncManager(
   private val context: Context,
@@ -42,6 +46,40 @@ class AudioSyncManager(
   private var playPrepareJob: Job? = null
   private var recordingStartEpochMs: Long = 0L
   private var recordingFile: File? = null
+  private var playbackFocusRequest: AudioFocusRequest? = null
+
+  private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+    if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+      val mp = player ?: return@OnAudioFocusChangeListener
+      if (runCatching { mp.isPlaying }.getOrDefault(false)) {
+        runCatching { mp.pause() }
+        tickerJob?.cancel()
+        _state.update { it.copy(isPlaying = false) }
+      }
+    }
+  }
+
+  private fun requestPlaybackFocus() {
+    val am = context.getSystemService(AudioManager::class.java) ?: return
+    val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+      .setAudioAttributes(
+        AudioAttributes.Builder()
+          .setUsage(AudioAttributes.USAGE_MEDIA)
+          .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+          .build(),
+      )
+      .setOnAudioFocusChangeListener(focusListener)
+      .build()
+    playbackFocusRequest = req
+    runCatching { am.requestAudioFocus(req) }
+  }
+
+  private fun abandonPlaybackFocus() {
+    val req = playbackFocusRequest ?: return
+    playbackFocusRequest = null
+    val am = context.getSystemService(AudioManager::class.java) ?: return
+    runCatching { am.abandonAudioFocusRequest(req) }
+  }
 
   fun startRecording(outputFile: File): Long {
     stopPlayback()
@@ -73,6 +111,7 @@ class AudioSyncManager(
       throw e
     }
 
+    RecordingForegroundService.start(context)
     recorder = mediaRecorder
     recordingFile = outputFile
     recordingStartEpochMs = System.currentTimeMillis()
@@ -103,6 +142,7 @@ class AudioSyncManager(
     tickerJob?.cancel()
     _state.update { AudioPlaybackState() }
     recordingFile = null
+    RecordingForegroundService.stop(context)
     if (!stoppedCleanly || !file.exists() || file.length() <= 0L) {
       if (file.exists()) file.delete()
       return null
@@ -159,7 +199,9 @@ class AudioSyncManager(
         val finalDuration = runCatching { mp.duration.toLong() }.getOrElse { _state.value.playbackDurationMs }
         _state.update { it.copy(isPlaying = false, playbackPositionMs = finalDuration) }
         tickerJob?.cancel()
+        abandonPlaybackFocus()
       }
+      requestPlaybackFocus()
       if (startAtMs > 0L) prepared.seekTo(startAtMs.toInt())
       prepared.start()
 
@@ -201,7 +243,9 @@ class AudioSyncManager(
       mp.pause()
       tickerJob?.cancel()
       _state.update { it.copy(isPlaying = false) }
+      abandonPlaybackFocus()
     } else {
+      requestPlaybackFocus()
       mp.start()
       _state.update { it.copy(isPlaying = true) }
       startPlaybackTicker(mp)
@@ -227,6 +271,7 @@ class AudioSyncManager(
     } catch (_: Exception) {
     } finally {
       player = null
+      abandonPlaybackFocus()
     }
     _state.update {
       it.copy(
@@ -240,6 +285,7 @@ class AudioSyncManager(
 
   fun release() {
     stopRecorderInternal()
+    RecordingForegroundService.stop(context)
     stopPlayback()
   }
 }

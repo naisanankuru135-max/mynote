@@ -71,6 +71,7 @@ enum class CoverStyle(val displayName: String) {
   CRAFT("クラフト調"),
   MINIMAL_GRID("ミニマル方眼"),
   PHOTO("写真表紙"),
+  FIRST_PAGE_THUMBNAIL("1ページ目表示"),
 }
 
 @Serializable
@@ -104,6 +105,16 @@ enum class ToolbarPosition(val displayName: String) {
   BOTTOM("下部"),
   LEFT("左端"),
   RIGHT("右端"),
+}
+
+@Serializable
+enum class StylusButtonAction(val displayName: String) {
+  ERASER("消しゴム"),
+  LASSO("なげなわ"),
+  PAN("パン移動"),
+  SWITCH_PEN("ペン切替"),
+  UNDO("元に戻す"),
+  NONE("割り当てなし"),
 }
 
 @Serializable
@@ -231,6 +242,8 @@ data class PageMeta(
   val showTemplateLines: Boolean = true,
   val gridLineColorHex: Long? = null,
   val gridLineAlpha: Float = 1f,
+  val gridLineSpacingDp: Float = 28f,
+  val customSectionTitles: List<String> = emptyList(),
   val customSvgTemplate: String? = null,
   val pdfSourceFileName: String? = null,
   val recognizedHandwritingText: String = "",
@@ -349,6 +362,8 @@ data class TextBoxItem(
   val decorationUnderline: Boolean = false,
   val underlineColorHex: Long = 0x80FDE047L,
   val isTranslationOverlay: Boolean = false,
+  val isBold: Boolean = false,
+  val textAlign: Int = 0,
 )
 
 @Serializable
@@ -380,6 +395,8 @@ data class PaperStylePreset(
   val showTemplateLines: Boolean = true,
   val gridLineColorHex: Long? = null,
   val gridLineAlpha: Float = 1f,
+  val gridLineSpacingDp: Float = 28f,
+  val customSectionTitles: List<String> = emptyList(),
   val customSvgTemplate: String? = null,
   val backgroundDecors: List<BackgroundDecorItem> = emptyList(),
 )
@@ -396,6 +413,19 @@ data class StickyNoteItem(
   val body: String = "",
   val colorHex: Long = 0xFFFFF59D,
   val isExpanded: Boolean = false,
+  val widthDp: Float = 220f,
+  val heightDp: Float = 0f,
+)
+
+data class PdfExportOptions(
+  val includeBackground: Boolean = true,
+  val includeTemplateLines: Boolean = true,
+  val includeBackgroundDecors: Boolean = true,
+  val includeTapes: Boolean = true,
+  val includeHighlighters: Boolean = true,
+  val excludedLayerIds: Set<String> = emptySet(),
+  val autoInvertWhiteInkOnLightPaper: Boolean = false,
+  val jpegQuality: Int = 82,
 )
 
 /**
@@ -567,6 +597,8 @@ data class NotebookMeta(
   val paperBackgroundColorHex: Long = 0xFFFFFEFB,
   val paperTexture: PaperTexture = PaperTexture.PLAIN,
   val defaultHandwritingFontFileName: String? = null,
+  val lastViewedPageIndex: Int = 0,
+  val lastScrollYDp: Float = 0f,
 )
 
 /**
@@ -632,7 +664,12 @@ data class AppSettings(
   val pinHashSha256: String? = null,
   val syncSmartInversionWithOs: Boolean = false,
   val laserDurationMs: Long = 1800L,
-  val stylusOnlyDrawing: Boolean = false,
+  val stylusOnlyDrawing: Boolean = true,
+  val stylusPrimaryButtonAction: StylusButtonAction = StylusButtonAction.LASSO,
+  val stylusSecondaryButtonAction: StylusButtonAction = StylusButtonAction.ERASER,
+  val stylusDoubleTapAction: StylusButtonAction = StylusButtonAction.SWITCH_PEN,
+  val scribbleEraseSensitivity: Float = 0.55f,
+  val leftHandedMode: Boolean = false,
   val recentPenColors: List<Long> = DEFAULT_RECENT_PEN_COLORS,
   val googleDriveAccessToken: String = "",
   val isGoogleDriveLinked: Boolean = false,
@@ -657,9 +694,16 @@ data class AppSettings(
   val eyeCareStrength: Float = 0.22f,
   val readingRulerEnabled: Boolean = false,
   val ambientSoundMode: AmbientSoundMode = AmbientSoundMode.OFF,
+  val ambientSoundVolume: Float = 0.5f,
   val snapToGridEnabled: Boolean = false,
   val openNotebookTabIds: List<String> = emptyList(),
   val defaultHandwritingFontFileName: String? = null,
+  val portraitToolbarPosition: ToolbarPosition = ToolbarPosition.TOP,
+  val landscapeToolbarPosition: ToolbarPosition = ToolbarPosition.LEFT,
+  val showPageNumberHud: Boolean = true,
+  val showQuickHud: Boolean = true,
+  val keepPaperWhiteInDarkMode: Boolean = false,
+  val showPersistentPageNavButtons: Boolean = true,
 )
 
 const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"

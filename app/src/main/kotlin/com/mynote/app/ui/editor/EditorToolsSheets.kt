@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -30,14 +31,18 @@ import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Colorize
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestoreFromTrash
@@ -49,7 +54,10 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -78,6 +86,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.mynote.app.data.AmbientSoundMode
 import com.mynote.app.data.AssetGalleryCatalog
@@ -88,6 +97,8 @@ import com.mynote.app.data.ExcerptBookmark
 import com.mynote.app.data.LayerMeta
 import com.mynote.app.data.PageMargin
 import com.mynote.app.data.PageMeta
+import com.mynote.app.data.TapeItem
+import com.mynote.app.data.PdfExportOptions
 import com.mynote.app.data.PenSlot
 import com.mynote.app.data.PenToolType
 import com.mynote.app.data.ShapeType
@@ -107,20 +118,27 @@ private val PEN_COLOR_PALETTE = listOf(
 fun PenCustomizerSheet(
   slot: PenSlot,
   onDismiss: () -> Unit,
-  onUpdate: (PenToolType?, Long?, Float?, Float?) -> Unit,
+  onUpdate: (PenToolType?, Long?, Float?, Float?, Float?) -> Unit,
+  recentColors: List<Long> = emptyList(),
+  onRemoveRecentColor: (Long) -> Unit = {},
+  onStartEyedropper: () -> Unit = {},
 ) {
   var hexText by remember(slot.id, slot.colorHex) {
     mutableStateOf(String.format("#%06X", (slot.colorHex and 0xFFFFFF)))
+  }
+  var widthText by remember(slot.id, slot.sizeDp) {
+    mutableStateOf("%.2f".format(slot.sizeDp))
   }
 
   ModalBottomSheet(onDismissRequest = onDismiss) {
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
         .padding(horizontal = 20.dp, vertical = 12.dp),
-      verticalArrangement = Arrangement.spacedBy(14.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Text("ペンスロット設定（${slot.label}）", style = MaterialTheme.typography.titleMedium)
+      Text("ペンスロット詳細設定（${slot.label}）", style = MaterialTheme.typography.titleMedium)
 
       Row(
         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -129,22 +147,54 @@ fun PenCustomizerSheet(
         PenToolType.entries.forEach { type ->
           FilterChip(
             selected = slot.toolType == type,
-            onClick = { onUpdate(type, null, null, null) },
+            onClick = { onUpdate(type, null, null, null, null) },
             label = { Text(type.displayName) },
           )
         }
       }
 
-      Column {
-        Text(
-          text = "太さ: ${((slot.sizeDp * 10).roundToInt() / 10f)} dp",
-          style = MaterialTheme.typography.labelLarge,
-        )
-        Slider(
-          value = slot.sizeDp,
-          onValueChange = { onUpdate(null, null, it, null) },
-          valueRange = 0.8f..32f,
-        )
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            text = "太さ (0.01mm/dp): ${"%.2f".format(slot.sizeDp)}",
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.weight(1f),
+          )
+          OutlinedButton(onClick = {
+            val next = (slot.sizeDp - 0.05f).coerceIn(0.1f, 32f)
+            widthText = "%.2f".format(next)
+            onUpdate(null, null, next, null, null)
+          }) { Text("-0.05") }
+          OutlinedButton(onClick = {
+            val next = (slot.sizeDp + 0.05f).coerceIn(0.1f, 32f)
+            widthText = "%.2f".format(next)
+            onUpdate(null, null, next, null, null)
+          }) { Text("+0.05") }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Slider(
+            value = slot.sizeDp,
+            onValueChange = {
+              widthText = "%.2f".format(it)
+              onUpdate(null, null, it, null, null)
+            },
+            valueRange = 0.1f..32f,
+            modifier = Modifier.weight(1f),
+          )
+          OutlinedTextField(
+            value = widthText,
+            onValueChange = { raw ->
+              widthText = raw.take(6)
+              raw.toFloatOrNull()?.let { parsed ->
+                onUpdate(null, null, parsed.coerceIn(0.1f, 48f), null, null)
+              }
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            label = { Text("数値") },
+            modifier = Modifier.width(86.dp),
+          )
+        }
       }
 
       Column {
@@ -154,12 +204,65 @@ fun PenCustomizerSheet(
         )
         Slider(
           value = slot.alpha,
-          onValueChange = { onUpdate(null, null, null, it) },
+          onValueChange = { onUpdate(null, null, null, it, null) },
           valueRange = 0.1f..1f,
         )
       }
 
-      Text("カラーパレット / HEXコード", style = MaterialTheme.typography.labelLarge)
+      Column {
+        Text(
+          text = "手書きスタビライザー (手ブレ補正): ${(slot.stabilization * 100).roundToInt()}%",
+          style = MaterialTheme.typography.labelLarge,
+        )
+        Slider(
+          value = slot.stabilization,
+          onValueChange = { onUpdate(null, null, null, null, it) },
+          valueRange = 0f..1f,
+        )
+      }
+
+      if (recentColors.isNotEmpty()) {
+        Text("登録スウォッチ（長押し・×で削除）", style = MaterialTheme.typography.labelLarge)
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          recentColors.forEach { hex ->
+            val selected = (slot.colorHex and 0xFFFFFF) == (hex and 0xFFFFFF)
+            Box(contentAlignment = Alignment.TopEnd) {
+              Box(
+                modifier = Modifier
+                  .size(34.dp)
+                  .clip(CircleShape)
+                  .background(Color(hex))
+                  .border(
+                    width = if (selected) 3.dp else 1.dp,
+                    color = if (selected) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.4f),
+                    shape = CircleShape,
+                  )
+                  .clickable {
+                    onUpdate(null, hex, null, null, null)
+                    hexText = String.format("#%06X", (hex and 0xFFFFFF))
+                  },
+              )
+              if (recentColors.size > 1) {
+                Surface(
+                  shape = CircleShape,
+                  color = MaterialTheme.colorScheme.surface,
+                  shadowElevation = 2.dp,
+                  modifier = Modifier
+                    .size(16.dp)
+                    .clickable { onRemoveRecentColor(hex) },
+                ) {
+                  Icon(Icons.Default.Close, contentDescription = "スウォッチ削除", modifier = Modifier.size(12.dp))
+                }
+              }
+            }
+          }
+        }
+      }
+
+      Text("基本カラー / HEXコード / スポイト", style = MaterialTheme.typography.labelLarge)
       Row(
         modifier = Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -177,7 +280,7 @@ fun PenCustomizerSheet(
                 shape = CircleShape,
               )
               .clickable {
-                onUpdate(null, hex, null, null)
+                onUpdate(null, hex, null, null, null)
                 hexText = String.format("#%06X", (hex and 0xFFFFFF))
               },
           )
@@ -195,7 +298,7 @@ fun PenCustomizerSheet(
             val cleaned = hexText.removePrefix("#")
             if (cleaned.length == 6) {
               cleaned.toLongOrNull(16)?.let { rgb ->
-                onUpdate(null, 0xFF000000L or rgb, null, null)
+                onUpdate(null, 0xFF000000L or rgb, null, null, null)
               }
             }
           },
@@ -203,6 +306,14 @@ fun PenCustomizerSheet(
           singleLine = true,
           modifier = Modifier.weight(1f),
         )
+        FilledTonalButton(onClick = {
+          onDismiss()
+          onStartEyedropper()
+        }) {
+          Icon(Icons.Default.Colorize, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("スポイト")
+        }
         Box(
           modifier = Modifier
             .size(40.dp)
@@ -358,6 +469,8 @@ fun InsertAndPageToolsSheet(
   customCsvStamps: List<CsvTableStamp> = emptyList(),
   onInsertCsvTable: (CsvTableStamp) -> Unit = {},
   onInsertBackgroundSvg: (String, Float, Float) -> Unit = { _, _, _ -> },
+  onInsertExternalPdf: () -> Unit = {},
+  onInsertExternalImage: () -> Unit = {},
 ) {
   var tableRows by remember { mutableIntStateOf(3) }
   var tableCols by remember { mutableIntStateOf(3) }
@@ -405,16 +518,53 @@ fun InsertAndPageToolsSheet(
         }
       }
 
-      // Direct-input Table builder
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Icon(Icons.Default.TableChart, contentDescription = null)
-        Text("表 (${tableRows}行 × ${tableCols}列)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-        OutlinedButton(onClick = { tableRows = (tableRows % 6) + 1 }) { Text("行+") }
-        OutlinedButton(onClick = { tableCols = (tableCols % 5) + 1 }) { Text("列+") }
-        Button(onClick = {
-          onDismiss()
-          onAddTable(tableRows, tableCols)
-        }) { Text("挿入") }
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        OutlinedButton(
+          onClick = {
+            onDismiss()
+            onInsertExternalPdf()
+          },
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("別PDF差し込み", style = MaterialTheme.typography.labelSmall)
+        }
+        OutlinedButton(
+          onClick = {
+            onDismiss()
+            onInsertExternalImage()
+          },
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("画像ページ挿入", style = MaterialTheme.typography.labelSmall)
+        }
+      }
+
+      // Direct-input Table builder (1..15 rows x 1..12 cols)
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          Icon(Icons.Default.TableChart, contentDescription = null)
+          Text("表 (${tableRows}行 × ${tableCols}列)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+          Button(onClick = {
+            onDismiss()
+            onAddTable(tableRows, tableCols)
+          }) { Text("挿入") }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text("行:", style = MaterialTheme.typography.labelMedium)
+          OutlinedButton(onClick = { if (tableRows > 1) tableRows-- }) { Text("-") }
+          OutlinedButton(onClick = { if (tableRows < 15) tableRows++ }) { Text("+") }
+          Spacer(Modifier.width(8.dp))
+          Text("列:", style = MaterialTheme.typography.labelMedium)
+          OutlinedButton(onClick = { if (tableCols > 1) tableCols-- }) { Text("-") }
+          OutlinedButton(onClick = { if (tableCols < 12) tableCols++ }) { Text("+") }
+        }
       }
 
       Text("CSV表スタンプ（時間割・単語表・比較表）", style = MaterialTheme.typography.labelLarge)
@@ -770,6 +920,9 @@ fun ColorPickerSheet(
   onDismiss: () -> Unit,
   onColorSelected: (Long) -> Unit,
   onApplyHarmonyPalette: ((List<Long>) -> Unit)? = null,
+  recentColors: List<Long> = emptyList(),
+  onRemoveRecentColor: (Long) -> Unit = {},
+  onStartEyedropper: (() -> Unit)? = null,
 ) {
   var selectedHex by remember(currentColorHex) {
     mutableLongStateOf(0xFF000000L or (currentColorHex and 0xFFFFFFL))
@@ -850,6 +1003,47 @@ fun ColorPickerSheet(
         }
       }
 
+      if (recentColors.isNotEmpty()) {
+        Text("最近使ったスウォッチ", style = MaterialTheme.typography.labelLarge)
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          recentColors.forEach { hex ->
+            val isSelected = (selectedHex and 0xFFFFFFL) == (hex and 0xFFFFFFL)
+            Box(contentAlignment = Alignment.TopEnd) {
+              Box(
+                modifier = Modifier
+                  .size(34.dp)
+                  .clip(CircleShape)
+                  .background(Color(hex))
+                  .border(
+                    width = if (isSelected) 3.dp else 1.dp,
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.45f),
+                    shape = CircleShape,
+                  )
+                  .clickable {
+                    selectedHex = 0xFF000000L or (hex and 0xFFFFFFL)
+                    hexText = String.format("#%06X", (hex and 0xFFFFFFL))
+                  },
+              )
+              if (recentColors.size > 1) {
+                Surface(
+                  shape = CircleShape,
+                  color = MaterialTheme.colorScheme.surface,
+                  shadowElevation = 2.dp,
+                  modifier = Modifier
+                    .size(16.dp)
+                    .clickable { onRemoveRecentColor(hex) },
+                ) {
+                  Icon(Icons.Default.Close, contentDescription = "スウォッチ削除", modifier = Modifier.size(12.dp))
+                }
+              }
+            }
+          }
+        }
+      }
+
       Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -869,6 +1063,16 @@ fun ColorPickerSheet(
           singleLine = true,
           modifier = Modifier.weight(1f),
         )
+        if (onStartEyedropper != null) {
+          FilledTonalButton(onClick = {
+            onDismiss()
+            onStartEyedropper()
+          }) {
+            Icon(Icons.Default.Colorize, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("スポイト")
+          }
+        }
         Box(
           modifier = Modifier
             .size(42.dp)
@@ -896,25 +1100,43 @@ fun ColorPickerSheet(
 @Composable
 fun ExportSheet(
   onDismiss: () -> Unit,
-  onExportPdf: (includeBg: Boolean, includeTapes: Boolean, quality: Int) -> Unit,
+  onExportPdf: (PdfExportOptions) -> Unit,
   onExportPng: (includeBg: Boolean, includeTapes: Boolean) -> Unit,
   onExportMarkdown: () -> Unit,
   onExportBackup: () -> Unit,
-  onSharePdfToDrive: (includeBg: Boolean, includeTapes: Boolean, quality: Int) -> Unit,
+  onSharePdfToDrive: (PdfExportOptions) -> Unit,
   onShareBackupToDrive: () -> Unit,
   onExportEditableInkPdf: () -> Unit = {},
   onMirrorPdfToDriveNow: () -> Unit = {},
+  layers: List<LayerMeta> = emptyList(),
 ) {
   var includeBg by remember { mutableStateOf(true) }
+  var includeTemplateLines by remember { mutableStateOf(true) }
+  var includeDecors by remember { mutableStateOf(true) }
   var includeTapes by remember { mutableStateOf(false) }
+  var includeHighlighters by remember { mutableStateOf(true) }
+  var autoInvertWhiteInk by remember { mutableStateOf(true) }
+  var excludedLayerIds by remember { mutableStateOf(emptySet<String>()) }
   var quality by remember { mutableFloatStateOf(82f) }
+
+  fun buildOptions() = PdfExportOptions(
+    includeBackground = includeBg,
+    includeTemplateLines = includeTemplateLines,
+    includeBackgroundDecors = includeDecors,
+    includeTapes = includeTapes,
+    includeHighlighters = includeHighlighters,
+    excludedLayerIds = excludedLayerIds,
+    autoInvertWhiteInkOnLightPaper = autoInvertWhiteInk,
+    jpegQuality = quality.roundToInt(),
+  )
 
   ModalBottomSheet(onDismissRequest = onDismiss) {
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
         .padding(horizontal = 20.dp, vertical = 12.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
       Text("書き出し ＆ バックアップ", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
@@ -923,8 +1145,47 @@ fun ExportSheet(
         Switch(checked = includeBg, onCheckedChange = { includeBg = it })
       }
       Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("罫線・方眼テンプレを含める", modifier = Modifier.weight(1f))
+        Switch(checked = includeTemplateLines, onCheckedChange = { includeTemplateLines = it })
+      }
+      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("背景デコ・透かしを含める", modifier = Modifier.weight(1f))
+        Switch(checked = includeDecors, onCheckedChange = { includeDecors = it })
+      }
+      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("暗記テープ（隠した状態）を含める", modifier = Modifier.weight(1f))
         Switch(checked = includeTapes, onCheckedChange = { includeTapes = it })
+      }
+      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("蛍光ペンを含める", modifier = Modifier.weight(1f))
+        Switch(checked = includeHighlighters, onCheckedChange = { includeHighlighters = it })
+      }
+      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("白・明色ペンを白紙印刷時に自動黒反転", modifier = Modifier.weight(1f))
+        Switch(checked = autoInvertWhiteInk, onCheckedChange = { autoInvertWhiteInk = it })
+      }
+
+      if (layers.size > 1) {
+        Text("出力するレイヤー", style = MaterialTheme.typography.labelLarge)
+        layers.forEach { layer ->
+          val included = layer.id !in excludedLayerIds
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable {
+                excludedLayerIds = if (included) excludedLayerIds + layer.id else excludedLayerIds - layer.id
+              },
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Checkbox(
+              checked = included,
+              onCheckedChange = { chk ->
+                excludedLayerIds = if (chk) excludedLayerIds - layer.id else excludedLayerIds + layer.id
+              },
+            )
+            Text(layer.name, style = MaterialTheme.typography.bodyMedium)
+          }
+        }
       }
 
       Column {
@@ -934,8 +1195,9 @@ fun ExportSheet(
 
       Button(
         onClick = {
+          val opts = buildOptions()
           onDismiss()
-          onExportPdf(includeBg, includeTapes, quality.roundToInt())
+          onExportPdf(opts)
         },
         modifier = Modifier.fillMaxWidth(),
       ) {
@@ -982,8 +1244,9 @@ fun ExportSheet(
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
         FilledTonalButton(
           onClick = {
+            val opts = buildOptions()
             onDismiss()
-            onSharePdfToDrive(includeBg, includeTapes, quality.roundToInt())
+            onSharePdfToDrive(opts)
           },
           modifier = Modifier.weight(1f),
         ) {
@@ -1029,7 +1292,10 @@ fun PomodoroTimerPill(
   modifier: Modifier = Modifier,
   ambientMode: AmbientSoundMode = AmbientSoundMode.OFF,
   onCycleAmbientMode: () -> Unit = {},
+  onSetDurationMinutes: (Int) -> Unit = { onReset(it) },
 ) {
+  var showPresetPicker by remember { mutableStateOf(false) }
+  var customMinutesInput by remember(state.presetMinutes) { mutableStateOf(state.presetMinutes.toString()) }
   val label = when {
     state.isStopwatchMode -> formatSeconds(state.elapsedStopwatchSeconds)
     state.overtimeSeconds > 0 -> "+${formatSeconds(state.overtimeSeconds)}"
@@ -1052,7 +1318,51 @@ fun PomodoroTimerPill(
       horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
       Icon(Icons.Default.Timer, contentDescription = null, modifier = Modifier.size(16.dp))
-      Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+      Box {
+        Text(
+          text = label,
+          style = MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.Bold,
+          modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { showPresetPicker = true }
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        )
+        DropdownMenu(
+          expanded = showPresetPicker,
+          onDismissRequest = { showPresetPicker = false },
+        ) {
+          listOf(15, 25, 50).forEach { mins ->
+            DropdownMenuItem(
+              text = { Text("${mins}分プリセット") },
+              onClick = {
+                showPresetPicker = false
+                onSetDurationMinutes(mins)
+              },
+            )
+          }
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+          ) {
+            OutlinedTextField(
+              value = customMinutesInput,
+              onValueChange = { if (it.length <= 3 && it.all(Char::isDigit)) customMinutesInput = it },
+              label = { Text("任意(分)") },
+              singleLine = true,
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+              modifier = Modifier.width(86.dp),
+            )
+            TextButton(onClick = {
+              customMinutesInput.toIntOrNull()?.let { m ->
+                showPresetPicker = false
+                onSetDurationMinutes(m)
+              }
+            }) { Text("設定") }
+          }
+        }
+      }
       TextButton(onClick = onToggleMode, modifier = Modifier.heightIn(min = 24.dp)) {
         Text(if (state.isStopwatchMode) "SW" else "TM", style = MaterialTheme.typography.labelSmall)
       }
@@ -1087,12 +1397,24 @@ fun EditTextBoxDialog(
   var fontSize by remember(item.id) { mutableFloatStateOf(item.fontSizeSp) }
   var fontName by remember(item.id) { mutableStateOf(item.customFontFileName) }
   var decorationUnderline by remember(item.id) { mutableStateOf(item.decorationUnderline) }
+  var textColorHex by remember(item.id) { mutableLongStateOf(item.textColorHex) }
+  var bgColorHex by remember(item.id) { mutableLongStateOf(item.backgroundColorHex) }
+  var underlineColorHex by remember(item.id) { mutableLongStateOf(item.underlineColorHex) }
+  var isBold by remember(item.id) { mutableStateOf(item.isBold) }
+  var textAlign by remember(item.id) { mutableIntStateOf(item.textAlign) }
+
+  val textColors = remember { listOf(0xFF1A1C1EL, 0xFF1565C0L, 0xFFC62828L, 0xFF2E7D32L, 0xFF7C3AEDL, 0xFFF8FAFC) }
+  val bgColors = remember { listOf(0x00000000L, 0xFFFEF3C7L, 0xFFE0F2FEL, 0xFFDCFCE7L, 0xFFFCE7F3L, 0xFF1E293BL) }
+  val underlineColors = remember { listOf(0x80FDE047L, 0x8093C5FDL, 0x80FDA4AFL, 0x8086EFACL) }
 
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text("テキストボックス編集") },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
         OutlinedTextField(
           value = text,
           onValueChange = { text = it },
@@ -1102,8 +1424,57 @@ fun EditTextBoxDialog(
         Text("文字サイズ: ${fontSize.roundToInt()}sp")
         Slider(value = fontSize, onValueChange = { fontSize = it }, valueRange = 10f..36f)
         Row(verticalAlignment = Alignment.CenterVertically) {
+          Text("太字 (Bold)", modifier = Modifier.weight(1f))
+          Switch(checked = isBold, onCheckedChange = { isBold = it })
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          listOf(0 to "左揃え", 1 to "中央", 2 to "右揃え").forEach { (idx, lbl) ->
+            FilterChip(selected = textAlign == idx, onClick = { textAlign = idx }, label = { Text(lbl) })
+          }
+        }
+        Text("文字色", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          textColors.forEach { c ->
+            Box(
+              modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(Color(c))
+                .border(if (textColorHex == c) 2.5.dp else 1.dp, if (textColorHex == c) MaterialTheme.colorScheme.primary else Color.Gray, CircleShape)
+                .clickable { textColorHex = c },
+            )
+          }
+        }
+        Text("背景色 (左端=透明)", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          bgColors.forEach { c ->
+            Box(
+              modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(if ((c ushr 24) == 0L) Color.White else Color(c))
+                .border(if (bgColorHex == c) 2.5.dp else 1.dp, if (bgColorHex == c) MaterialTheme.colorScheme.primary else Color.Gray, CircleShape)
+                .clickable { bgColorHex = c },
+            )
+          }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
           Text("蛍光マーカー風下線デコ", modifier = Modifier.weight(1f))
           Switch(checked = decorationUnderline, onCheckedChange = { decorationUnderline = it })
+        }
+        if (decorationUnderline) {
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            underlineColors.forEach { c ->
+              Box(
+                modifier = Modifier
+                  .size(26.dp)
+                  .clip(CircleShape)
+                  .background(Color(c))
+                  .border(if (underlineColorHex == c) 2.5.dp else 1.dp, if (underlineColorHex == c) MaterialTheme.colorScheme.primary else Color.Gray, CircleShape)
+                  .clickable { underlineColorHex = c },
+              )
+            }
+          }
         }
         if (availableFonts.isNotEmpty()) {
           Text("フォント", style = MaterialTheme.typography.labelLarge)
@@ -1136,6 +1507,11 @@ fun EditTextBoxDialog(
               fontSizeSp = fontSize,
               customFontFileName = fontName,
               decorationUnderline = decorationUnderline,
+              textColorHex = textColorHex,
+              backgroundColorHex = bgColorHex,
+              underlineColorHex = underlineColorHex,
+              isBold = isBold,
+              textAlign = textAlign,
             ),
           )
         },
@@ -1159,6 +1535,10 @@ fun EditStickyNoteDialog(
 ) {
   var title by remember(item.id) { mutableStateOf(item.title) }
   var body by remember(item.id) { mutableStateOf(item.body) }
+  var colorHex by remember(item.id) { mutableLongStateOf(item.colorHex) }
+  val stickyColors = remember {
+    listOf(0xFFFFF59DL, 0xFFFCE7F3L, 0xFFE0F2FEL, 0xFFDCFCE7L, 0xFFF3E8FFL, 0xFFFFEDD5L)
+  }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -1167,10 +1547,23 @@ fun EditStickyNoteDialog(
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("タイトル") }, singleLine = true)
         OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("メモ本文") }, minLines = 3)
+        Text("付箋カラー", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          stickyColors.forEach { c ->
+            Box(
+              modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(Color(c))
+                .border(if (colorHex == c) 2.5.dp else 1.dp, if (colorHex == c) MaterialTheme.colorScheme.primary else Color.Gray, CircleShape)
+                .clickable { colorHex = c },
+            )
+          }
+        }
       }
     },
     confirmButton = {
-      TextButton(onClick = { onSave(item.copy(title = title, body = body)) }) { Text("保存") }
+      TextButton(onClick = { onSave(item.copy(title = title, body = body, colorHex = colorHex)) }) { Text("保存") }
     },
     dismissButton = {
       Row {
@@ -1188,6 +1581,7 @@ fun EditTableCellDialog(
   col: Int,
   onDismiss: () -> Unit,
   onSave: (String) -> Unit,
+  onSaveAndNext: ((String) -> Unit)? = null,
 ) {
   var value by remember(row, col, initialValue) { mutableStateOf(initialValue) }
   AlertDialog(
@@ -1197,7 +1591,40 @@ fun EditTableCellDialog(
       OutlinedTextField(value = value, onValueChange = { value = it }, minLines = 2, modifier = Modifier.fillMaxWidth())
     },
     confirmButton = {
-      TextButton(onClick = { onSave(value) }) { Text("反映") }
+      Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (onSaveAndNext != null) {
+          FilledTonalButton(onClick = { onSaveAndNext(value) }) { Text("次のセルへ") }
+        }
+        TextButton(onClick = { onSave(value) }) { Text("反映") }
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("キャンセル") }
+    },
+  )
+}
+
+@Composable
+fun EditTapeLabelDialog(
+  tape: TapeItem,
+  onDismiss: () -> Unit,
+  onSave: (String) -> Unit,
+) {
+  var label by remember(tape.id, tape.label) { mutableStateOf(tape.label) }
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("暗記テープの正解ラベル編集") },
+    text = {
+      OutlinedTextField(
+        value = label,
+        onValueChange = { label = it },
+        label = { Text("正解・ヒントテキスト（復習モードで表示）") },
+        minLines = 2,
+        modifier = Modifier.fillMaxWidth(),
+      )
+    },
+    confirmButton = {
+      TextButton(onClick = { onSave(label) }) { Text("保存") }
     },
     dismissButton = {
       TextButton(onClick = onDismiss) { Text("キャンセル") }

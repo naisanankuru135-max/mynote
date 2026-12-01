@@ -25,6 +25,9 @@ data class DriveBackupFile(
  */
 class DriveUnauthorizedException(message: String) : IOException(message)
 
+class DriveConflictException(val remoteFile: DriveBackupFile) :
+  IOException("Google Drive 上のファイル「${remoteFile.name}」が他端末で更新されています（競合）")
+
 /**
  * Lightweight Google Drive API v3 REST client using an OAuth2 Bearer access token.
  * Stores backups inside a dedicated `MyNote_Backups` folder in the user's Google Drive.
@@ -188,6 +191,8 @@ object GoogleDriveClient {
     fileName: String,
     file: File,
     mimeType: String = "application/pdf",
+    expectedRemoteModifiedTime: String? = null,
+    forceOverwrite: Boolean = true,
   ): Result<DriveBackupFile> = withContext(Dispatchers.IO) {
     val cleanToken = accessToken.trim()
     if (cleanToken.isBlank()) {
@@ -197,6 +202,12 @@ object GoogleDriveClient {
       return@withContext Result.failure(IllegalStateException("アップロードするファイルが見つかりません。"))
     }
     val existing = listBackupFiles(cleanToken).getOrNull()?.firstOrNull { it.name == fileName }
+    if (existing != null && !forceOverwrite &&
+      !expectedRemoteModifiedTime.isNullOrBlank() &&
+      existing.modifiedTime != expectedRemoteModifiedTime
+    ) {
+      return@withContext Result.failure(DriveConflictException(existing))
+    }
     if (existing == null || !isValidDriveFileId(existing.id)) {
       return@withContext uploadBackupFile(
         accessToken = cleanToken,
@@ -266,44 +277,53 @@ object GoogleDriveClient {
       return@withContext Result.failure(IllegalStateException("Google Drive アクセストークンが未設定です。"))
     }
     val folderId = ensureSyncFolder(cleanToken).getOrElse { return@withContext Result.failure(it) }
-    var conn: HttpURLConnection? = null
     try {
       val q = "'$folderId' in parents and trashed=false"
       val encodedQ = URLEncoder.encode(q, "UTF-8")
-      val url = "$DRIVE_FILES_URL?q=$encodedQ&orderBy=modifiedTime%20desc&fields=files(id,name,modifiedTime,size)&pageSize=30"
-      conn = (URL(url).openConnection() as HttpURLConnection).apply {
-        requestMethod = "GET"
-        connectTimeout = 15_000
-        readTimeout = 20_000
-        setRequestProperty("Authorization", "Bearer $cleanToken")
-      }
-      val code = conn.responseCode
-      val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-      val resp = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-      if (code !in 200..299) {
-        return@withContext Result.failure(driveHttpException(resp, code))
-      }
-      val arr = JSONObject(resp).optJSONArray("files") ?: JSONArray()
-      val items = buildList {
-        for (i in 0 until arr.length()) {
-          val obj = arr.optJSONObject(i) ?: continue
-          val id = obj.optString("id")
-          if (!isValidDriveFileId(id)) continue
-          add(
-            DriveBackupFile(
-              id = id,
-              name = obj.optString("name", "backup.zip"),
-              modifiedTime = obj.optString("modifiedTime"),
-              sizeBytes = obj.optString("size").toLongOrNull() ?: 0L,
-            ),
-          )
+      val items = mutableListOf<DriveBackupFile>()
+      var pageToken: String? = null
+      var pages = 0
+      do {
+        var conn: HttpURLConnection? = null
+        try {
+          val tokenParam = if (!pageToken.isNullOrBlank()) "&pageToken=${URLEncoder.encode(pageToken, "UTF-8")}" else ""
+          val url = "$DRIVE_FILES_URL?q=$encodedQ&orderBy=modifiedTime%20desc&fields=nextPageToken,files(id,name,modifiedTime,size)&pageSize=100$tokenParam"
+          conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            setRequestProperty("Authorization", "Bearer $cleanToken")
+          }
+          val code = conn.responseCode
+          val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+          val resp = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+          if (code !in 200..299) {
+            return@withContext Result.failure(driveHttpException(resp, code))
+          }
+          val root = JSONObject(resp)
+          val arr = root.optJSONArray("files") ?: JSONArray()
+          for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id")
+            if (!isValidDriveFileId(id)) continue
+            items.add(
+              DriveBackupFile(
+                id = id,
+                name = obj.optString("name", "backup.zip"),
+                modifiedTime = obj.optString("modifiedTime"),
+                sizeBytes = obj.optString("size").toLongOrNull() ?: 0L,
+              ),
+            )
+          }
+          pageToken = root.optString("nextPageToken").takeIf { it.isNotBlank() }
+          pages++
+        } finally {
+          conn?.disconnect()
         }
-      }
+      } while (!pageToken.isNullOrBlank() && pages < 20)
       Result.success(items)
     } catch (e: Exception) {
       Result.failure(e)
-    } finally {
-      conn?.disconnect()
     }
   }
 
@@ -347,9 +367,23 @@ object GoogleDriveClient {
     }
   }
 
+  suspend fun checkOverwriteConflict(
+    accessToken: String,
+    fileName: String,
+    expectedRemoteModifiedTime: String?,
+  ): DriveBackupFile? {
+    val cleanToken = accessToken.trim()
+    if (cleanToken.isBlank()) return null
+    val remote = listBackupFiles(cleanToken).getOrNull()?.firstOrNull { it.name == fileName } ?: return null
+    if (!expectedRemoteModifiedTime.isNullOrBlank() && remote.modifiedTime == expectedRemoteModifiedTime) {
+      return null
+    }
+    return remote
+  }
+
   /**
    * Lists Google Docs, Google Slides, and PDFs in the user's Drive so they can be imported as
-   * MyNote PDF notebooks.
+   * MyNote PDF notebooks (paginated with nextPageToken; HTTP 401 mapped via [driveHttpException]).
    */
   suspend fun listImportableDocuments(accessToken: String): Result<List<DriveBackupFile>> =
     withContext(Dispatchers.IO) {
@@ -357,45 +391,54 @@ object GoogleDriveClient {
       if (cleanToken.isBlank()) {
         return@withContext Result.failure(IllegalStateException("Google Drive アクセストークンが未設定です。"))
       }
-      var conn: HttpURLConnection? = null
       try {
         val q = "(mimeType='application/pdf' or mimeType='application/vnd.google-apps.document' or mimeType='application/vnd.google-apps.presentation') and trashed=false"
         val encodedQ = URLEncoder.encode(q, "UTF-8")
-        val url = "$DRIVE_FILES_URL?q=$encodedQ&orderBy=modifiedTime%20desc&fields=files(id,name,modifiedTime,size,mimeType)&pageSize=30"
-        conn = (URL(url).openConnection() as HttpURLConnection).apply {
-          requestMethod = "GET"
-          connectTimeout = 15_000
-          readTimeout = 20_000
-          setRequestProperty("Authorization", "Bearer $cleanToken")
-        }
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val resp = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        if (code !in 200..299) {
-          return@withContext Result.failure(RuntimeException(formatDriveError(resp, code)))
-        }
-        val arr = JSONObject(resp).optJSONArray("files") ?: JSONArray()
-        val items = buildList {
-          for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val id = obj.optString("id")
-            if (!isValidDriveFileId(id)) continue
-            add(
-              DriveBackupFile(
-                id = id,
-                name = obj.optString("name", "document.pdf"),
-                modifiedTime = obj.optString("modifiedTime"),
-                sizeBytes = obj.optString("size").toLongOrNull() ?: 0L,
-                mimeType = obj.optString("mimeType", "application/pdf"),
-              ),
-            )
+        val items = mutableListOf<DriveBackupFile>()
+        var pageToken: String? = null
+        var pages = 0
+        do {
+          var conn: HttpURLConnection? = null
+          try {
+            val tokenParam = if (!pageToken.isNullOrBlank()) "&pageToken=${URLEncoder.encode(pageToken, "UTF-8")}" else ""
+            val url = "$DRIVE_FILES_URL?q=$encodedQ&orderBy=modifiedTime%20desc&fields=nextPageToken,files(id,name,modifiedTime,size,mimeType)&pageSize=100$tokenParam"
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+              requestMethod = "GET"
+              connectTimeout = 15_000
+              readTimeout = 20_000
+              setRequestProperty("Authorization", "Bearer $cleanToken")
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val resp = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+              return@withContext Result.failure(driveHttpException(resp, code))
+            }
+            val root = JSONObject(resp)
+            val arr = root.optJSONArray("files") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+              val obj = arr.optJSONObject(i) ?: continue
+              val id = obj.optString("id")
+              if (!isValidDriveFileId(id)) continue
+              items.add(
+                DriveBackupFile(
+                  id = id,
+                  name = obj.optString("name", "document.pdf"),
+                  modifiedTime = obj.optString("modifiedTime"),
+                  sizeBytes = obj.optString("size").toLongOrNull() ?: 0L,
+                  mimeType = obj.optString("mimeType", "application/pdf"),
+                ),
+              )
+            }
+            pageToken = root.optString("nextPageToken").takeIf { it.isNotBlank() }
+            pages++
+          } finally {
+            conn?.disconnect()
           }
-        }
+        } while (!pageToken.isNullOrBlank() && pages < 20)
         Result.success(items)
       } catch (e: Exception) {
         Result.failure(e)
-      } finally {
-        conn?.disconnect()
       }
     }
 

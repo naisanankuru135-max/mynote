@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.automirrored.filled.WrapText
 import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Close
@@ -78,6 +80,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.mynote.app.data.BackgroundDecorItem
 import com.mynote.app.data.EditorEditLayerMode
+import com.mynote.app.data.PageMargin
 import com.mynote.app.data.PageObjects
 import com.mynote.app.data.PdfHyperlinkRect
 import com.mynote.app.data.ShapeItem
@@ -86,9 +89,13 @@ import com.mynote.app.data.StickyNoteItem
 import com.mynote.app.data.TapeItem
 import com.mynote.app.data.TextBoxItem
 import java.io.File
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 data class LaserPoint(
   val worldPos: Offset,
@@ -189,6 +196,35 @@ fun CanvasObjectsOverlay(
   onResizeTextBox: (String, Float) -> Unit = { _, _ -> },
   onDeleteTextBox: (String) -> Unit = {},
   onDeleteStickyNote: (String) -> Unit = {},
+  onResizeStickyNote: (String, Float, Float) -> Unit = { _, _, _ -> },
+  onEditTape: (TapeItem) -> Unit = {},
+  onAddTableRow: (String) -> Unit = {},
+  onRemoveTableRow: (String) -> Unit = {},
+  onAddTableCol: (String) -> Unit = {},
+  onRemoveTableCol: (String) -> Unit = {},
+  onCreateConnector: (String) -> Unit = {},
+  pageMargin: PageMargin = PageMargin(),
+  effectivePageWidthDp: Float = pageWidthDp,
+  effectivePageHeightDp: Float = 1123f,
+  rulerOriginXDp: Float = 0f,
+  rulerAngleDeg: Float = 0f,
+  onMoveRulerDelta: (Float, Float) -> Unit = { _, dy -> onMoveRuler(dy) },
+  onRotateRuler: (Float) -> Unit = {},
+  isProtractorVisible: Boolean = false,
+  protractorCenterDp: Offset = Offset(397f, 450f),
+  protractorAngleDeg: Float = 45f,
+  onMoveProtractor: (Float, Float) -> Unit = { _, _ -> },
+  onRotateProtractor: (Float) -> Unit = {},
+  isCompassVisible: Boolean = false,
+  compassCenterDp: Offset = Offset(397f, 450f),
+  compassRadiusDp: Float = 96f,
+  onMoveCompass: (Float, Float) -> Unit = { _, _ -> },
+  onResizeCompass: (Float) -> Unit = {},
+  onStampCompassCircle: () -> Unit = {},
+  hasCopiedLassoSelection: Boolean = false,
+  onScaleRotateLassoSelection: (Float, Float) -> Unit = { _, _ -> },
+  onCopyLassoSelection: (Boolean) -> Unit = {},
+  onPasteLassoSelection: () -> Unit = {},
 ) {
   @Suppress("UNUSED_EXPRESSION")
   resolveMediaFile
@@ -214,6 +250,13 @@ fun CanvasObjectsOverlay(
   val currentOnMoveLasso by rememberUpdatedState(onMoveLassoSelection)
   val currentOnMoveLassoEnd by rememberUpdatedState(onMoveLassoSelectionEnd)
   val currentOnMoveRuler by rememberUpdatedState(onMoveRuler)
+  val currentOnMoveRulerDelta by rememberUpdatedState(onMoveRulerDelta)
+  val currentOnRotateRuler by rememberUpdatedState(onRotateRuler)
+  val currentOnMoveProtractor by rememberUpdatedState(onMoveProtractor)
+  val currentOnRotateProtractor by rememberUpdatedState(onRotateProtractor)
+  val currentOnMoveCompass by rememberUpdatedState(onMoveCompass)
+  val currentOnResizeCompass by rememberUpdatedState(onResizeCompass)
+  val currentOnScaleRotateLasso by rememberUpdatedState(onScaleRotateLassoSelection)
   val currentOnCommitMove by rememberUpdatedState(onMoveTableEnd)
 
   val dispatchMove: (CanvasObjectKind, String, Float, Float) -> Unit = { kind, id, dx, dy ->
@@ -233,7 +276,7 @@ fun CanvasObjectsOverlay(
       CanvasObjectKind.TABLE -> onResizeTable(id, dw, dh)
       CanvasObjectKind.SHAPE -> onResizeShape(id, dw, dh)
       CanvasObjectKind.TEXT_BOX -> onResizeTextBox(id, dw)
-      CanvasObjectKind.STICKY_NOTE -> Unit
+      CanvasObjectKind.STICKY_NOTE -> onResizeStickyNote(id, dw, dh)
       CanvasObjectKind.TAPE -> onResizeTape(id, dw, dh)
     }
   }
@@ -254,6 +297,7 @@ fun CanvasObjectsOverlay(
       CanvasObjectKind.TEXT_BOX -> objects.textBoxes.firstOrNull { it.id == id }?.let(onEditTextBox)
       CanvasObjectKind.STICKY_NOTE -> objects.stickyNotes.firstOrNull { it.id == id }?.let(onEditStickyNote)
       CanvasObjectKind.SHAPE -> objects.shapes.firstOrNull { it.id == id }?.let(onEditShapeLabel)
+      CanvasObjectKind.TAPE -> objects.tapes.firstOrNull { it.id == id }?.let(onEditTape)
       CanvasObjectKind.TABLE -> onEditTableCell(id, 0, 0)
       else -> Unit
     }
@@ -520,14 +564,15 @@ fun CanvasObjectsOverlay(
       )
     }
 
-    // 5. PDF Hyperlinks (clickable internal page jumps or external URLs)
-    if (pageHyperlinks.isNotEmpty() && (isReadingMode || activeTool == EditorTool.PAN)) {
+    // 5. PDF Hyperlinks (clickable even in PEN mode via finger tap, margin-compensated for R1-20 & C-02)
+    if (pageHyperlinks.isNotEmpty() && activeTool != EditorTool.ERASER && activeTool != EditorTool.LASSO) {
       pageHyperlinks.forEach { link ->
-        val sx = pageWidthDp / link.pageWidthPt.coerceAtLeast(1f)
-        val wx = link.leftPt * sx
-        val wy = link.topPt * sx
+        val sx = effectivePageWidthDp / link.pageWidthPt.coerceAtLeast(1f)
+        val sy = effectivePageHeightDp / link.pageHeightPt.coerceAtLeast(1f)
+        val wx = pageMargin.leftDp + link.leftPt * sx
+        val wy = pageMargin.topDp + link.topPt * sy
         val ww = ((link.rightPt - link.leftPt) * sx).coerceAtLeast(16f)
-        val wh = ((link.bottomPt - link.topPt) * sx).coerceAtLeast(14f)
+        val wh = ((link.bottomPt - link.topPt) * sy).coerceAtLeast(14f)
         val tl = camera.worldToScreenPoint(Offset(wx, wy), density)
         Box(
           modifier = Modifier
@@ -629,12 +674,17 @@ fun CanvasObjectsOverlay(
           onEditPrimary = dispatchEditPrimary,
           onEditTableCell = onEditTableCell,
           onToggleTableTransparent = onToggleTableTransparent,
+          onAddTableRow = onAddTableRow,
+          onRemoveTableRow = onRemoveTableRow,
+          onAddTableCol = onAddTableCol,
+          onRemoveTableCol = onRemoveTableCol,
           onDismiss = { onSelectObject(null) },
+          onCreateConnector = onCreateConnector,
         )
       }
     }
 
-    // 8. Lasso Selection Drag Handle & Extended AI/OCR Action Bar (Spec Items 5, 21, 27, 29)
+    // 8. Lasso Selection Drag, Resize/Rotate Handles & Action Bar (R2-10, R2-11, R4-02)
     if (activeTool == EditorTool.LASSO && selectedStrokeBoundsWorld != null) {
       val tl = camera.worldToScreenPoint(Offset(selectedStrokeBoundsWorld.left, selectedStrokeBoundsWorld.top), density)
       val br = camera.worldToScreenPoint(Offset(selectedStrokeBoundsWorld.right, selectedStrokeBoundsWorld.bottom), density)
@@ -645,6 +695,7 @@ fun CanvasObjectsOverlay(
         modifier = Modifier
           .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
           .size(width = (boxW / density).dp, height = (boxH / density).dp)
+          .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
           .pointerInput(Unit) {
             detectDragGestures(
               onDragEnd = { currentOnMoveLassoEnd() },
@@ -655,7 +706,58 @@ fun CanvasObjectsOverlay(
               },
             )
           },
-      )
+      ) {
+        // Bottom-right Scale Handle (R2-11, R4-02)
+        Surface(
+          shape = CircleShape,
+          color = MaterialTheme.colorScheme.primaryContainer,
+          border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+          modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .offset(x = 10.dp, y = 10.dp)
+            .size(26.dp)
+            .pointerInput(Unit) {
+              detectDragGestures(
+                onDragEnd = { currentOnMoveLassoEnd() },
+                onDragCancel = { currentOnMoveLassoEnd() },
+                onDrag = { change, drag ->
+                  change.consume()
+                  val delta = (drag.x + drag.y) / (2f * currentScale * 120f)
+                  currentOnScaleRotateLasso((1f + delta).coerceIn(0.85f, 1.15f), 0f)
+                },
+              )
+            },
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.OpenInFull, contentDescription = "拡縮", modifier = Modifier.size(14.dp))
+          }
+        }
+        // Top-right Rotate Handle (R2-11, R4-02)
+        Surface(
+          shape = CircleShape,
+          color = MaterialTheme.colorScheme.secondaryContainer,
+          border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.secondary),
+          modifier = Modifier
+            .align(Alignment.TopEnd)
+            .offset(x = 10.dp, y = (-10).dp)
+            .size(26.dp)
+            .pointerInput(Unit) {
+              detectDragGestures(
+                onDragEnd = { currentOnMoveLassoEnd() },
+                onDragCancel = { currentOnMoveLassoEnd() },
+                onDrag = { change, drag ->
+                  change.consume()
+                  val rad = (drag.x / currentScale) * 0.012f
+                  currentOnScaleRotateLasso(1f, rad)
+                },
+              )
+            },
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "回転", modifier = Modifier.size(14.dp))
+          }
+        }
+      }
 
       Surface(
         shape = RoundedCornerShape(18.dp),
@@ -715,8 +817,14 @@ fun CanvasObjectsOverlay(
           IconButton(onClick = onSaveLassoAsStamp, modifier = Modifier.size(32.dp)) {
             Icon(Icons.Default.Star, contentDescription = "マイ図形登録", modifier = Modifier.size(18.dp))
           }
+          IconButton(onClick = { onCopyLassoSelection(false) }, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Default.ContentCopy, contentDescription = "コピー", modifier = Modifier.size(18.dp))
+          }
+          IconButton(onClick = { onCopyLassoSelection(true) }, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Default.Crop, contentDescription = "切り取り", modifier = Modifier.size(18.dp))
+          }
           IconButton(onClick = onDuplicateLassoSelection, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Default.ContentCopy, contentDescription = "複製", modifier = Modifier.size(18.dp))
+            Icon(Icons.Default.Add, contentDescription = "複製", modifier = Modifier.size(18.dp))
           }
           IconButton(onClick = onDeleteLassoSelection, modifier = Modifier.size(32.dp)) {
             Icon(Icons.Default.Delete, contentDescription = "削除", modifier = Modifier.size(18.dp))
@@ -728,35 +836,215 @@ fun CanvasObjectsOverlay(
       }
     }
 
-    // 9. Draggable Straightedge Ruler Overlay (Spec Item 20)
+    if (activeTool == EditorTool.LASSO && selectedStrokeBoundsWorld == null && hasCopiedLassoSelection && !isReadingMode) {
+      Surface(
+        onClick = onPasteLassoSelection,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        shadowElevation = 4.dp,
+        modifier = Modifier
+          .align(Alignment.TopCenter)
+          .padding(top = 132.dp),
+      ) {
+        Text(
+          "コピー範囲をこのページに貼付",
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.onPrimaryContainer,
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+        )
+      }
+    }
+
+    // 9. Rotatable Snap Straightedge Ruler (R1-12)
     if (isRulerVisible && !isReadingMode) {
-      val rulerLeft = camera.worldToScreenPoint(Offset(0f, rulerYDp), density)
+      val rulerPivot = camera.worldToScreenPoint(Offset(rulerOriginXDp + pageWidthDp * 0.5f, rulerYDp), density)
       val rulerW = (pageWidthDp * camera.zoom).dp
+      val rulerWpx = pageWidthDp * scale
       Surface(
         shape = RoundedCornerShape(6.dp),
-        color = Color(0xFFFFF8E1).copy(alpha = 0.88f),
+        color = Color(0xFFFFF8E1).copy(alpha = 0.90f),
         border = BorderStroke(1.5.dp, Color(0xFFB45309)),
         shadowElevation = 4.dp,
         modifier = Modifier
-          .offset { IntOffset(rulerLeft.x.roundToInt(), rulerLeft.y.roundToInt()) }
-          .size(width = rulerW, height = 34.dp)
+          .offset { IntOffset((rulerPivot.x - rulerWpx * 0.5f).roundToInt(), rulerPivot.y.roundToInt()) }
+          .size(width = rulerW, height = 38.dp)
+          .rotate(rulerAngleDeg)
           .pointerInput(Unit) {
-            detectDragGestures { change, drag ->
-              change.consume()
-              currentOnMoveRuler(drag.y / currentScale)
+            detectTransformGestures { _, pan, _, rotation ->
+              currentOnMoveRulerDelta(pan.x / currentScale, pan.y / currentScale)
+              if (rotation != 0f) {
+                currentOnRotateRuler(rotation)
+              }
+            }
+          },
+      ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+          Canvas(modifier = Modifier.fillMaxSize()) {
+            val step = 12.dp.toPx()
+            var x = step
+            var idx = 1
+            while (x < size.width) {
+              val h = if (idx % 5 == 0) 14.dp.toPx() else 7.dp.toPx()
+              drawLine(Color(0xFF78350F), Offset(x, 0f), Offset(x, h), strokeWidth = 1.5f)
+              x += step
+              idx++
+            }
+          }
+          Surface(
+            color = Color(0xFF78350F),
+            shape = RoundedCornerShape(6.dp),
+            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 6.dp),
+          ) {
+            Text(
+              "${rulerAngleDeg.roundToInt()}° (スナップON)",
+              color = Color.White,
+              style = MaterialTheme.typography.labelSmall,
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+          }
+        }
+      }
+    }
+
+    // 10. Interactive Protractor Overlay (R4-03)
+    if (isProtractorVisible && !isReadingMode) {
+      val centerScreen = camera.worldToScreenPoint(protractorCenterDp, density)
+      val sizeDp = 210f
+      val sizePx = sizeDp * density
+      Box(
+        modifier = Modifier
+          .offset { IntOffset((centerScreen.x - sizePx * 0.5f).roundToInt(), (centerScreen.y - sizePx * 0.5f).roundToInt()) }
+          .size(sizeDp.dp)
+          .pointerInput(Unit) {
+            detectTransformGestures { _, pan, _, rotation ->
+              currentOnMoveProtractor(pan.x / currentScale, pan.y / currentScale)
+              if (rotation != 0f) currentOnRotateProtractor(rotation)
             }
           },
       ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-          val step = 12.dp.toPx()
-          var x = step
-          var idx = 1
-          while (x < size.width) {
-            val h = if (idx % 5 == 0) 14.dp.toPx() else 7.dp.toPx()
-            drawLine(Color(0xFF78350F), Offset(x, 0f), Offset(x, h), strokeWidth = 1.5f)
-            x += step
-            idx++
+          val cx = size.width * 0.5f
+          val cy = size.height * 0.5f
+          val r = size.minDimension * 0.44f
+          drawArc(
+            color = Color(0xFFE0F2FE).copy(alpha = 0.72f),
+            startAngle = 180f,
+            sweepAngle = 180f,
+            useCenter = true,
+            topLeft = Offset(cx - r, cy - r),
+            size = Size(r * 2f, r * 2f),
+          )
+          drawArc(
+            color = Color(0xFF0284C7),
+            startAngle = 180f,
+            sweepAngle = 180f,
+            useCenter = true,
+            topLeft = Offset(cx - r, cy - r),
+            size = Size(r * 2f, r * 2f),
+            style = ComposeStroke(width = 2.dp.toPx()),
+          )
+          for (deg in 0..180 step 15) {
+            val rad = Math.toRadians((180 + deg).toDouble())
+            val inner = if (deg % 45 == 0) r * 0.78f else r * 0.88f
+            drawLine(
+              color = Color(0xFF0369A1),
+              start = Offset((cx + inner * cos(rad)).toFloat(), (cy + inner * sin(rad)).toFloat()),
+              end = Offset((cx + r * cos(rad)).toFloat(), (cy + r * sin(rad)).toFloat()),
+              strokeWidth = if (deg % 45 == 0) 2f else 1.2f,
+            )
           }
+          val rayRad = Math.toRadians((-protractorAngleDeg).toDouble())
+          drawLine(
+            color = Color(0xFFDC2626),
+            start = Offset(cx, cy),
+            end = Offset((cx + r * 1.08f * cos(rayRad)).toFloat(), (cy + r * 1.08f * sin(rayRad)).toFloat()),
+            strokeWidth = 2.5.dp.toPx(),
+          )
+        }
+        Surface(
+          shape = RoundedCornerShape(8.dp),
+          color = Color(0xFF0369A1),
+          modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp),
+        ) {
+          Text(
+            "分度器 ${protractorAngleDeg.roundToInt()}°",
+            color = Color.White,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier
+              .clickable { currentOnRotateProtractor(15f) }
+              .padding(horizontal = 8.dp, vertical = 2.dp),
+          )
+        }
+      }
+    }
+
+    // 11. Interactive Compass Overlay for Circle/Arc Drafting (R4-03)
+    if (isCompassVisible && !isReadingMode) {
+      val centerScreen = camera.worldToScreenPoint(compassCenterDp, density)
+      val rPx = (compassRadiusDp * scale).coerceAtLeast(24f * density)
+      Box(
+        modifier = Modifier
+          .offset { IntOffset((centerScreen.x - rPx).roundToInt(), (centerScreen.y - rPx).roundToInt()) }
+          .size((rPx * 2f / density).dp),
+      ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+          val cx = size.width * 0.5f
+          val cy = size.height * 0.5f
+          val radius = size.minDimension * 0.5f
+          drawCircle(
+            color = Color(0xFF7C3AED),
+            radius = radius,
+            center = Offset(cx, cy),
+            style = ComposeStroke(
+              width = 2.dp.toPx(),
+              pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f),
+            ),
+          )
+          drawCircle(color = Color(0xFF7C3AED), radius = 5.dp.toPx(), center = Offset(cx, cy))
+          drawLine(Color(0xFF7C3AED), Offset(cx, cy), Offset(size.width, cy), strokeWidth = 1.5.dp.toPx())
+        }
+        // Center drag pivot
+        Box(
+          modifier = Modifier
+            .align(Alignment.Center)
+            .size(32.dp)
+            .pointerInput(Unit) {
+              detectDragGestures { change, drag ->
+                change.consume()
+                currentOnMoveCompass(drag.x / currentScale, drag.y / currentScale)
+              }
+            },
+        )
+        // Right radius resize knob
+        Surface(
+          shape = CircleShape,
+          color = Color(0xFF7C3AED),
+          modifier = Modifier
+            .align(Alignment.CenterEnd)
+            .size(24.dp)
+            .pointerInput(Unit) {
+              detectDragGestures { change, drag ->
+                change.consume()
+                currentOnResizeCompass(drag.x / currentScale)
+              }
+            },
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.OpenInFull, contentDescription = "半径変更", tint = Color.White, modifier = Modifier.size(13.dp))
+          }
+        }
+        Surface(
+          onClick = onStampCompassCircle,
+          shape = RoundedCornerShape(10.dp),
+          color = Color(0xFF7C3AED),
+          modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+          Text(
+            "コンパス作図 (R=${compassRadiusDp.roundToInt()}dp)",
+            color = Color.White,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+          )
         }
       }
     }

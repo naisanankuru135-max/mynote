@@ -1,13 +1,34 @@
 package com.mynote.app
 
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
+import com.mynote.app.data.BiometricUnlockHelper
 import com.mynote.app.data.COVER_COLOR_PRESETS
 import com.mynote.app.data.FileNotebookRepository
 import com.mynote.app.data.ImageItem
@@ -21,14 +42,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
+private data class PendingLockedOpen(
+  val notebookId: String,
+  val title: String,
+  val pinHash: String?,
+)
+
 @Composable
 fun MainNavigation(
   incomingAction: IncomingAppAction? = null,
   onConsumeIncomingAction: () -> Unit = {},
 ) {
   val context = LocalContext.current.applicationContext
+  val uiContext = LocalContext.current
   val repository = remember(context) { FileNotebookRepository.getInstance(context) }
   val backStack = rememberNavBackStack(Main)
+  var pendingLockedOpen by remember { mutableStateOf<PendingLockedOpen?>(null) }
 
   LaunchedEffect(incomingAction) {
     val action = incomingAction ?: return@LaunchedEffect
@@ -43,7 +72,17 @@ fun MainNavigation(
         backStack.add(Editor(created.id))
       }
       is IncomingAppAction.OpenNotebook -> {
-        backStack.add(Editor(action.notebookId))
+        val doc = repository.loadNotebookDocument(action.notebookId)
+        val settings = repository.loadSettings()
+        if (doc?.meta?.isLocked == true && (settings.pinHashSha256 != null || BiometricUnlockHelper.canAuthenticate(uiContext))) {
+          pendingLockedOpen = PendingLockedOpen(
+            notebookId = action.notebookId,
+            title = doc.meta.title,
+            pinHash = settings.pinHashSha256,
+          )
+        } else if (doc != null) {
+          backStack.add(Editor(action.notebookId))
+        }
       }
       is IncomingAppAction.ImportPdf -> {
         val meta = repository.importPdfNotebook(context, action.uri, title = "共有PDFノート")
@@ -103,6 +142,86 @@ fun MainNavigation(
       }
     }
     onConsumeIncomingAction()
+  }
+
+  pendingLockedOpen?.let { locked ->
+    var pinInput by remember(locked.notebookId) { mutableStateOf("") }
+    var pinError by remember(locked.notebookId) { mutableStateOf<String?>(null) }
+    val canBio = remember(uiContext) { BiometricUnlockHelper.canAuthenticate(uiContext) }
+
+    LaunchedEffect(locked.notebookId) {
+      if (canBio) {
+        BiometricUnlockHelper.promptUnlock(
+          context = uiContext,
+          title = "「${locked.title}」を開く",
+          onSuccess = {
+            pendingLockedOpen = null
+            backStack.add(Editor(locked.notebookId))
+          },
+          onFallbackOrError = { err -> if (!err.isNullOrBlank()) pinError = err },
+        )
+      }
+    }
+
+    AlertDialog(
+      onDismissRequest = { pendingLockedOpen = null },
+      title = { Text("ロックされたノートを開く") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text("「${locked.title}」はロックされています。本人確認を行ってください。")
+          if (locked.pinHash != null) {
+            OutlinedTextField(
+              value = pinInput,
+              onValueChange = { pinInput = it; pinError = null },
+              label = { Text("PINコード") },
+              visualTransformation = PasswordVisualTransformation(),
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth(),
+            )
+          }
+          if (canBio) {
+            FilledTonalButton(
+              onClick = {
+                BiometricUnlockHelper.promptUnlock(
+                  context = uiContext,
+                  title = "「${locked.title}」を開く",
+                  onSuccess = {
+                    pendingLockedOpen = null
+                    backStack.add(Editor(locked.notebookId))
+                  },
+                  onFallbackOrError = { err -> if (!err.isNullOrBlank()) pinError = err },
+                )
+              },
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Icon(Icons.Default.Fingerprint, contentDescription = null)
+              Spacer(Modifier.width(6.dp))
+              Text("生体認証（指紋・顔）で開く")
+            }
+          }
+          pinError?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+          }
+        }
+      },
+      confirmButton = {
+        if (locked.pinHash != null) {
+          TextButton(
+            onClick = {
+              if (FileNotebookRepository.verifyPin(pinInput, locked.pinHash)) {
+                pendingLockedOpen = null
+                backStack.add(Editor(locked.notebookId))
+              } else {
+                pinError = "PINが正しくありません"
+              }
+            },
+          ) { Text("開く") }
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { pendingLockedOpen = null }) { Text("キャンセル") }
+      },
+    )
   }
 
   NavDisplay(

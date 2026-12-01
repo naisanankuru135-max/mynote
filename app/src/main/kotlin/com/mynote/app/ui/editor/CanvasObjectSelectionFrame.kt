@@ -68,7 +68,12 @@ fun CanvasObjectSelectionFrame(
   onEditPrimary: (CanvasObjectKind, String) -> Unit,
   onEditTableCell: (tableId: String, row: Int, col: Int) -> Unit,
   onToggleTableTransparent: (String) -> Unit,
+  onAddTableRow: (String) -> Unit = {},
+  onRemoveTableRow: (String) -> Unit = {},
+  onAddTableCol: (String) -> Unit = {},
+  onRemoveTableCol: (String) -> Unit = {},
   onDismiss: () -> Unit,
+  onCreateConnector: (String) -> Unit = {},
 ) {
   val scale = camera.zoom * density
   val currentScale by rememberUpdatedState(scale)
@@ -140,7 +145,8 @@ fun CanvasObjectSelectionFrame(
                 } else if (
                   activeHit.kind == CanvasObjectKind.TEXT_BOX ||
                   activeHit.kind == CanvasObjectKind.STICKY_NOTE ||
-                  activeHit.kind == CanvasObjectKind.SHAPE
+                  activeHit.kind == CanvasObjectKind.SHAPE ||
+                  activeHit.kind == CanvasObjectKind.TAPE
                 ) {
                   currentOnEditPrimary(activeHit.kind, activeHit.id)
                 }
@@ -261,17 +267,58 @@ fun CanvasObjectSelectionFrame(
           Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
           Text(" セル", style = MaterialTheme.typography.labelSmall)
         }
+        TextButton(
+          onClick = { onAddTableRow(tableItem.id) },
+          contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+        ) {
+          Text("+行", style = MaterialTheme.typography.labelSmall)
+        }
+        TextButton(
+          onClick = { onRemoveTableRow(tableItem.id) },
+          enabled = tableItem.rows > 1,
+          contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+        ) {
+          Text("-行", style = MaterialTheme.typography.labelSmall)
+        }
+        TextButton(
+          onClick = { onAddTableCol(tableItem.id) },
+          contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+        ) {
+          Text("+列", style = MaterialTheme.typography.labelSmall)
+        }
+        TextButton(
+          onClick = { onRemoveTableCol(tableItem.id) },
+          enabled = tableItem.cols > 1,
+          contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+        ) {
+          Text("-列", style = MaterialTheme.typography.labelSmall)
+        }
       } else if (
         hit.kind == CanvasObjectKind.TEXT_BOX ||
         hit.kind == CanvasObjectKind.STICKY_NOTE ||
-        hit.kind == CanvasObjectKind.SHAPE
+        hit.kind == CanvasObjectKind.SHAPE ||
+        hit.kind == CanvasObjectKind.TAPE
       ) {
         TextButton(
           onClick = { onEditPrimary(hit.kind, hit.id) },
           contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
         ) {
           Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
-          Text(" 編集", style = MaterialTheme.typography.labelSmall)
+          Text(
+            if (hit.kind == CanvasObjectKind.TAPE) " ラベル" else " 編集",
+            style = MaterialTheme.typography.labelSmall,
+          )
+        }
+        if (hit.kind == CanvasObjectKind.SHAPE) {
+          val isConn = objects.shapes.firstOrNull { it.id == hit.id }?.isConnector == true
+          if (!isConn) {
+            TextButton(
+              onClick = { onCreateConnector(hit.id) },
+              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+              Text("接続", style = MaterialTheme.typography.labelSmall)
+            }
+          }
         }
       }
 

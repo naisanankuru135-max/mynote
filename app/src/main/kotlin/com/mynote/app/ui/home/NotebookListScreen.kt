@@ -119,6 +119,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -212,6 +213,7 @@ fun NotebookListScreen(
   var deleteFolderTarget by remember { mutableStateOf<NotebookFolder?>(null) }
   var singleMoveNotebookTarget by remember { mutableStateOf<NotebookMeta?>(null) }
   var showBatchMoveDialog by remember { mutableStateOf(false) }
+  var showBatchTagDialog by remember { mutableStateOf(false) }
   var pendingPinAction by remember { mutableStateOf<PendingPinAction?>(null) }
   var pendingPermanentDeleteTarget by remember { mutableStateOf<NotebookMeta?>(null) }
   var showEmptyTrashConfirm by remember { mutableStateOf(false) }
@@ -293,6 +295,19 @@ fun NotebookListScreen(
       val out = context.contentResolver.openOutputStream(uri)
       if (out != null) {
         viewModel.exportAllBackups(out)
+      } else {
+        viewModel.reportStatus("出力先を開けませんでした")
+      }
+    }
+  }
+
+  val bulkPdfExportLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.CreateDocument("application/zip"),
+  ) { uri ->
+    if (uri != null) {
+      val out = context.contentResolver.openOutputStream(uri)
+      if (out != null) {
+        viewModel.bulkExportSelectedPdfsToZip(context, out)
       } else {
         viewModel.reportStatus("出力先を開けませんでした")
       }
@@ -757,6 +772,7 @@ fun NotebookListScreen(
                   meta = meta,
                   folderName = folderName,
                   coverImageFile = meta.coverImageFileName?.let { repository.getMediaFile(meta.id, it) },
+                  onLoadFirstPagePreview = { m -> viewModel.loadFirstPagePreviewBitmap(m) },
                   inTrash = uiState.filter == NotebookFilter.TRASH,
                   isSelectionMode = uiState.isSelectionMode,
                   isSelected = isSelected,
@@ -765,7 +781,9 @@ fun NotebookListScreen(
                     if (uiState.filter != NotebookFilter.TRASH) {
                       if (uiState.isSelectionMode) {
                         viewModel.toggleNotebookSelection(meta.id)
-                      } else if (meta.isLocked && uiState.settings.pinHashSha256 != null) {
+                      } else if (meta.isLocked &&
+                        (uiState.settings.pinHashSha256 != null || com.mynote.app.data.BiometricUnlockHelper.canAuthenticate(context))
+                      ) {
                         pendingPinAction = PendingPinAction.Open(meta)
                       } else {
                         onOpenNotebook(meta.id)
@@ -824,23 +842,46 @@ fun NotebookListScreen(
           shadowElevation = 8.dp,
         ) {
           Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier
+              .horizontalScroll(rememberScrollState())
+              .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
           ) {
             Text(
-              text = "${uiState.selectedNotebookIds.size}件選択中",
+              text = "${uiState.selectedNotebookIds.size}件",
               style = MaterialTheme.typography.titleSmall,
               fontWeight = FontWeight.Bold,
-              modifier = Modifier.weight(1f),
             )
             Button(
               enabled = uiState.selectedNotebookIds.isNotEmpty(),
               onClick = { showBatchMoveDialog = true },
             ) {
-              Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
+              Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(4.dp))
-              Text("フォルダへ")
+              Text("フォルダ")
+            }
+            OutlinedButton(
+              enabled = uiState.selectedNotebookIds.isNotEmpty(),
+              onClick = { showBatchTagDialog = true },
+            ) {
+              Icon(Icons.AutoMirrored.Filled.Label, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("タグ")
+            }
+            OutlinedButton(
+              enabled = uiState.selectedNotebookIds.isNotEmpty(),
+              onClick = { bulkPdfExportLauncher.launch("mynote_selected_pdfs.zip") },
+            ) {
+              Text("PDF書出")
+            }
+            OutlinedButton(
+              enabled = uiState.selectedNotebookIds.isNotEmpty(),
+              onClick = viewModel::bulkMoveSelectedToTrash,
+            ) {
+              Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("ゴミ箱")
             }
             TextButton(onClick = viewModel::clearSelection) {
               Text("完了")
@@ -849,6 +890,32 @@ fun NotebookListScreen(
         }
       }
     }
+  }
+
+  if (showBatchTagDialog) {
+    var batchTagInput by remember { mutableStateOf("") }
+    AlertDialog(
+      onDismissRequest = { showBatchTagDialog = false },
+      title = { Text("${uiState.selectedNotebookIds.size}件に一括タグ付け") },
+      text = {
+        OutlinedTextField(
+          value = batchTagInput,
+          onValueChange = { batchTagInput = it },
+          label = { Text("タグ（カンマ区切り）") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+      },
+      confirmButton = {
+        TextButton(onClick = {
+          showBatchTagDialog = false
+          viewModel.bulkAddTagToSelected(batchTagInput)
+        }) { Text("追加") }
+      },
+      dismissButton = {
+        TextButton(onClick = { showBatchTagDialog = false }) { Text("キャンセル") }
+      },
+    )
   }
 
   if (showCreateDialog) {
@@ -1140,6 +1207,14 @@ fun NotebookListScreen(
       title = "${action.titlePrefix}: ${action.notebook.title}",
       confirmLabel = action.confirmLabel,
       onDismiss = { pendingPinAction = null },
+      onBiometricSuccess = {
+        pendingPinAction = null
+        when (action) {
+          is PendingPinAction.Open -> onOpenNotebook(action.notebook.id)
+          is PendingPinAction.Unlock -> viewModel.toggleLock(action.notebook.id)
+          is PendingPinAction.MoveToTrash -> viewModel.moveToTrash(action.notebook.id)
+        }
+      },
       onVerify = { pin ->
         if (viewModel.verifyPinAsync(pin)) {
           pendingPinAction = null
@@ -1314,6 +1389,7 @@ private fun NotebookCard(
   meta: NotebookMeta,
   folderName: String?,
   coverImageFile: File?,
+  onLoadFirstPagePreview: suspend (NotebookMeta) -> android.graphics.Bitmap? = { null },
   inTrash: Boolean,
   isSelectionMode: Boolean,
   isSelected: Boolean,
@@ -1338,8 +1414,12 @@ private fun NotebookCard(
     initialValue = coverImageFile?.let { f -> UiBitmapCache.getCached("file:${f.absolutePath}:${f.lastModified()}") },
     coverImageFile?.absolutePath,
     coverImageFile?.lastModified(),
+    meta.id,
+    meta.coverStyle,
+    meta.updatedAtMs,
   ) {
     value = coverImageFile?.let { UiBitmapCache.loadFileBitmap(it) }
+      ?: if (meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) onLoadFirstPagePreview(meta)?.asImageBitmap() else null
   }
 
   ElevatedCard(
@@ -1365,7 +1445,11 @@ private fun NotebookCard(
           .fillMaxWidth()
           .height(if (compactRow) 62.dp else 96.dp)
           .background(
-            if (meta.coverStyle == CoverStyle.CRAFT) Color(0xFFC8A97E) else Color(meta.coverColorHex),
+            when (meta.coverStyle) {
+              CoverStyle.CRAFT -> Color(0xFFC8A97E)
+              CoverStyle.FIRST_PAGE_THUMBNAIL -> Color(meta.paperBackgroundColorHex)
+              else -> Color(meta.coverColorHex)
+            },
           ),
       ) {
         val currentCoverBmp = coverBmp
@@ -1376,6 +1460,15 @@ private fun NotebookCard(
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
           )
+        } else if (meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) {
+          Canvas(modifier = Modifier.fillMaxSize()) {
+            val step = 12.dp.toPx()
+            var y = step
+            while (y < size.height) {
+              drawLine(Color(0xFF94A3B8).copy(alpha = 0.35f), Offset(0f, y), Offset(size.width, y))
+              y += step
+            }
+          }
         } else {
           // Subtle tactile book spine & right-edge page stack accent (Item 17)
           Box(
@@ -2565,12 +2658,16 @@ private fun PinUnlockDialog(
   title: String,
   confirmLabel: String,
   onDismiss: () -> Unit,
+  onBiometricSuccess: () -> Unit = {},
   onVerify: suspend (String) -> Boolean,
 ) {
+  val context = LocalContext.current
   val scope = rememberCoroutineScope()
   var pin by remember { mutableStateOf("") }
   var error by remember { mutableStateOf(false) }
+  var bioError by remember { mutableStateOf<String?>(null) }
   var isVerifying by remember { mutableStateOf(false) }
+  val canBio = remember(context) { com.mynote.app.data.BiometricUnlockHelper.canAuthenticate(context) }
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -2591,6 +2688,24 @@ private fun PinUnlockDialog(
           singleLine = true,
           modifier = Modifier.fillMaxWidth(),
         )
+        if (canBio) {
+          FilledTonalButton(
+            onClick = {
+              com.mynote.app.data.BiometricUnlockHelper.promptUnlock(
+                context = context,
+                title = title,
+                onSuccess = onBiometricSuccess,
+                onFallbackOrError = { msg -> bioError = msg },
+              )
+            },
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text("指紋・顔認証で解除")
+          }
+        }
+        bioError?.let {
+          Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+        }
         if (error) {
           Text("PINが一致しません", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
         }

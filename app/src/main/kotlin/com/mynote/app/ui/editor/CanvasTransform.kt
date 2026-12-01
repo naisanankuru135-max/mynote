@@ -92,6 +92,10 @@ data class CanvasCamera(
     centroid: Offset,
     panDelta: Offset,
     zoomChange: Float,
+    leftHandedMode: Boolean = false,
+    viewportWidthPx: Float = 0f,
+    pageWidthDp: Float = 0f,
+    density: Float = 0f,
   ): CanvasCamera {
     if (!zoomChange.isFinite() || zoomChange <= 0f ||
       !centroid.x.isFinite() || !centroid.y.isFinite() ||
@@ -101,8 +105,15 @@ data class CanvasCamera(
     }
     val nextZoom = (zoom * zoomChange).coerceIn(MIN_ZOOM, MAX_ZOOM)
     val effectiveRatio = nextZoom / zoom
-    val nextPanX = centroid.x - (centroid.x - panX) * effectiveRatio + panDelta.x
+    var nextPanX = centroid.x - (centroid.x - panX) * effectiveRatio + panDelta.x
     val nextPanY = centroid.y - (centroid.y - panY) * effectiveRatio + panDelta.y
+    if (leftHandedMode && viewportWidthPx > 0f && pageWidthDp > 0f && density > 0f) {
+      // Allow left-handed users zoomed in on the left margin to pan freely up to the center of the viewport
+      // without snapping back rightwards.
+      val maxLeftPan = viewportWidthPx * 0.75f
+      val minRightPan = -(pageWidthDp * density * nextZoom) + viewportWidthPx * 0.25f
+      nextPanX = nextPanX.coerceIn(minOf(minRightPan, maxLeftPan), maxLeftPan)
+    }
     return CanvasCamera(
       zoom = nextZoom,
       panX = nextPanX,

@@ -1,14 +1,16 @@
 package com.mynote.app.ui.editor
 
+import com.mynote.app.data.DocumentBlock
 import com.mynote.app.data.LayerMeta
 import com.mynote.app.data.PageMargin
+import com.mynote.app.data.PageMeta
 import com.mynote.app.data.PageObjects
 import com.mynote.app.data.TimedStroke
 
 /**
  * Full-page Undo/Redo snapshot capturing all layer strokes, structured objects,
- * and page margins so multi-layer actions (such as Vertical Space insertion and
- * margin adjustments) can be cleanly undone and redone.
+ * page metadata (template, background, rotation, margins), and optional document blocks
+ * so multi-layer, page style, and document actions can be cleanly undone and redone.
  */
 data class PageUndoSnapshot(
   val pageId: String,
@@ -17,6 +19,8 @@ data class PageUndoSnapshot(
   val layerStrokes: Map<String, List<TimedStroke>>,
   val pageObjects: PageObjects,
   val pageMargin: PageMargin,
+  val pageMeta: PageMeta? = null,
+  val documentBlocks: List<DocumentBlock>? = null,
 )
 
 data class DeletedLayerBackup(

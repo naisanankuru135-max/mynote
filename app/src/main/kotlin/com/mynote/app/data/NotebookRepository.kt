@@ -139,6 +139,8 @@ interface NotebookRepository {
   fun getPdfSourceFile(notebookId: String, fileName: String): File
   fun getAudioFile(notebookId: String, fileName: String): File
   fun getMediaFile(notebookId: String, fileName: String): File
+  fun getSharedPresetMediaFile(fileName: String): File
+  fun resolveMediaFile(notebookId: String, fileName: String): File
   fun getFontDir(): File
 
   suspend fun loadPenBox(): List<PenSlot>
@@ -157,6 +159,9 @@ interface NotebookRepository {
   suspend fun loadDueFsrsTapes(nowMs: Long = System.currentTimeMillis()): List<DueTapeItem>
   suspend fun gradeTapeReview(notebookId: String, pageId: String, tapeId: String, remembered: Boolean)
   suspend fun collectCrossNotebookSnippets(query: String, maxSnippets: Int = 24): List<CrossNotebookSnippet>
+  suspend fun findMatchingNotebookIds(query: String): Set<String> = emptySet()
+  suspend fun savePdfTextIndex(notebookId: String, pageTexts: Map<Int, String>) {}
+  suspend fun loadOrBuildPdfTextIndex(notebookId: String): Map<Int, String> = emptyMap()
   suspend fun loadClipboardHistory(): List<ClipboardEntry>
   suspend fun pushClipboardEntry(text: String)
   suspend fun loadStudyStats(): List<DailyStudyMetric>
@@ -216,8 +221,12 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   private val clipboardFile: File get() = File(rootDir, "clipboard_history.json")
   private val studyStatsFile: File get() = File(rootDir, "study_stats.json")
   private val settingsFile: File get() = File(rootDir, "settings.json")
-  private val secretStorage: SecretStorage by lazy { SecretStorage(File(rootDir, "secrets.bin")) }
-  private val driveTokenStorage: SecretStorage by lazy { SecretStorage(File(rootDir, "drive_token.bin")) }
+  private val secretStorage: SecretStorage by lazy {
+    SecretStorage(File(rootDir, "secrets.bin"), "mynote_secrets_aes_gcm_v1")
+  }
+  private val driveTokenStorage: SecretStorage by lazy {
+    SecretStorage(File(rootDir, "drive_token.bin"), "mynote_drive_token_aes_gcm_v1")
+  }
   @Volatile private var lastAutoBackupAttemptMs: Long = 0L
 
   override suspend fun refreshNotebooks() {
@@ -225,6 +234,8 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       ioMutex.withLock {
         ensureRoot()
         Triple(readIndexLocked(), readFoldersLocked(), readSettingsLocked())
+      }.also {
+        runCatching { MediaGarbageCollector.pruneWorkspaceGarbage(rootDir, appContext?.cacheDir) }
       }
     }
     publishIndex(loaded)
@@ -349,10 +360,13 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         coverColorHex = coverColorHex,
         folderId = folderId,
       )
-      val doc = NotebookDocument(meta = meta, pages = pages)
+      val outlineBookmarks = PdfAdvancedHelper.extractOutlineBookmarks(targetPdf)
+      val extractedTexts = PdfAdvancedHelper.extractPageTexts(targetPdf)
+      val doc = NotebookDocument(meta = meta, pages = pages, bookmarks = outlineBookmarks)
       val updatedList = ioMutex.withLock {
         ensureRoot()
         writeDocumentLocked(doc)
+        writePdfTextIndexLocked(notebookId, extractedTexts)
         val current = readIndexLocked().filterNot { it.id == meta.id } + meta
         writeIndexLocked(current)
         current
@@ -434,10 +448,13 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       coverColorHex = coverColorHex,
       folderId = folderId,
     )
-    val doc = NotebookDocument(meta = meta, pages = pages)
+    val outlineBookmarks = PdfAdvancedHelper.extractOutlineBookmarks(targetPdf)
+    val extractedTexts = PdfAdvancedHelper.extractPageTexts(targetPdf)
+    val doc = NotebookDocument(meta = meta, pages = pages, bookmarks = outlineBookmarks)
     val updatedList = ioMutex.withLock {
       ensureRoot()
       writeDocumentLocked(doc)
+      writePdfTextIndexLocked(notebookId, extractedTexts)
       val current = readIndexLocked().filterNot { it.id == meta.id } + meta
       writeIndexLocked(current)
       current
@@ -805,8 +822,9 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
               val srcSpecificPdf = getPdfSourceFile(srcNotebookId, srcPage.pdfSourceFileName)
               if (srcSpecificPdf.exists()) {
                 anyPdf = true
-                pagePdfSourceName = srcPage.pdfSourceFileName
-                val dstSpecific = File(destDir, srcPage.pdfSourceFileName)
+                val uniquePdfName = "${srcNotebookId.take(8)}_${File(srcPage.pdfSourceFileName).name}"
+                pagePdfSourceName = uniquePdfName
+                val dstSpecific = File(destDir, uniquePdfName)
                 if (!dstSpecific.exists()) srcSpecificPdf.copyTo(dstSpecific, overwrite = true)
               }
             } else if (srcDefaultPdf.exists()) {
@@ -833,10 +851,18 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
             val objs = runCatching { json.decodeFromString<PageObjects>(srcObjsFile.readText()) }.getOrNull()
             if (objs != null) {
               objs.images.forEach { img ->
-                val srcMedia = getMediaFile(srcNotebookId, img.fileName)
+                val srcMedia = resolveMediaFile(srcNotebookId, img.fileName)
                 if (srcMedia.exists()) {
                   val dstMedia = getMediaFile(destId, img.fileName)
                   srcMedia.copyTo(dstMedia, overwrite = true)
+                }
+              }
+              objs.backgroundDecors.forEach { decor ->
+                val fn = decor.fileName ?: return@forEach
+                val srcDecor = resolveMediaFile(srcNotebookId, fn)
+                if (srcDecor.exists()) {
+                  val dstDecor = getMediaFile(destId, fn)
+                  srcDecor.copyTo(dstDecor, overwrite = true)
                 }
               }
             }
@@ -912,6 +938,23 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     return File(File(File(notebooksDir, notebookId), "media"), safeName).also {
       it.parentFile?.mkdirs()
     }
+  }
+
+  override fun getSharedPresetMediaFile(fileName: String): File {
+    val safeName = File(fileName).name
+    require(safeName.isNotBlank() && safeName != "." && safeName != "..") {
+      "Invalid shared preset media file name: $fileName"
+    }
+    return File(File(rootDir, "shared_presets"), safeName).also {
+      it.parentFile?.mkdirs()
+    }
+  }
+
+  override fun resolveMediaFile(notebookId: String, fileName: String): File {
+    val local = getMediaFile(notebookId, fileName)
+    if (local.exists()) return local
+    val shared = getSharedPresetMediaFile(fileName)
+    return if (shared.exists()) shared else local
   }
 
   override fun getFontDir(): File = fontsDir.also { if (!it.exists()) it.mkdirs() }
@@ -1076,31 +1119,115 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     }
   }
 
+  override suspend fun savePdfTextIndex(notebookId: String, pageTexts: Map<Int, String>) = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      ensureRoot()
+      writePdfTextIndexLocked(notebookId, pageTexts)
+    }
+  }
+
+  override suspend fun loadOrBuildPdfTextIndex(notebookId: String): Map<Int, String> = withContext(Dispatchers.IO) {
+    val existing = ioMutex.withLock { readPdfTextIndexLocked(notebookId) }
+    if (existing != null) return@withContext existing
+    val pdfFile = getPdfFile(notebookId)
+    if (!pdfFile.exists()) return@withContext emptyMap()
+    val extracted = PdfAdvancedHelper.extractPageTexts(pdfFile)
+    ioMutex.withLock { writePdfTextIndexLocked(notebookId, extracted) }
+    extracted
+  }
+
+  override suspend fun findMatchingNotebookIds(query: String): Set<String> = withContext(Dispatchers.IO) {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) return@withContext emptySet()
+    val tokens = tokenizeSearchQuery(trimmed)
+    val metas = ioMutex.withLock {
+      ensureRoot()
+      readIndexLocked().filter { it.deletedAtMs == null && !it.isLocked }
+    }
+    val matches = HashSet<String>()
+    for (meta in metas) {
+      if (meta.title.contains(trimmed, ignoreCase = true) ||
+        meta.tags.any { it.contains(trimmed, ignoreCase = true) }
+      ) {
+        matches.add(meta.id)
+        continue
+      }
+      val doc = ioMutex.withLock { readDocumentLocked(meta.id) } ?: continue
+      if (doc.documentBlocks.any { it.text.contains(trimmed, ignoreCase = true) || tokens.any { tk -> it.text.contains(tk, ignoreCase = true) } }) {
+        matches.add(meta.id)
+        continue
+      }
+      var matchedInPages = false
+      for (page in doc.pages) {
+        if (page.recognizedHandwritingText.contains(trimmed, ignoreCase = true) ||
+          tokens.any { tk -> page.recognizedHandwritingText.contains(tk, ignoreCase = true) }
+        ) {
+          matchedInPages = true
+          break
+        }
+        val objsFile = objectsFile(meta.id, page.id)
+        if (objsFile.exists()) {
+          val rawObjs = runCatching { objsFile.readText() }.getOrDefault("")
+          if (rawObjs.contains(trimmed, ignoreCase = true) || tokens.any { tk -> rawObjs.contains(tk, ignoreCase = true) }) {
+            matchedInPages = true
+            break
+          }
+        }
+      }
+      if (!matchedInPages && meta.hasPdf) {
+        val pdfIndex = loadOrBuildPdfTextIndex(meta.id)
+        if (pdfIndex.values.any { pageText ->
+            pageText.contains(trimmed, ignoreCase = true) || tokens.any { tk -> pageText.contains(tk, ignoreCase = true) }
+          }
+        ) {
+          matchedInPages = true
+        }
+      }
+      if (matchedInPages) {
+        matches.add(meta.id)
+      }
+    }
+    matches
+  }
+
   override suspend fun collectCrossNotebookSnippets(
     query: String,
     maxSnippets: Int,
   ): List<CrossNotebookSnippet> = withContext(Dispatchers.IO) {
-    val keywords = query.lowercase()
-      .split(Regex("[\\s、。,．,.?!？!「」()（）]+"))
-      .map { it.trim() }
-      .filter { it.length >= 2 }
-    ioMutex.withLock {
+    val cleanQuery = query.trim()
+    val tokens = tokenizeSearchQuery(cleanQuery)
+    val active = ioMutex.withLock {
       ensureRoot()
+      readIndexLocked().filter { it.deletedAtMs == null && !it.isLocked }
+    }
+    // Preload or lazily index cached PDF texts for active PDF notebooks before scoring
+    val pdfTextsByNotebook = HashMap<String, Map<Int, String>>()
+    for (meta in active) {
+      if (meta.hasPdf) {
+        pdfTextsByNotebook[meta.id] = loadOrBuildPdfTextIndex(meta.id)
+      }
+    }
+
+    ioMutex.withLock {
       val scored = mutableListOf<Pair<Int, CrossNotebookSnippet>>()
-      val active = readIndexLocked().filter { it.deletedAtMs == null && !it.isLocked }
       for (meta in active) {
         val doc = readDocumentLocked(meta.id) ?: continue
+        val pdfTexts = pdfTextsByNotebook[meta.id].orEmpty()
         if (doc.documentBlocks.isNotEmpty()) {
           val docText = doc.documentBlocks.joinToString("\n") { it.text }.trim()
           if (docText.isNotEmpty()) {
-            val score = keywords.count { kw -> docText.contains(kw, ignoreCase = true) || meta.title.contains(kw, ignoreCase = true) }
-            scored.add(score to CrossNotebookSnippet(meta.id, meta.title, 0, docText.take(600)))
+            val score = scoreSearchMatch(docText, meta.title, cleanQuery, tokens)
+            scored.add(score to CrossNotebookSnippet(meta.id, meta.title, 0, extractCenteredSnippet(docText, tokens, 600)))
           }
         }
         doc.pages.forEachIndexed { idx, page ->
           val sb = StringBuilder()
           if (page.recognizedHandwritingText.isNotBlank()) {
             sb.append(page.recognizedHandwritingText).append('\n')
+          }
+          val pdfPageText = page.pdfPageIndex?.let { pdfTexts[it] }.orEmpty()
+          if (pdfPageText.isNotBlank()) {
+            sb.append(pdfPageText).append('\n')
           }
           val objsFile = objectsFile(meta.id, page.id)
           if (objsFile.exists()) {
@@ -1118,14 +1245,19 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
           }
           val text = sb.toString().trim()
           if (text.isNotEmpty()) {
-            val score = keywords.count { kw -> text.contains(kw, ignoreCase = true) || meta.title.contains(kw, ignoreCase = true) }
-            scored.add(score to CrossNotebookSnippet(meta.id, meta.title, idx, text.take(500)))
+            val score = scoreSearchMatch(text, meta.title, cleanQuery, tokens)
+            scored.add(score to CrossNotebookSnippet(meta.id, meta.title, idx, extractCenteredSnippet(text, tokens, 500)))
           }
         }
       }
-      scored.sortedByDescending { it.first }
-        .take(maxSnippets)
-        .map { it.second }
+      val sorted = scored.sortedByDescending { it.first }
+      val positiveHits = sorted.filter { it.first > 0 }
+      val selected = if (positiveHits.isNotEmpty() || tokens.isEmpty()) {
+        (if (positiveHits.isNotEmpty()) positiveHits else sorted).take(maxSnippets)
+      } else {
+        sorted.take(minOf(4, maxSnippets))
+      }
+      selected.map { it.second }
     }
   }
 
@@ -1679,6 +1811,23 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   private fun layerFile(notebookId: String, pageId: String, layerId: String): File =
     File(File(File(File(notebooksDir, notebookId), "pages"), pageId), "layers/$layerId.json")
 
+  private fun pdfTextIndexFile(notebookId: String): File =
+    File(File(notebooksDir, notebookId), "pdf_text_index.json")
+
+  private fun readPdfTextIndexLocked(notebookId: String): Map<Int, String>? {
+    val file = pdfTextIndexFile(notebookId)
+    if (!file.exists()) return null
+    return runCatching {
+      val rawMap = json.decodeFromString<Map<String, String>>(file.readText())
+      rawMap.entries.mapNotNull { (k, v) -> k.toIntOrNull()?.let { it to v } }.toMap()
+    }.getOrNull()
+  }
+
+  private fun writePdfTextIndexLocked(notebookId: String, pageTexts: Map<Int, String>) {
+    val stringKeyed = pageTexts.entries.associate { (k, v) -> k.toString() to v }
+    atomicWrite(pdfTextIndexFile(notebookId), json.encodeToString(stringKeyed))
+  }
+
   private fun objectsFile(notebookId: String, pageId: String): File =
     File(File(File(File(notebooksDir, notebookId), "pages"), pageId), "objects.json")
 
@@ -1699,6 +1848,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       .sortedByDescending { it.deletedAtMs }
     _notebooks.value = active
     _trashedNotebooks.value = trashed
+    appContext?.let { com.mynote.app.widget.MyNoteHomeWidgetProvider.requestUpdate(it) }
   }
 
   companion object {
@@ -1713,6 +1863,82 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
 
     internal const val MAX_ZIP_ENTRIES = 2_000
     internal const val MAX_ZIP_UNCOMPRESSED_BYTES = 512L * 1024L * 1024L
+
+    /**
+     * Generates multilingual search tokens supporting English/word tokens, CJK character 2-grams,
+     * and single CJK Kanji characters (`R1-05`).
+     */
+    fun tokenizeSearchQuery(query: String): List<String> {
+      val clean = query.trim().lowercase()
+      if (clean.isEmpty()) return emptyList()
+      val out = LinkedHashSet<String>()
+      val segments = clean.split(Regex("[\\s、。,．,.?!？!「」『』()（）/\\-:;]+"))
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+      for (seg in segments) {
+        if (seg.length >= 2) {
+          out.add(seg)
+        }
+        val hasCjk = seg.any { it.code in 0x3040..0x30FF || it.code in 0x4E00..0x9FFF }
+        if (hasCjk) {
+          for (ch in seg) {
+            if (ch.code in 0x4E00..0x9FFF) {
+              out.add(ch.toString())
+            }
+          }
+          if (seg.length >= 2) {
+            for (i in 0 until seg.length - 1) {
+              val bigram = seg.substring(i, i + 2)
+              if (bigram.none { it.isWhitespace() }) {
+                out.add(bigram)
+              }
+            }
+          }
+        }
+      }
+      return out.take(40)
+    }
+
+    private fun scoreSearchMatch(
+      body: String,
+      title: String,
+      fullQuery: String,
+      tokens: List<String>,
+    ): Int {
+      if (tokens.isEmpty() && fullQuery.isEmpty()) return 0
+      var score = 0
+      if (fullQuery.length >= 2 && (body.contains(fullQuery, ignoreCase = true) || title.contains(fullQuery, ignoreCase = true))) {
+        score += 5
+      }
+      for (tk in tokens) {
+        val inBody = body.contains(tk, ignoreCase = true)
+        val inTitle = title.contains(tk, ignoreCase = true)
+        if (inBody) score += 2
+        if (inTitle) score += 1
+      }
+      return score
+    }
+
+    private fun extractCenteredSnippet(
+      text: String,
+      tokens: List<String>,
+      maxLen: Int,
+    ): String {
+      if (text.length <= maxLen) return text
+      var firstHit = -1
+      for (tk in tokens) {
+        val idx = text.indexOf(tk, ignoreCase = true)
+        if (idx >= 0 && (firstHit < 0 || idx < firstHit)) {
+          firstHit = idx
+        }
+      }
+      if (firstHit < 0) return text.take(maxLen)
+      val start = (firstHit - maxLen / 4).coerceAtLeast(0)
+      val end = (start + maxLen).coerceAtMost(text.length)
+      val adjStart = (end - maxLen).coerceAtLeast(0)
+      val slice = text.substring(adjStart, end)
+      return if (adjStart > 0) "…$slice" else slice
+    }
     private const val PBKDF2_PREFIX = "pbkdf2"
     private const val PBKDF2_ITERATIONS = 100_000
     private const val PBKDF2_KEY_BITS = 256
