@@ -5,7 +5,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -45,6 +44,7 @@ import androidx.compose.ui.util.fastForEach
 import androidx.core.graphics.withSave
 import androidx.ink.authoring.compose.InProgressStrokes
 import androidx.ink.brush.Brush
+import androidx.ink.brush.InputToolType
 import androidx.ink.brush.StockBrushes
 import androidx.ink.geometry.Intersection.intersects
 import androidx.ink.geometry.MutableVec
@@ -207,6 +207,8 @@ fun DrawingSurface(
   val currentOnPdfTextTap by rememberUpdatedState(onPdfTextTap)
   val currentOnPointerDownOnCanvas by rememberUpdatedState(onPointerDownOnCanvas)
   val currentActiveToolState by rememberUpdatedState(activeTool)
+  val currentActiveLayerLocked by rememberUpdatedState(activeLayerLocked)
+  val currentOnStrokesFinished by rememberUpdatedState(onStrokesFinished)
 
   Box(
     modifier = modifier
@@ -349,208 +351,13 @@ fun DrawingSurface(
         ?.timestampMs
     }
 
-    Box(
-      modifier = Modifier
-        .fillMaxSize()
-        .pointerInput(Unit) {
-          awaitEachGesture {
-            var maxTouchPointers = 0
-            var hadNonTouchPointer = false
-            var totalMovement = 0f
-            val startTime = System.currentTimeMillis()
-            var erasingWithStylus = false
-            var lassoingWithStylus = false
-            var lassoingWithFinger = false
-            var panningWithStylus = false
-            var firedStylusOneShot = false
-            var hoverHandledPress = false
-            var firstTouchScreenPos: Offset? = null
-
-            while (true) {
-              val event = awaitPointerEvent(PointerEventPass.Initial)
-              val pressedChanges = event.changes.filter { it.pressed }
-              val pressedCount = pressedChanges.size
-              val touchChanges = pressedChanges.filter { it.type == PointerType.Touch }
-              val stylusOrEraserActive = pressedChanges.any {
-                it.type == PointerType.Stylus || it.type == PointerType.Eraser
-              }
-              if (pressedChanges.any { it.type != PointerType.Touch }) {
-                hadNonTouchPointer = true
-              }
-              if (!stylusOrEraserActive && touchChanges.size > maxTouchPointers) {
-                maxTouchPointers = touchChanges.size
-              }
-              if (firstTouchScreenPos == null && touchChanges.size == 1) {
-                firstTouchScreenPos = touchChanges.first().position
-              }
-
-              // Track hover cursor in PEN mode when Stylus hovers
-              val hoverStylus = event.changes.firstOrNull { !it.pressed && it.type == PointerType.Stylus }
-              when (event.type) {
-                PointerEventType.Move, PointerEventType.Enter -> {
-                  if (hoverStylus != null && currentActiveToolState == EditorTool.PEN) {
-                    hoverScreenPos = hoverStylus.position
-                  }
-                }
-                PointerEventType.Exit -> hoverScreenPos = null
-                PointerEventType.Press -> if (!hoverHandledPress) {
-                  hoverHandledPress = true
-                  hoverScreenPos = null
-                }
-                else -> Unit
-              }
-
-              // 1. Generic Android Stylus tail eraser & barrel button actions (C-11)
-              val physicalEraser = pressedChanges.firstOrNull { it.type == PointerType.Eraser }
-              val stylusPtr = pressedChanges.firstOrNull { it.type == PointerType.Stylus }
-              val stylusBtnAct: StylusButtonAction? = when {
-                physicalEraser != null -> StylusButtonAction.ERASER
-                stylusPtr != null && event.buttons.isSecondaryPressed -> currentStylusSecondaryAct
-                stylusPtr != null && event.buttons.isTertiaryPressed -> currentStylusPrimaryAct
-                else -> null
-              }
-              val activeStylusChange = physicalEraser ?: stylusPtr
-              if (stylusBtnAct != null && activeStylusChange != null) {
-                when (stylusBtnAct) {
-                  StylusButtonAction.ERASER -> {
-                    if (!erasingWithStylus) {
-                      erasingWithStylus = true
-                      currentOnEraseStart()
-                    }
-                    currentOnEraseDrag(activeStylusChange.position.x, activeStylusChange.position.y)
-                    activeStylusChange.consume()
-                  }
-                  StylusButtonAction.LASSO -> {
-                    val wp = currentCamera.screenToWorldPoint(activeStylusChange.position, density)
-                    if (!lassoingWithStylus) {
-                      lassoingWithStylus = true
-                      currentOnLassoStart(wp)
-                    } else {
-                      currentOnLassoDrag(wp)
-                    }
-                    activeStylusChange.consume()
-                  }
-                  StylusButtonAction.PAN -> {
-                    panningWithStylus = true
-                    if (!currentCanvasLocked) {
-                      val pan = activeStylusChange.position - activeStylusChange.previousPosition
-                      if (pan != Offset.Zero) {
-                        currentOnCameraTransform(activeStylusChange.position, pan, 1f)
-                      }
-                    }
-                    activeStylusChange.consume()
-                  }
-                  StylusButtonAction.UNDO, StylusButtonAction.SWITCH_PEN -> {
-                    if (!firedStylusOneShot) {
-                      firedStylusOneShot = true
-                      currentOnStylusButtonAct(stylusBtnAct)
-                    }
-                    activeStylusChange.consume()
-                  }
-                  StylusButtonAction.NONE -> Unit
-                }
-              }
-
-              // 2. Unified 2+ finger zoom/pan/tap across ALL tools (R2-08, C-03, C-16)
-              if (!stylusOrEraserActive && touchChanges.size >= 2) {
-                val count = touchChanges.size.toFloat()
-                var currSum = Offset.Zero
-                var prevSum = Offset.Zero
-                touchChanges.forEach { c ->
-                  currSum += c.position
-                  prevSum += c.previousPosition
-                }
-                val centroid = currSum / count
-                val prevCentroid = prevSum / count
-                val pan = centroid - prevCentroid
-                val rawZoom = if (!currentZoomLocked && !currentCanvasLocked) {
-                  var currDist = 0f
-                  var prevDist = 0f
-                  touchChanges.forEach { c ->
-                    currDist += (c.position - centroid).getDistance()
-                    prevDist += (c.previousPosition - prevCentroid).getDistance()
-                  }
-                  if (prevDist > 1f && currDist > 1f) currDist / prevDist else 1f
-                } else {
-                  1f
-                }
-                totalMovement += abs(pan.x) + abs(pan.y) + abs(1f - rawZoom) * 100f
-                if (!currentCanvasLocked && (pan != Offset.Zero || rawZoom != 1f)) {
-                  currentOnCameraTransform(centroid, pan, rawZoom)
-                }
-                touchChanges.forEach { it.consume() }
-              } else if (!stylusOrEraserActive && touchChanges.size == 1 && !activeLayerLocked) {
-                val tc = touchChanges.first()
-                val tool = currentActiveToolState
-                val effectiveFingerMode = when {
-                  tool == EditorTool.ERASER && currentStylusOnly -> FingerTouchMode.PAN
-                  tool == EditorTool.PEN && currentStylusOnly && currentFingerMode == FingerTouchMode.DRAW -> FingerTouchMode.PAN
-                  tool == EditorTool.PEN -> currentFingerMode
-                  else -> FingerTouchMode.DRAW
-                }
-                when {
-                  tool == EditorTool.PEN && effectiveFingerMode == FingerTouchMode.LASSO -> {
-                    val wp = currentCamera.screenToWorldPoint(tc.position, density)
-                    if (!lassoingWithFinger) {
-                      lassoingWithFinger = true
-                      currentOnLassoStart(wp)
-                    } else {
-                      currentOnLassoDrag(wp)
-                    }
-                    tc.consume()
-                  }
-                  tool == EditorTool.PEN && effectiveFingerMode == FingerTouchMode.NONE -> {
-                    tc.consume()
-                  }
-                  (tool == EditorTool.PEN || tool == EditorTool.ERASER) && effectiveFingerMode == FingerTouchMode.PAN -> {
-                    val pan = tc.position - tc.previousPosition
-                    totalMovement += abs(pan.x) + abs(pan.y)
-                    if (!currentCanvasLocked && pan != Offset.Zero) {
-                      currentOnCameraTransform(tc.position, pan, 1f)
-                    }
-                    tc.consume()
-                  }
-                }
-              }
-
-              if (pressedCount == 0) {
-                if (erasingWithStylus) {
-                  erasingWithStylus = false
-                  currentOnEraseEnd()
-                }
-                if (lassoingWithStylus) {
-                  lassoingWithStylus = false
-                  currentOnLassoEnd()
-                }
-                if (lassoingWithFinger) {
-                  lassoingWithFinger = false
-                  currentOnLassoEnd()
-                }
-                panningWithStylus = false
-                firedStylusOneShot = false
-                val elapsed = System.currentTimeMillis() - startTime
-                if (!hadNonTouchPointer && elapsed < 350L && totalMovement < 25f) {
-                  if (maxTouchPointers == 2) currentOnTwoFingerTap()
-                  else if (maxTouchPointers >= 3) currentOnThreeFingerTap()
-                  else if (currentTapSeekActive && maxTouchPointers == 1) {
-                    val lastPos = firstTouchScreenPos ?: event.changes.firstOrNull()?.position
-                    if (lastPos != null) {
-                      findAudioSeekStrokeTimestamp(lastPos)?.let { currentOnTapSeek(it) }
-                    }
-                  }
-                }
-                break
-              }
-            }
-          }
-        },
-    ) {
+    // Layer 2a: Active tool input surface (Sibling 1)
     when (activeTool) {
       EditorTool.PAN -> {
         Box(
           modifier = Modifier
             .fillMaxSize()
-            .pointerInput(currentCanvasLocked, currentZoomLocked) {
+            .pointerInput(Unit) {
               detectDragGestures { change, dragAmount ->
                 if (!currentCanvasLocked) {
                   currentOnCameraTransform(change.position, dragAmount, 1f)
@@ -698,13 +505,235 @@ fun DrawingSurface(
           pointerEventToWorldTransform = screenToWorldComposeMatrix,
           strokeToWorldTransform = identityComposeMatrix,
           onStrokesFinished = { newStrokes ->
-            pendingStrokes = pendingStrokes + newStrokes
-            onStrokesFinished(newStrokes)
+            val allowFingerDrawing = !currentStylusOnly && currentFingerMode == FingerTouchMode.DRAW
+            val accepted = if (allowFingerDrawing) {
+              newStrokes
+            } else {
+              newStrokes.filter { it.inputs.getToolType() != InputToolType.TOUCH }
+            }
+            if (accepted.isNotEmpty()) {
+              pendingStrokes = pendingStrokes + accepted
+              currentOnStrokesFinished(accepted)
+            }
           },
         )
       }
     }
-    }
+
+    // Layer 2b: Gesture & stylus-button observer overlay (Sibling 2, passes through unpressed stylus)
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .pointerInputWithSiblingFallthrough {
+          awaitPointerEventScope {
+            while (true) {
+              val event = awaitPointerEvent(PointerEventPass.Main)
+              val hoverStylus = event.changes.firstOrNull { !it.pressed && it.type == PointerType.Stylus }
+              when (event.type) {
+                PointerEventType.Move, PointerEventType.Enter -> {
+                  if (hoverStylus != null && currentActiveToolState == EditorTool.PEN) {
+                    hoverScreenPos = hoverStylus.position
+                  }
+                }
+                PointerEventType.Exit, PointerEventType.Press -> hoverScreenPos = null
+                else -> Unit
+              }
+            }
+          }
+        }
+        .pointerInputWithSiblingFallthrough {
+          awaitEachGesture {
+            var maxTouchPointers = 0
+            var hadNonTouchPointer = false
+            var totalMovement = 0f
+            var gestureStarted = false
+            var startTime = 0L
+            var erasingWithStylus = false
+            var lassoingWithStylus = false
+            var lassoingWithFinger = false
+            var panningWithStylus = false
+            var firedStylusOneShot = false
+            var firstTouchScreenPos: Offset? = null
+
+            while (true) {
+              val event = awaitPointerEvent(PointerEventPass.Initial)
+              val pressedChanges = event.changes.filter { it.pressed }
+              val pressedCount = pressedChanges.size
+              if (!gestureStarted) {
+                if (pressedCount == 0) continue
+                gestureStarted = true
+                startTime = System.currentTimeMillis()
+              }
+              val touchChanges = pressedChanges.filter { it.type == PointerType.Touch }
+              val stylusOrEraserActive = pressedChanges.any {
+                it.type == PointerType.Stylus || it.type == PointerType.Eraser
+              }
+              if (pressedChanges.any { it.type != PointerType.Touch }) {
+                hadNonTouchPointer = true
+              }
+              if (!stylusOrEraserActive && touchChanges.size > maxTouchPointers) {
+                maxTouchPointers = touchChanges.size
+              }
+              if (firstTouchScreenPos == null && touchChanges.size == 1) {
+                firstTouchScreenPos = touchChanges.first().position
+              }
+
+              // 1. Generic Android Stylus tail eraser & barrel button actions (C-11)
+              // Stylus events without pressed barrel buttons are never consumed so InProgressStrokes receives them directly.
+              val physicalEraser = pressedChanges.firstOrNull { it.type == PointerType.Eraser }
+              val stylusPtr = pressedChanges.firstOrNull { it.type == PointerType.Stylus }
+              val stylusBtnAct: StylusButtonAction? = when {
+                physicalEraser != null -> StylusButtonAction.ERASER
+                stylusPtr != null && event.buttons.isSecondaryPressed -> currentStylusSecondaryAct
+                stylusPtr != null && event.buttons.isTertiaryPressed -> currentStylusPrimaryAct
+                else -> null
+              }
+              val activeStylusChange = physicalEraser ?: stylusPtr
+              if (stylusBtnAct != null && stylusBtnAct != StylusButtonAction.NONE && activeStylusChange != null) {
+                when (stylusBtnAct) {
+                  StylusButtonAction.ERASER -> {
+                    if (!erasingWithStylus) {
+                      erasingWithStylus = true
+                      currentOnEraseStart()
+                    }
+                    currentOnEraseDrag(activeStylusChange.position.x, activeStylusChange.position.y)
+                    activeStylusChange.consume()
+                  }
+                  StylusButtonAction.LASSO -> {
+                    val wp = currentCamera.screenToWorldPoint(activeStylusChange.position, density)
+                    if (!lassoingWithStylus) {
+                      lassoingWithStylus = true
+                      currentOnLassoStart(wp)
+                    } else {
+                      currentOnLassoDrag(wp)
+                    }
+                    activeStylusChange.consume()
+                  }
+                  StylusButtonAction.PAN -> {
+                    panningWithStylus = true
+                    if (!currentCanvasLocked) {
+                      val pan = activeStylusChange.position - activeStylusChange.previousPosition
+                      if (pan != Offset.Zero) {
+                        currentOnCameraTransform(activeStylusChange.position, pan, 1f)
+                      }
+                    }
+                    activeStylusChange.consume()
+                  }
+                  StylusButtonAction.UNDO, StylusButtonAction.SWITCH_PEN -> {
+                    if (!firedStylusOneShot) {
+                      firedStylusOneShot = true
+                      currentOnStylusButtonAct(stylusBtnAct)
+                    }
+                    activeStylusChange.consume()
+                  }
+                  StylusButtonAction.NONE -> Unit
+                }
+              }
+
+              // Palm rejection while stylus or physical eraser is down (consumes touch only, never stylus)
+              if (stylusOrEraserActive &&
+                touchChanges.isNotEmpty() &&
+                (currentStylusOnly || currentFingerMode != FingerTouchMode.DRAW)
+              ) {
+                touchChanges.forEach { it.consume() }
+              }
+
+              // 2. Unified 2+ finger zoom/pan/tap across ALL tools (R2-08, C-03, C-16)
+              if (!stylusOrEraserActive && touchChanges.size >= 2) {
+                val count = touchChanges.size.toFloat()
+                var currSum = Offset.Zero
+                var prevSum = Offset.Zero
+                touchChanges.forEach { c ->
+                  currSum += c.position
+                  prevSum += c.previousPosition
+                }
+                val centroid = currSum / count
+                val prevCentroid = prevSum / count
+                val pan = centroid - prevCentroid
+                val rawZoom = if (!currentZoomLocked && !currentCanvasLocked) {
+                  var currDist = 0f
+                  var prevDist = 0f
+                  touchChanges.forEach { c ->
+                    currDist += (c.position - centroid).getDistance()
+                    prevDist += (c.previousPosition - prevCentroid).getDistance()
+                  }
+                  if (prevDist > 1f && currDist > 1f) currDist / prevDist else 1f
+                } else {
+                  1f
+                }
+                totalMovement += abs(pan.x) + abs(pan.y) + abs(1f - rawZoom) * 100f
+                if (!currentCanvasLocked && (pan != Offset.Zero || rawZoom != 1f)) {
+                  currentOnCameraTransform(centroid, pan, rawZoom)
+                }
+                touchChanges.forEach { it.consume() }
+              } else if (!stylusOrEraserActive && touchChanges.size == 1) {
+                val tc = touchChanges.first()
+                val tool = currentActiveToolState
+                val effectiveFingerMode = when {
+                  tool == EditorTool.ERASER && currentStylusOnly -> FingerTouchMode.PAN
+                  tool == EditorTool.PEN && currentStylusOnly && currentFingerMode == FingerTouchMode.DRAW -> FingerTouchMode.PAN
+                  tool == EditorTool.PEN -> currentFingerMode
+                  else -> FingerTouchMode.DRAW
+                }
+                when {
+                  tool == EditorTool.PEN && effectiveFingerMode == FingerTouchMode.LASSO -> {
+                    if (!currentActiveLayerLocked) {
+                      val wp = currentCamera.screenToWorldPoint(tc.position, density)
+                      if (!lassoingWithFinger) {
+                        lassoingWithFinger = true
+                        currentOnLassoStart(wp)
+                      } else {
+                        currentOnLassoDrag(wp)
+                      }
+                    }
+                    tc.consume()
+                  }
+                  tool == EditorTool.PEN && effectiveFingerMode == FingerTouchMode.NONE -> {
+                    tc.consume()
+                  }
+                  (tool == EditorTool.PEN || tool == EditorTool.ERASER) && effectiveFingerMode == FingerTouchMode.PAN -> {
+                    val pan = tc.position - tc.previousPosition
+                    totalMovement += abs(pan.x) + abs(pan.y)
+                    if (!currentCanvasLocked && pan != Offset.Zero) {
+                      currentOnCameraTransform(tc.position, pan, 1f)
+                    }
+                    tc.consume()
+                  }
+                }
+              }
+
+              if (pressedCount == 0) {
+                if (erasingWithStylus) {
+                  erasingWithStylus = false
+                  currentOnEraseEnd()
+                }
+                if (lassoingWithStylus) {
+                  lassoingWithStylus = false
+                  currentOnLassoEnd()
+                }
+                if (lassoingWithFinger) {
+                  lassoingWithFinger = false
+                  currentOnLassoEnd()
+                }
+                panningWithStylus = false
+                firedStylusOneShot = false
+                val elapsed = System.currentTimeMillis() - startTime
+                if (!hadNonTouchPointer && elapsed < 350L && totalMovement < 25f) {
+                  if (maxTouchPointers == 2) currentOnTwoFingerTap()
+                  else if (maxTouchPointers >= 3) currentOnThreeFingerTap()
+                  else if (currentTapSeekActive && maxTouchPointers == 1) {
+                    val lastPos = firstTouchScreenPos ?: event.changes.firstOrNull()?.position
+                    if (lastPos != null) {
+                      findAudioSeekStrokeTimestamp(lastPos)?.let { currentOnTapSeek(it) }
+                    }
+                  }
+                }
+                break
+              }
+            }
+          }
+        },
+    )
   }
 }
 

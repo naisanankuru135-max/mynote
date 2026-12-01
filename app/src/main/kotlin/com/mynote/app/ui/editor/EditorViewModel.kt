@@ -281,6 +281,10 @@ class EditorViewModel(
 
   private var previousErasePoint: MutableVec? = null
   private var eraseWorkingStrokes: List<TimedStroke>? = null
+  private var secondaryErasePageId: String? = null
+  private var secondaryEraseLayerId: String? = null
+  private var secondaryErasePrevPoint: MutableVec? = null
+  private var secondaryEraseWorkingStrokes: List<TimedStroke>? = null
   private val eraserPaddingPx = 42f
 
   private var shapeStartWorld: Offset? = null
@@ -1012,6 +1016,13 @@ class EditorViewModel(
           )
         }
       }
+    } else if (mode == PageLayoutMode.FOUR_PAGE_GRID) {
+      val meta = state.meta ?: return
+      val gridStart = (state.currentPageIndex / 4) * 4
+      val gridEnd = (gridStart + 3).coerceAtMost(state.pages.lastIndex)
+      if (gridStart <= gridEnd) {
+        loadStripRangeAsync(meta, state.pages, gridStart..gridEnd)
+      }
     }
   }
 
@@ -1178,7 +1189,12 @@ class EditorViewModel(
       return
     }
     val targetPage = _uiState.value.pages.getOrNull(targetPageIndex) ?: return
-    val layerId = targetPage.layers.firstOrNull()?.id ?: return
+    val preferredLayerId = _uiState.value.activeLayerId
+    val layer = targetPage.layers.firstOrNull { it.id == preferredLayerId }
+      ?: targetPage.layers.firstOrNull()
+      ?: return
+    if (layer.isLocked) return
+    val layerId = layer.id
     viewModelScope.launch {
       val existing = _uiState.value.stripLayerStrokes[targetPage.id]?.get(layerId)
         ?: repository.loadLayerStrokes(notebookId, targetPage.id, layerId)
@@ -1191,6 +1207,338 @@ class EditorViewModel(
       }
       persistLayer(targetPage.id, layerId, nextList)
     }
+  }
+
+  fun startEraseForPage(targetPageIndex: Int) {
+    val state = _uiState.value
+    val targetPage = state.pages.getOrNull(targetPageIndex) ?: return
+    val layer = targetPage.layers.firstOrNull { it.id == state.activeLayerId }
+      ?: targetPage.layers.firstOrNull()
+      ?: return
+    if (layer.isLocked) return
+    secondaryErasePageId = targetPage.id
+    secondaryEraseLayerId = layer.id
+    secondaryErasePrevPoint = null
+    secondaryEraseWorkingStrokes = if (state.currentPage?.id == targetPage.id) {
+      state.layerStrokes[layer.id]
+    } else {
+      state.stripLayerStrokes[targetPage.id]?.get(layer.id)
+    } ?: emptyList()
+  }
+
+  fun eraseDragForPage(
+    targetPageIndex: Int,
+    screenX: Float,
+    screenY: Float,
+    density: Float,
+    paneCamera: CanvasCamera,
+  ) {
+    val state = _uiState.value
+    val targetPage = state.pages.getOrNull(targetPageIndex) ?: return
+    val pageId = targetPage.id
+    val layer = targetPage.layers.firstOrNull { it.id == (secondaryEraseLayerId ?: state.activeLayerId) }
+      ?: targetPage.layers.firstOrNull()
+      ?: return
+    if (layer.isLocked) return
+    val layerId = layer.id
+    val currentVec = MutableVec(screenX, screenY)
+    val prev = secondaryErasePrevPoint
+    if (prev == null) {
+      secondaryErasePageId = pageId
+      secondaryEraseLayerId = layerId
+      secondaryErasePrevPoint = currentVec
+      secondaryEraseWorkingStrokes = if (state.currentPage?.id == pageId) {
+        state.layerStrokes[layerId]
+      } else {
+        state.stripLayerStrokes[pageId]?.get(layerId)
+      } ?: emptyList()
+      return
+    }
+
+    val working = secondaryEraseWorkingStrokes
+      ?: (if (state.currentPage?.id == pageId) state.layerStrokes[layerId] else state.stripLayerStrokes[pageId]?.get(layerId))
+      ?: emptyList()
+    val worldToScreen: AndroidMatrix = paneCamera.worldToScreenAndroidMatrix(density)
+    val meshToEraser: AffineTransform = createAffineTransform(worldToScreen) ?: AffineTransform.IDENTITY
+    val segment = MutableSegment(prev, currentVec)
+    val eraserBox = MutableParallelogram().populateFromSegmentAndPadding(segment, eraserPaddingPx)
+
+    val survivors: List<TimedStroke> = when (state.eraserMode) {
+      EraserMode.STROKE_ALL -> working.filterNot { item ->
+        item.stroke.shape.intersects(eraserBox, meshToEraser)
+      }
+      EraserMode.HIGHLIGHTER_ONLY -> working.filterNot { item ->
+        item.stroke.brush.family == StockBrushes.highlighter() &&
+          item.stroke.shape.intersects(eraserBox, meshToEraser)
+      }
+      EraserMode.PARTIAL_SEGMENT -> {
+        val worldPt = paneCamera.screenToWorldPoint(Offset(screenX, screenY), density)
+        val radiusDp = (eraserPaddingPx / (paneCamera.zoom * density)).coerceIn(8f, 48f)
+        working.flatMap { item ->
+          if (item.stroke.shape.intersects(eraserBox, meshToEraser)) {
+            StrokeTransform.erasePartialSegment(item, worldPt.x, worldPt.y, radiusDp)
+          } else {
+            listOf(item)
+          }
+        }
+      }
+    }
+    secondaryErasePrevPoint = currentVec
+    if (survivors != working) {
+      secondaryEraseWorkingStrokes = survivors
+      _uiState.update { cur ->
+        val basePageMap = if (cur.currentPage?.id == pageId) cur.layerStrokes else cur.stripLayerStrokes[pageId].orEmpty()
+        val nextLayerMap = basePageMap + (layerId to survivors)
+        cur.copy(
+          layerStrokes = if (cur.currentPage?.id == pageId) nextLayerMap else cur.layerStrokes,
+          stripLayerStrokes = cur.stripLayerStrokes + (pageId to nextLayerMap),
+        )
+      }
+    }
+  }
+
+  fun endEraseForPage(targetPageIndex: Int) {
+    secondaryErasePrevPoint = null
+    val finalStrokes = secondaryEraseWorkingStrokes ?: return
+    val pageId = secondaryErasePageId ?: _uiState.value.pages.getOrNull(targetPageIndex)?.id ?: return
+    val layerId = secondaryEraseLayerId ?: return
+    secondaryEraseWorkingStrokes = null
+    secondaryErasePageId = null
+    secondaryEraseLayerId = null
+    persistLayer(pageId, layerId, finalStrokes)
+  }
+
+  fun mutatePageObjectsForPage(
+    targetPageIndex: Int,
+    persist: Boolean = true,
+    transform: (PageObjects) -> PageObjects,
+  ) {
+    val targetPage = _uiState.value.pages.getOrNull(targetPageIndex) ?: return
+    val pageId = targetPage.id
+    var updatedResult: PageObjects? = null
+    _uiState.update { cur ->
+      val currentObjs = if (cur.currentPage?.id == pageId) {
+        cur.pageObjects
+      } else {
+        cur.stripPageObjects[pageId] ?: PageObjects()
+      }
+      val next = transform(currentObjs)
+      updatedResult = next
+      cur.copy(
+        pageObjects = if (cur.currentPage?.id == pageId) next else cur.pageObjects,
+        stripPageObjects = cur.stripPageObjects + (pageId to next),
+      )
+    }
+    if (persist) {
+      updatedResult?.let { persistObjects(pageId, it) }
+    }
+  }
+
+  fun persistPageObjectsForPage(targetPageIndex: Int) {
+    val st = _uiState.value
+    val pageId = st.pages.getOrNull(targetPageIndex)?.id ?: return
+    val objs = if (st.currentPage?.id == pageId) st.pageObjects else st.stripPageObjects[pageId] ?: return
+    persistObjects(pageId, objs)
+  }
+
+  fun addShapeForPage(targetPageIndex: Int, shape: ShapeItem) {
+    if (abs(shape.x2 - shape.x1) < 8f && abs(shape.y2 - shape.y1) < 8f) return
+    mutatePageObjectsForPage(targetPageIndex, persist = true) { objs ->
+      objs.copy(shapes = objs.shapes + shape)
+    }
+  }
+
+  fun addTapeForPage(targetPageIndex: Int, rect: Rect) {
+    if (rect.width < 12f && rect.height < 10f) return
+    val targetPage = _uiState.value.pages.getOrNull(targetPageIndex) ?: return
+    val tape = TapeItem(
+      x = rect.left,
+      y = rect.top,
+      widthDp = rect.width.coerceAtLeast(36f),
+      heightDp = rect.height.coerceAtLeast(24f),
+    )
+    mutatePageObjectsForPage(targetPageIndex, persist = true) { objs ->
+      objs.copy(tapes = objs.tapes + tape)
+    }
+    viewModelScope.launch {
+      val st = _uiState.value
+      val strokes = if (st.currentPage?.id == targetPage.id) {
+        st.layerStrokes.values.flatten()
+      } else {
+        st.stripLayerStrokes[targetPage.id]?.values?.flatten().orEmpty()
+      }
+      val autoLabel = extractAutoLabelUnderTape(targetPage, tape, strokes)
+      if (autoLabel.isNotBlank()) {
+        val latest = _uiState.value
+        val curObjs = if (latest.currentPage?.id == targetPage.id) {
+          latest.pageObjects
+        } else {
+          latest.stripPageObjects[targetPage.id]
+        }
+        val existingTape = curObjs?.tapes?.firstOrNull { it.id == tape.id }
+        if (existingTape != null && existingTape.label.isBlank()) {
+          mutatePageObjectsForPage(targetPageIndex, persist = true) { objs ->
+            objs.copy(tapes = objs.tapes.map { if (it.id == tape.id) it.copy(label = autoLabel) else it })
+          }
+        }
+      }
+    }
+  }
+
+  fun moveLassoSelectionForPage(
+    targetPageIndex: Int,
+    strokeIndices: Set<Int>,
+    objectIds: Set<String>,
+    dxDp: Float,
+    dyDp: Float,
+  ) {
+    if (strokeIndices.isEmpty() && objectIds.isEmpty()) return
+    val state = _uiState.value
+    val targetPage = state.pages.getOrNull(targetPageIndex) ?: return
+    val pageId = targetPage.id
+    val layerId = targetPage.layers.firstOrNull { it.id == state.activeLayerId }?.id
+      ?: targetPage.layers.firstOrNull()?.id.orEmpty()
+    val currentStrokes = if (state.currentPage?.id == pageId) {
+      state.layerStrokes[layerId].orEmpty()
+    } else {
+      state.stripLayerStrokes[pageId]?.get(layerId).orEmpty()
+    }
+    val updatedStrokes = if (strokeIndices.isNotEmpty() && currentStrokes.isNotEmpty()) {
+      currentStrokes.mapIndexed { idx, item ->
+        if (idx in strokeIndices) StrokeTransform.transform(item, dx = dxDp, dy = dyDp) else item
+      }
+    } else {
+      currentStrokes
+    }
+    val currentObjects = if (state.currentPage?.id == pageId) {
+      state.pageObjects
+    } else {
+      state.stripPageObjects[pageId] ?: PageObjects()
+    }
+    val updatedObjects = transformSelectedObjectsInPage(currentObjects, objectIds, dxDp, dyDp)
+    _uiState.update { cur ->
+      val baseMap = if (cur.currentPage?.id == pageId) cur.layerStrokes else cur.stripLayerStrokes[pageId].orEmpty()
+      val nextMap = if (layerId.isNotEmpty()) baseMap + (layerId to updatedStrokes) else baseMap
+      cur.copy(
+        layerStrokes = if (cur.currentPage?.id == pageId) nextMap else cur.layerStrokes,
+        stripLayerStrokes = cur.stripLayerStrokes + (pageId to nextMap),
+        pageObjects = if (cur.currentPage?.id == pageId) updatedObjects else cur.pageObjects,
+        stripPageObjects = cur.stripPageObjects + (pageId to updatedObjects),
+      )
+    }
+  }
+
+  fun commitLassoMoveForPage(targetPageIndex: Int) {
+    val state = _uiState.value
+    val targetPage = state.pages.getOrNull(targetPageIndex) ?: return
+    val pageId = targetPage.id
+    val layerId = targetPage.layers.firstOrNull { it.id == state.activeLayerId }?.id
+      ?: targetPage.layers.firstOrNull()?.id.orEmpty()
+    if (layerId.isNotEmpty()) {
+      val strokes = if (state.currentPage?.id == pageId) {
+        state.layerStrokes[layerId].orEmpty()
+      } else {
+        state.stripLayerStrokes[pageId]?.get(layerId).orEmpty()
+      }
+      persistLayer(pageId, layerId, strokes)
+    }
+    val objs = if (state.currentPage?.id == pageId) {
+      state.pageObjects
+    } else {
+      state.stripPageObjects[pageId] ?: PageObjects()
+    }
+    persistObjects(pageId, objs)
+  }
+
+  fun deleteLassoSelectionForPage(
+    targetPageIndex: Int,
+    strokeIndices: Set<Int>,
+    objectIds: Set<String>,
+  ) {
+    if (strokeIndices.isEmpty() && objectIds.isEmpty()) return
+    val state = _uiState.value
+    val targetPage = state.pages.getOrNull(targetPageIndex) ?: return
+    val pageId = targetPage.id
+    val layerId = targetPage.layers.firstOrNull { it.id == state.activeLayerId }?.id
+      ?: targetPage.layers.firstOrNull()?.id.orEmpty()
+    val currentStrokes = if (state.currentPage?.id == pageId) {
+      state.layerStrokes[layerId].orEmpty()
+    } else {
+      state.stripLayerStrokes[pageId]?.get(layerId).orEmpty()
+    }
+    val remainingStrokes = currentStrokes.filterIndexed { idx, _ -> idx !in strokeIndices }
+    val currentObjects = if (state.currentPage?.id == pageId) {
+      state.pageObjects
+    } else {
+      state.stripPageObjects[pageId] ?: PageObjects()
+    }
+    val remainingObjects = currentObjects.copy(
+      shapes = currentObjects.shapes.filterNot {
+        it.id in objectIds || it.fromShapeId in objectIds || it.toShapeId in objectIds
+      },
+      textBoxes = currentObjects.textBoxes.filterNot { it.id in objectIds },
+      images = currentObjects.images.filterNot { it.id in objectIds },
+      tables = currentObjects.tables.filterNot { it.id in objectIds },
+      stickyNotes = currentObjects.stickyNotes.filterNot { it.id in objectIds },
+      tapes = currentObjects.tapes.filterNot { it.id in objectIds },
+    )
+    _uiState.update { cur ->
+      val baseMap = if (cur.currentPage?.id == pageId) cur.layerStrokes else cur.stripLayerStrokes[pageId].orEmpty()
+      val nextMap = if (layerId.isNotEmpty()) baseMap + (layerId to remainingStrokes) else baseMap
+      cur.copy(
+        layerStrokes = if (cur.currentPage?.id == pageId) nextMap else cur.layerStrokes,
+        stripLayerStrokes = cur.stripLayerStrokes + (pageId to nextMap),
+        pageObjects = if (cur.currentPage?.id == pageId) remainingObjects else cur.pageObjects,
+        stripPageObjects = cur.stripPageObjects + (pageId to remainingObjects),
+      )
+    }
+    if (layerId.isNotEmpty() && strokeIndices.isNotEmpty()) {
+      persistLayer(pageId, layerId, remainingStrokes)
+    }
+    if (objectIds.isNotEmpty()) {
+      persistObjects(pageId, remainingObjects)
+    }
+  }
+
+  fun shiftVerticalSpaceForPage(
+    targetPageIndex: Int,
+    startYDp: Float,
+    deltaYDp: Float,
+  ) {
+    if (abs(deltaYDp) < 4f) return
+    val state = _uiState.value
+    val targetPage = state.pages.getOrNull(targetPageIndex) ?: return
+    val pageId = targetPage.id
+    val currentMap = if (state.currentPage?.id == pageId) {
+      state.layerStrokes
+    } else {
+      state.stripLayerStrokes[pageId].orEmpty()
+    }
+    val updatedMap = currentMap.toMutableMap()
+    targetPage.layers.forEach { layer ->
+      if (!layer.isLocked) {
+        val shifted = StrokeTransform.shiftStrokesBelowY(updatedMap[layer.id].orEmpty(), startYDp, deltaYDp)
+        updatedMap[layer.id] = shifted
+        persistLayer(pageId, layer.id, shifted)
+      }
+    }
+    val currentObjs = if (state.currentPage?.id == pageId) {
+      state.pageObjects
+    } else {
+      state.stripPageObjects[pageId] ?: PageObjects()
+    }
+    val shiftedObjects = StrokeTransform.shiftObjectsBelowY(currentObjs, startYDp, deltaYDp)
+    val nextObjs = shiftedObjects.copy(shapes = StrokeTransform.syncConnectorEndpoints(shiftedObjects.shapes))
+    _uiState.update { cur ->
+      cur.copy(
+        layerStrokes = if (cur.currentPage?.id == pageId) updatedMap else cur.layerStrokes,
+        stripLayerStrokes = cur.stripLayerStrokes + (pageId to updatedMap),
+        pageObjects = if (cur.currentPage?.id == pageId) nextObjs else cur.pageObjects,
+        stripPageObjects = cur.stripPageObjects + (pageId to nextObjs),
+        statusMessage = if (deltaYDp > 0) "縦スペースを ${deltaYDp.toInt()}dp 挿入しました" else "縦スペースを ${(-deltaYDp).toInt()}dp 詰めました",
+      )
+    }
+    persistObjects(pageId, nextObjs)
   }
 
   private fun commitLocalizedStrokesOnActivePage(localizedStrokes: List<Stroke>) {
@@ -3727,6 +4075,12 @@ class EditorViewModel(
       if (isStrip) {
         updateVerticalViewportIfKnown()
         loadStripRangeAsync(meta, state.pages, visRange)
+      } else if (_uiState.value.pageLayoutMode == PageLayoutMode.FOUR_PAGE_GRID) {
+        val gridStart = (index / 4) * 4
+        val gridEnd = (gridStart + 3).coerceAtMost(state.pages.lastIndex)
+        if (gridStart <= gridEnd) {
+          loadStripRangeAsync(meta, state.pages, gridStart..gridEnd)
+        }
       }
     }
   }

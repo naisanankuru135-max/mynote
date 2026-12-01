@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.background
@@ -122,9 +123,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.toRect
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.withSaveLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -134,7 +143,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.withSave
 import androidx.core.net.toUri
+import androidx.ink.brush.StockBrushes
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -155,8 +166,11 @@ import com.mynote.app.data.PenCaseProfile
 import com.mynote.app.data.PenSlot
 import com.mynote.app.data.PenToolType
 import com.mynote.app.data.ShapeItem
+import com.mynote.app.data.ShapeType
 import com.mynote.app.data.StickyNoteItem
+import com.mynote.app.data.StrokeTransform
 import com.mynote.app.data.TextBoxItem
+import com.mynote.app.data.TimedStroke
 import androidx.compose.foundation.focusable
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.ui.draw.clipToBounds
@@ -179,6 +193,7 @@ import com.mynote.app.data.TapeItem
 import com.mynote.app.data.ToolbarPosition
 import androidx.compose.ui.input.pointer.pointerInput
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
@@ -644,7 +659,45 @@ private fun SingleEditorPane(
   }
 
   val isVerticalStrip = uiState.pageLayoutMode == PageLayoutMode.VERTICAL_CONTINUOUS && meta.mode == NotebookMode.PAGED
+  val isSplitPageLayout = meta.mode == NotebookMode.PAGED &&
+    (uiState.foldComparePageIndex != null || uiState.pageLayoutMode == PageLayoutMode.TWO_PAGE_SPREAD)
   val stripMetrics = remember(uiState.pages) { VerticalStripLayout.computeMetrics(uiState.pages) }
+  var primaryPaneSize by remember { mutableStateOf(IntSize.Zero) }
+  var wasSplitPageLayout by remember { mutableStateOf(false) }
+
+  LaunchedEffect(isSplitPageLayout, primaryPaneSize, page.id) {
+    if (isSplitPageLayout) {
+      wasSplitPageLayout = true
+      if (primaryPaneSize.width > 0 && primaryPaneSize.height > 0) {
+        val fitted = CanvasCamera.fitPageToViewport(
+          viewportWidthPx = primaryPaneSize.width.toFloat(),
+          viewportHeightPx = primaryPaneSize.height.toFloat(),
+          pageWidthDp = page.totalWidthDp,
+          pageHeightDp = page.totalHeightDp,
+          density = density,
+          paddingPx = 32f * density,
+        )
+        viewModel.setCamera(fitted)
+      }
+    } else if (wasSplitPageLayout && viewportSize.width > 0 && viewportSize.height > 0) {
+      wasSplitPageLayout = false
+      val fitted = CanvasCamera.fitPageToViewport(
+        viewportWidthPx = viewportSize.width.toFloat(),
+        viewportHeightPx = viewportSize.height.toFloat(),
+        pageWidthDp = page.totalWidthDp,
+        pageHeightDp = page.totalHeightDp,
+        density = density,
+        paddingPx = 48f * density,
+      )
+      val nextCam = if (isVerticalStrip) {
+        val topDp = stripMetrics.getOrNull(uiState.currentPageIndex)?.topYDp ?: 0f
+        fitted.copy(panY = fitted.panY - topDp * fitted.zoom * density)
+      } else {
+        fitted
+      }
+      viewModel.setCamera(nextCam)
+    }
+  }
 
   val visibleSheets = remember(
     isVerticalStrip,
@@ -1089,7 +1142,7 @@ private fun SingleEditorPane(
           }
           if (isLandscapeWindow) {
             Row(modifier = Modifier.fillMaxSize()) {
-              Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+              Box(modifier = Modifier.weight(1f).fillMaxHeight().onSizeChanged { primaryPaneSize = it }) {
                 renderSinglePageInteractiveLayer()
               }
               Box(modifier = Modifier.width(3.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
@@ -1098,6 +1151,7 @@ private fun SingleEditorPane(
                   targetPageIndex = cmpIdx,
                   targetPage = cmpPage,
                   pdfBitmap = uiState.foldComparePdfBitmap,
+                  defaultTemplate = meta.template,
                   defaultBgColorHex = meta.paperBackgroundColorHex,
                   defaultTexture = meta.paperTexture,
                   smartInversion = uiState.smartInversion,
@@ -1107,6 +1161,9 @@ private fun SingleEditorPane(
                   strokeRenderer = strokeRenderer,
                   currentBrush = currentBrush,
                   activeTool = uiState.activeTool,
+                  selectedShapeType = uiState.selectedShapeType,
+                  currentSlot = uiState.currentSlot,
+                  isReadingMode = uiState.isReadingMode,
                   stylusOnlyDrawing = uiState.settings.stylusOnlyDrawing,
                   fingerTouchMode = uiState.settings.fingerTouchMode,
                   isZoomLocked = uiState.isZoomLocked,
@@ -1116,9 +1173,22 @@ private fun SingleEditorPane(
                   stylusSecondaryButtonAction = uiState.settings.stylusSecondaryButtonAction,
                   onStylusButtonAction = viewModel::onStylusButtonAction,
                   strokeRenderGeneration = uiState.strokeRenderGeneration,
+                  laserNowMs = uiState.laserNowMs,
+                  laserDurationMs = uiState.settings.laserDurationMs,
                   resolveMediaFile = { fn -> repository.resolveMediaFile(notebookId, fn) },
                   resolveFontFile = { fn -> File(repository.getFontDir(), fn) },
                   onStrokesFinished = { viewModel.onStrokesFinishedForPage(cmpIdx, it) },
+                  onEraseStart = { viewModel.startEraseForPage(cmpIdx) },
+                  onEraseDrag = { sx, sy, cam -> viewModel.eraseDragForPage(cmpIdx, sx, sy, density, cam) },
+                  onEraseEnd = { viewModel.endEraseForPage(cmpIdx) },
+                  onAddShape = { s -> viewModel.addShapeForPage(cmpIdx, s) },
+                  onAddTape = { r -> viewModel.addTapeForPage(cmpIdx, r) },
+                  onMutateObjects = { persist, tr -> viewModel.mutatePageObjectsForPage(cmpIdx, persist, tr) },
+                  onCommitObjects = { viewModel.persistPageObjectsForPage(cmpIdx) },
+                  onMoveLasso = { stIdx, objIds, dx, dy -> viewModel.moveLassoSelectionForPage(cmpIdx, stIdx, objIds, dx, dy) },
+                  onCommitLassoMove = { viewModel.commitLassoMoveForPage(cmpIdx) },
+                  onDeleteLasso = { stIdx, objIds -> viewModel.deleteLassoSelectionForPage(cmpIdx, stIdx, objIds) },
+                  onShiftVerticalSpace = { sy, dy -> viewModel.shiftVerticalSpaceForPage(cmpIdx, sy, dy) },
                   onTwoFingerTap = viewModel::undo,
                   onThreeFingerTap = viewModel::redo,
                 )
@@ -1127,7 +1197,7 @@ private fun SingleEditorPane(
             }
           } else {
             Column(modifier = Modifier.fillMaxSize()) {
-              Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+              Box(modifier = Modifier.weight(1f).fillMaxWidth().onSizeChanged { primaryPaneSize = it }) {
                 renderSinglePageInteractiveLayer()
               }
               Box(modifier = Modifier.height(3.dp).fillMaxWidth().background(MaterialTheme.colorScheme.outlineVariant))
@@ -1136,6 +1206,7 @@ private fun SingleEditorPane(
                   targetPageIndex = cmpIdx,
                   targetPage = cmpPage,
                   pdfBitmap = uiState.foldComparePdfBitmap,
+                  defaultTemplate = meta.template,
                   defaultBgColorHex = meta.paperBackgroundColorHex,
                   defaultTexture = meta.paperTexture,
                   smartInversion = uiState.smartInversion,
@@ -1145,6 +1216,9 @@ private fun SingleEditorPane(
                   strokeRenderer = strokeRenderer,
                   currentBrush = currentBrush,
                   activeTool = uiState.activeTool,
+                  selectedShapeType = uiState.selectedShapeType,
+                  currentSlot = uiState.currentSlot,
+                  isReadingMode = uiState.isReadingMode,
                   stylusOnlyDrawing = uiState.settings.stylusOnlyDrawing,
                   fingerTouchMode = uiState.settings.fingerTouchMode,
                   isZoomLocked = uiState.isZoomLocked,
@@ -1154,9 +1228,22 @@ private fun SingleEditorPane(
                   stylusSecondaryButtonAction = uiState.settings.stylusSecondaryButtonAction,
                   onStylusButtonAction = viewModel::onStylusButtonAction,
                   strokeRenderGeneration = uiState.strokeRenderGeneration,
+                  laserNowMs = uiState.laserNowMs,
+                  laserDurationMs = uiState.settings.laserDurationMs,
                   resolveMediaFile = { fn -> repository.resolveMediaFile(notebookId, fn) },
                   resolveFontFile = { fn -> File(repository.getFontDir(), fn) },
                   onStrokesFinished = { viewModel.onStrokesFinishedForPage(cmpIdx, it) },
+                  onEraseStart = { viewModel.startEraseForPage(cmpIdx) },
+                  onEraseDrag = { sx, sy, cam -> viewModel.eraseDragForPage(cmpIdx, sx, sy, density, cam) },
+                  onEraseEnd = { viewModel.endEraseForPage(cmpIdx) },
+                  onAddShape = { s -> viewModel.addShapeForPage(cmpIdx, s) },
+                  onAddTape = { r -> viewModel.addTapeForPage(cmpIdx, r) },
+                  onMutateObjects = { persist, tr -> viewModel.mutatePageObjectsForPage(cmpIdx, persist, tr) },
+                  onCommitObjects = { viewModel.persistPageObjectsForPage(cmpIdx) },
+                  onMoveLasso = { stIdx, objIds, dx, dy -> viewModel.moveLassoSelectionForPage(cmpIdx, stIdx, objIds, dx, dy) },
+                  onCommitLassoMove = { viewModel.commitLassoMoveForPage(cmpIdx) },
+                  onDeleteLasso = { stIdx, objIds -> viewModel.deleteLassoSelectionForPage(cmpIdx, stIdx, objIds) },
+                  onShiftVerticalSpace = { sy, dy -> viewModel.shiftVerticalSpaceForPage(cmpIdx, sy, dy) },
                   onTwoFingerTap = viewModel::undo,
                   onThreeFingerTap = viewModel::redo,
                 )
@@ -1167,6 +1254,8 @@ private fun SingleEditorPane(
         }
       } else if (uiState.pageLayoutMode == PageLayoutMode.FOUR_PAGE_GRID && meta.mode == NotebookMode.PAGED) {
         val gridStart = (uiState.currentPageIndex / 4) * 4
+        val gridLayerPaint = remember { Paint() }
+        val gridMultiplyPaint = remember { Paint().apply { blendMode = BlendMode.Multiply } }
         Column(
           modifier = Modifier
             .fillMaxSize()
@@ -1182,6 +1271,33 @@ private fun SingleEditorPane(
                 val pIdx = gridStart + rowIdx * 2 + colIdx
                 val gp = uiState.pages.getOrNull(pIdx)
                 if (gp != null) {
+                  var cellSize by remember(gp.id) { mutableStateOf(IntSize.Zero) }
+                  val cellCamera = remember(cellSize, gp.totalWidthDp, gp.totalHeightDp, density) {
+                    if (cellSize.width > 0 && cellSize.height > 0) {
+                      CanvasCamera.fitPageToViewport(
+                        viewportWidthPx = cellSize.width.toFloat(),
+                        viewportHeightPx = cellSize.height.toFloat(),
+                        pageWidthDp = gp.totalWidthDp,
+                        pageHeightDp = gp.totalHeightDp,
+                        density = density,
+                        paddingPx = 8f * density,
+                      )
+                    } else {
+                      CanvasCamera(zoom = 0.42f, panX = 12f, panY = 12f)
+                    }
+                  }
+                  val isCurGridPage = gp.id == page.id
+                  val gpObjects = if (isCurGridPage) uiState.pageObjects else uiState.stripPageObjects[gp.id] ?: PageObjects()
+                  val gpStrokesByLayer = if (isCurGridPage) uiState.layerStrokes else uiState.stripLayerStrokes[gp.id].orEmpty()
+                  val gpPdfBmp = if (isCurGridPage) (uiState.pdfBitmap ?: uiState.stripPdfBitmaps[gp.id]) else uiState.stripPdfBitmaps[gp.id]
+                  val gpTemplate = gp.templateOverride ?: meta.template
+                  val gpBgHex = gp.backgroundColorHex ?: meta.paperBackgroundColorHex
+                  val gpTexture = gp.paperTexture ?: meta.paperTexture
+                  val gpIsDark = uiState.smartInversion || gpTemplate == PaperTemplate.DARK_GRID || gpTexture == PaperTexture.CHALKBOARD ||
+                    Color(gpBgHex).let { (0.299f * it.red + 0.587f * it.green + 0.114f * it.blue) < 0.47f }
+                  val cellMatrix = remember(cellCamera, density) {
+                    cellCamera.worldToScreenAndroidMatrix(density)
+                  }
                   Box(
                     modifier = Modifier
                       .weight(1f)
@@ -1192,6 +1308,7 @@ private fun SingleEditorPane(
                         color = if (pIdx == uiState.currentPageIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
                         shape = RoundedCornerShape(10.dp),
                       )
+                      .onSizeChanged { cellSize = it }
                       .clickable {
                         viewModel.selectPage(pIdx)
                         viewModel.setPageLayoutMode(PageLayoutMode.VERTICAL_CONTINUOUS)
@@ -1199,24 +1316,97 @@ private fun SingleEditorPane(
                   ) {
                     PaperBackgroundCanvas(
                       mode = NotebookMode.PAGED,
-                      template = gp.templateOverride ?: meta.template,
-                      camera = CanvasCamera(zoom = 0.42f, panX = 12f, panY = 12f),
+                      template = gpTemplate,
+                      camera = cellCamera,
                       pageWidthDp = gp.effectiveWidthDp,
                       pageHeightDp = gp.effectiveHeightDp,
                       pageMargin = gp.margin,
-                      pdfBitmap = uiState.stripPdfBitmaps[gp.id],
+                      pdfBitmap = gpPdfBmp,
                       smartInversion = uiState.smartInversion,
-                      paperBackgroundColorHex = gp.backgroundColorHex ?: meta.paperBackgroundColorHex,
-                      paperTexture = gp.paperTexture ?: meta.paperTexture,
+                      paperBackgroundColorHex = gpBgHex,
+                      paperTexture = gpTexture,
                       customSvgTemplate = gp.customSvgTemplate,
                       paperGradientEndHex = gp.paperGradientEndHex,
                       paperGradientAngleDeg = gp.paperGradientAngleDeg,
                       showTemplateLines = gp.showTemplateLines,
                       gridLineColorHex = gp.gridLineColorHex,
                       gridLineAlpha = gp.gridLineAlpha,
-                      backgroundDecors = if (gp.id == page.id) uiState.pageObjects.backgroundDecors else uiState.stripPageObjects[gp.id]?.backgroundDecors.orEmpty(),
+                      gridLineSpacingDp = gp.gridLineSpacingDp,
+                      customSectionTitles = gp.customSectionTitles,
+                      backgroundDecors = gpObjects.backgroundDecors,
                       resolveMediaFile = { fn -> repository.resolveMediaFile(notebookId, fn) },
                     )
+                    UnderInkObjectsLayer(
+                      objects = gpObjects,
+                      camera = cellCamera,
+                      isDarkSurface = gpIsDark,
+                      resolveMediaFile = { fn -> repository.resolveMediaFile(notebookId, fn) },
+                      resolveFontFile = { fn -> File(repository.getFontDir(), fn) },
+                    )
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                      val nativeCanvas = drawContext.canvas.nativeCanvas
+                      val bounds = drawContext.size.toRect()
+                      gp.layers.forEach { layer ->
+                        if (!layer.isVisible) return@forEach
+                        val layerStrokes = gpStrokesByLayer[layer.id].orEmpty()
+                        if (layerStrokes.isEmpty()) return@forEach
+                        val clampedOpacity = layer.opacity.coerceIn(0f, 1f)
+                        fun drawGridLayer() {
+                          layerStrokes.forEach { timed ->
+                            val stroke = timed.stroke
+                            val needsMultiply = stroke.brush.family == StockBrushes.highlighter() && !uiState.smartInversion
+                            if (needsMultiply) {
+                              drawContext.canvas.withSaveLayer(bounds, gridMultiplyPaint) {
+                                nativeCanvas.withSave {
+                                  concat(cellMatrix)
+                                  strokeRenderer.draw(
+                                    canvas = this,
+                                    stroke = stroke,
+                                    strokeToScreenTransform = cellMatrix,
+                                  )
+                                }
+                              }
+                            } else {
+                              nativeCanvas.withSave {
+                                concat(cellMatrix)
+                                strokeRenderer.draw(
+                                  canvas = this,
+                                  stroke = stroke,
+                                  strokeToScreenTransform = cellMatrix,
+                                )
+                              }
+                            }
+                          }
+                        }
+                        if (clampedOpacity < 0.999f) {
+                          gridLayerPaint.alpha = clampedOpacity
+                          drawContext.canvas.withSaveLayer(bounds, gridLayerPaint) {
+                            drawGridLayer()
+                          }
+                        } else {
+                          drawGridLayer()
+                        }
+                      }
+                      gpObjects.stickyNotes.forEach { sn ->
+                        val tl = cellCamera.worldToScreenPoint(Offset(sn.x, sn.y), density)
+                        val hDp = if (sn.heightDp > 0f) sn.heightDp else if (sn.isExpanded) 132f else 56f
+                        drawRoundRect(
+                          color = Color(sn.colorHex),
+                          topLeft = tl,
+                          size = Size(sn.widthDp * cellCamera.zoom * density, hDp * cellCamera.zoom * density),
+                          cornerRadius = CornerRadius(6f * cellCamera.zoom * density),
+                        )
+                      }
+                      gpObjects.tapes.forEach { tp ->
+                        val tl = cellCamera.worldToScreenPoint(Offset(tp.x, tp.y), density)
+                        drawRoundRect(
+                          color = Color(tp.colorHex).copy(alpha = if (tp.isRevealed) 0.25f else 0.92f),
+                          topLeft = tl,
+                          size = Size(tp.widthDp * cellCamera.zoom * density, tp.heightDp * cellCamera.zoom * density),
+                          cornerRadius = CornerRadius(4f * cellCamera.zoom * density),
+                        )
+                      }
+                    }
                     Surface(
                       color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
                       shape = RoundedCornerShape(6.dp),
@@ -1237,18 +1427,11 @@ private fun SingleEditorPane(
             }
           }
         }
-      } else if (isVerticalStrip) {
-        VerticalStripPaperCanvas(
-          visibleSheets = visibleSheets,
-          camera = uiState.camera,
-          smartInversion = uiState.smartInversion,
-          resolveMediaFile = { fn -> repository.resolveMediaFile(notebookId, fn) },
-        )
       } else if (uiState.pageLayoutMode == PageLayoutMode.TWO_PAGE_SPREAD && meta.mode == NotebookMode.PAGED) {
         val nextIdx = uiState.currentPageIndex + 1
         val nextPage = uiState.pages.getOrNull(nextIdx)
         Row(modifier = Modifier.fillMaxSize()) {
-          Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+          Box(modifier = Modifier.weight(1f).fillMaxHeight().onSizeChanged { primaryPaneSize = it }) {
             renderSinglePageInteractiveLayer()
           }
           if (nextPage != null) {
@@ -1268,6 +1451,7 @@ private fun SingleEditorPane(
                 targetPageIndex = nextIdx,
                 targetPage = nextPage,
                 pdfBitmap = uiState.spreadNextPdfBitmap,
+                defaultTemplate = meta.template,
                 defaultBgColorHex = meta.paperBackgroundColorHex,
                 defaultTexture = meta.paperTexture,
                 smartInversion = uiState.smartInversion,
@@ -1277,6 +1461,9 @@ private fun SingleEditorPane(
                 strokeRenderer = strokeRenderer,
                 currentBrush = currentBrush,
                 activeTool = uiState.activeTool,
+                selectedShapeType = uiState.selectedShapeType,
+                currentSlot = uiState.currentSlot,
+                isReadingMode = uiState.isReadingMode,
                 stylusOnlyDrawing = uiState.settings.stylusOnlyDrawing,
                 fingerTouchMode = uiState.settings.fingerTouchMode,
                 isZoomLocked = uiState.isZoomLocked,
@@ -1286,9 +1473,22 @@ private fun SingleEditorPane(
                 stylusSecondaryButtonAction = uiState.settings.stylusSecondaryButtonAction,
                 onStylusButtonAction = viewModel::onStylusButtonAction,
                 strokeRenderGeneration = uiState.strokeRenderGeneration,
+                laserNowMs = uiState.laserNowMs,
+                laserDurationMs = uiState.settings.laserDurationMs,
                 resolveMediaFile = { fn -> repository.resolveMediaFile(notebookId, fn) },
                 resolveFontFile = { fn -> File(repository.getFontDir(), fn) },
                 onStrokesFinished = { viewModel.onStrokesFinishedForPage(nextIdx, it) },
+                onEraseStart = { viewModel.startEraseForPage(nextIdx) },
+                onEraseDrag = { sx, sy, cam -> viewModel.eraseDragForPage(nextIdx, sx, sy, density, cam) },
+                onEraseEnd = { viewModel.endEraseForPage(nextIdx) },
+                onAddShape = { s -> viewModel.addShapeForPage(nextIdx, s) },
+                onAddTape = { r -> viewModel.addTapeForPage(nextIdx, r) },
+                onMutateObjects = { persist, tr -> viewModel.mutatePageObjectsForPage(nextIdx, persist, tr) },
+                onCommitObjects = { viewModel.persistPageObjectsForPage(nextIdx) },
+                onMoveLasso = { stIdx, objIds, dx, dy -> viewModel.moveLassoSelectionForPage(nextIdx, stIdx, objIds, dx, dy) },
+                onCommitLassoMove = { viewModel.commitLassoMoveForPage(nextIdx) },
+                onDeleteLasso = { stIdx, objIds -> viewModel.deleteLassoSelectionForPage(nextIdx, stIdx, objIds) },
+                onShiftVerticalSpace = { sy, dy -> viewModel.shiftVerticalSpaceForPage(nextIdx, sy, dy) },
                 onTwoFingerTap = viewModel::undo,
                 onThreeFingerTap = viewModel::redo,
               )
@@ -2027,15 +2227,18 @@ private fun SingleEditorPane(
           },
           onResetFit = {
             val nextCamera = if (meta.mode == NotebookMode.PAGED) {
+              val useSplit = isSplitPageLayout && primaryPaneSize.width > 0 && primaryPaneSize.height > 0
+              val fitW = if (useSplit) primaryPaneSize.width.toFloat() else viewportSize.width.toFloat()
+              val fitH = if (useSplit) primaryPaneSize.height.toFloat() else viewportSize.height.toFloat()
               val fitted = CanvasCamera.fitPageToViewport(
-                viewportWidthPx = viewportSize.width.toFloat(),
-                viewportHeightPx = viewportSize.height.toFloat(),
+                viewportWidthPx = fitW,
+                viewportHeightPx = fitH,
                 pageWidthDp = page.totalWidthDp,
                 pageHeightDp = page.totalHeightDp,
                 density = density,
-                paddingPx = 48f * density,
+                paddingPx = if (useSplit) 32f * density else 48f * density,
               )
-              if (isVerticalStrip) {
+              if (isVerticalStrip && !useSplit) {
                 val topDp = stripMetrics.getOrNull(uiState.currentPageIndex)?.topYDp ?: 0f
                 fitted.copy(panY = fitted.panY - topDp * fitted.zoom * density)
               } else {
@@ -3384,6 +3587,7 @@ private fun SecondaryPageInteractivePane(
   targetPageIndex: Int,
   targetPage: PageMeta,
   pdfBitmap: Bitmap?,
+  defaultTemplate: PaperTemplate,
   defaultBgColorHex: Long,
   defaultTexture: PaperTexture,
   smartInversion: Boolean,
@@ -3393,6 +3597,9 @@ private fun SecondaryPageInteractivePane(
   strokeRenderer: CanvasStrokeRenderer,
   currentBrush: androidx.ink.brush.Brush,
   activeTool: EditorTool,
+  selectedShapeType: ShapeType,
+  currentSlot: PenSlot,
+  isReadingMode: Boolean,
   stylusOnlyDrawing: Boolean,
   fingerTouchMode: FingerTouchMode,
   isZoomLocked: Boolean,
@@ -3402,9 +3609,22 @@ private fun SecondaryPageInteractivePane(
   stylusSecondaryButtonAction: StylusButtonAction,
   onStylusButtonAction: (StylusButtonAction) -> Unit,
   strokeRenderGeneration: Long,
+  laserNowMs: Long,
+  laserDurationMs: Long,
   resolveMediaFile: (String) -> File,
   resolveFontFile: (String) -> File,
   onStrokesFinished: (List<androidx.ink.strokes.Stroke>) -> Unit,
+  onEraseStart: () -> Unit,
+  onEraseDrag: (Float, Float, CanvasCamera) -> Unit,
+  onEraseEnd: () -> Unit,
+  onAddShape: (ShapeItem) -> Unit,
+  onAddTape: (Rect) -> Unit,
+  onMutateObjects: (Boolean, (PageObjects) -> PageObjects) -> Unit,
+  onCommitObjects: () -> Unit,
+  onMoveLasso: (Set<Int>, Set<String>, Float, Float) -> Unit,
+  onCommitLassoMove: () -> Unit,
+  onDeleteLasso: (Set<Int>, Set<String>) -> Unit,
+  onShiftVerticalSpace: (Float, Float) -> Unit,
   onTwoFingerTap: () -> Unit,
   onThreeFingerTap: () -> Unit,
 ) {
@@ -3412,6 +3632,29 @@ private fun SecondaryPageInteractivePane(
   var paneSize by remember { mutableStateOf(IntSize.Zero) }
   var paneCamera by remember(targetPage.id) { mutableStateOf(CanvasCamera()) }
   var hasFitted by remember(targetPage.id) { mutableStateOf(false) }
+
+  var localPreviewShape by remember(targetPage.id) { mutableStateOf<ShapeItem?>(null) }
+  var shapeStartWorld by remember(targetPage.id) { mutableStateOf<Offset?>(null) }
+  var localPreviewTape by remember(targetPage.id) { mutableStateOf<Rect?>(null) }
+  var tapeStartWorld by remember(targetPage.id) { mutableStateOf<Offset?>(null) }
+  var localLassoPoints by remember(targetPage.id) { mutableStateOf<List<Offset>>(emptyList()) }
+  var localSelectedStrokeIndices by remember(targetPage.id) { mutableStateOf<Set<Int>>(emptySet()) }
+  var localSelectedObjIds by remember(targetPage.id) { mutableStateOf<Set<String>>(emptySet()) }
+  var localSelectedBounds by remember(targetPage.id) { mutableStateOf<Rect?>(null) }
+  var localVerticalSpaceY by remember(targetPage.id) { mutableStateOf<Float?>(null) }
+  var localVerticalSpaceDelta by remember(targetPage.id) { mutableStateOf(0f) }
+  var localLaserPoints by remember(targetPage.id) { mutableStateOf<List<LaserPoint>>(emptyList()) }
+  var localLaserNowMs by remember(targetPage.id) { mutableStateOf(laserNowMs) }
+  var localSelectedObjectId by remember(targetPage.id) { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(localLaserPoints.isNotEmpty()) {
+    while (localLaserPoints.isNotEmpty()) {
+      val now = System.currentTimeMillis()
+      localLaserNowMs = now
+      localLaserPoints = localLaserPoints.filter { now - it.createdAtMs < laserDurationMs }
+      kotlinx.coroutines.delay(33L)
+    }
+  }
 
   LaunchedEffect(paneSize, targetPage.id) {
     if (paneSize.width > 0 && paneSize.height > 0 && !hasFitted) {
@@ -3427,12 +3670,14 @@ private fun SecondaryPageInteractivePane(
     }
   }
 
-  val template = targetPage.templateOverride ?: PaperTemplate.BLANK
+  val template = targetPage.templateOverride ?: defaultTemplate
   val bgHex = targetPage.backgroundColorHex ?: defaultBgColorHex
   val texture = targetPage.paperTexture ?: defaultTexture
   val isDark = smartInversion || template == PaperTemplate.DARK_GRID || texture == PaperTexture.CHALKBOARD ||
     Color(bgHex).let { (0.299f * it.red + 0.587f * it.green + 0.114f * it.blue) < 0.47f }
-  val activeLayerLocked = targetPage.layers.firstOrNull { it.id == activeLayerId }?.isLocked ?: false
+  val effectiveLayerId = targetPage.layers.firstOrNull { it.id == activeLayerId }?.id
+    ?: targetPage.layers.firstOrNull()?.id.orEmpty()
+  val activeLayerLocked = targetPage.layers.firstOrNull { it.id == effectiveLayerId }?.isLocked ?: false
 
   Box(
     modifier = Modifier
@@ -3471,7 +3716,7 @@ private fun SecondaryPageInteractivePane(
     )
     DrawingSurface(
       layers = layers,
-      activeLayerId = activeLayerId,
+      activeLayerId = effectiveLayerId,
       activeLayerLocked = activeLayerLocked,
       canvasStrokeRenderer = strokeRenderer,
       currentBrush = currentBrush,
@@ -3499,25 +3744,436 @@ private fun SecondaryPageInteractivePane(
         }
       },
       onStrokesFinished = onStrokesFinished,
-      onEraseStart = {},
-      onEraseDrag = { _, _ -> },
-      onEraseEnd = {},
-      onLassoStart = {},
-      onLassoDrag = {},
-      onLassoEnd = {},
-      onShapeStart = {},
-      onShapeDrag = {},
-      onShapeEnd = {},
-      onTapeStart = {},
-      onTapeDrag = {},
-      onTapeEnd = {},
-      onVerticalSpaceStart = {},
-      onVerticalSpaceDrag = {},
-      onVerticalSpaceEnd = {},
-      onLaserPoint = {},
+      onEraseStart = onEraseStart,
+      onEraseDrag = { sx, sy -> onEraseDrag(sx, sy, paneCamera) },
+      onEraseEnd = onEraseEnd,
+      onLassoStart = { wp ->
+        localLassoPoints = listOf(wp)
+        localSelectedStrokeIndices = emptySet()
+        localSelectedObjIds = emptySet()
+        localSelectedBounds = null
+      },
+      onLassoDrag = { wp ->
+        localLassoPoints = localLassoPoints + wp
+      },
+      onLassoEnd = {
+        val points = localLassoPoints
+        if (points.size < 3) {
+          localLassoPoints = emptyList()
+        } else {
+          val polyPairs = points.map { it.x to it.y }
+          val activeStrokes = layers.firstOrNull { it.id == effectiveLayerId }?.strokes.orEmpty()
+          val hitIndices = mutableSetOf<Int>()
+          var bLeft = Float.POSITIVE_INFINITY
+          var bTop = Float.POSITIVE_INFINITY
+          var bRight = Float.NEGATIVE_INFINITY
+          var bBottom = Float.NEGATIVE_INFINITY
+          activeStrokes.forEachIndexed { idx, timed ->
+            val box = timed.stroke.shape.computeBoundingBox() ?: return@forEachIndexed
+            val cx = (box.xMin + box.xMax) * 0.5f
+            val cy = (box.yMin + box.yMax) * 0.5f
+            if (StrokeTransform.isPointInPolygon(cx, cy, polyPairs) ||
+              StrokeTransform.isPointInPolygon(box.xMin, box.yMin, polyPairs) ||
+              StrokeTransform.isPointInPolygon(box.xMax, box.yMax, polyPairs)
+            ) {
+              hitIndices.add(idx)
+              bLeft = minOf(bLeft, box.xMin)
+              bTop = minOf(bTop, box.yMin)
+              bRight = maxOf(bRight, box.xMax)
+              bBottom = maxOf(bBottom, box.yMax)
+            }
+          }
+          val hitObjIds = mutableSetOf<String>()
+          fun checkObj(id: String, b: WorldBounds) {
+            val cx = (b.left + b.right) * 0.5f
+            val cy = (b.top + b.bottom) * 0.5f
+            if (StrokeTransform.isPointInPolygon(cx, cy, polyPairs)) {
+              hitObjIds.add(id)
+              bLeft = minOf(bLeft, b.left)
+              bTop = minOf(bTop, b.top)
+              bRight = maxOf(bRight, b.right)
+              bBottom = maxOf(bBottom, b.bottom)
+            }
+          }
+          pageObjects.shapes.forEach { checkObj(it.id, CanvasObjectHitTester.boundsOf(it)) }
+          pageObjects.textBoxes.forEach { checkObj(it.id, CanvasObjectHitTester.boundsOf(it)) }
+          pageObjects.images.forEach { checkObj(it.id, CanvasObjectHitTester.boundsOf(it)) }
+          pageObjects.tables.forEach { checkObj(it.id, CanvasObjectHitTester.boundsOf(it)) }
+          pageObjects.stickyNotes.forEach { checkObj(it.id, CanvasObjectHitTester.boundsOf(it)) }
+          pageObjects.tapes.forEach { checkObj(it.id, CanvasObjectHitTester.boundsOf(it)) }
+          localLassoPoints = emptyList()
+          localSelectedStrokeIndices = hitIndices
+          localSelectedObjIds = hitObjIds
+          localSelectedBounds = if (hitIndices.isNotEmpty() || hitObjIds.isNotEmpty()) {
+            Rect(bLeft, bTop, bRight, bBottom)
+          } else {
+            null
+          }
+        }
+      },
+      onShapeStart = { wp ->
+        shapeStartWorld = wp
+        localPreviewShape = ShapeItem(
+          type = selectedShapeType,
+          x1 = wp.x,
+          y1 = wp.y,
+          x2 = wp.x,
+          y2 = wp.y,
+          strokeColorHex = currentSlot.colorHex,
+          strokeWidthDp = currentSlot.sizeDp.coerceIn(1.5f, 12f),
+          fillColorHex = currentSlot.colorHex,
+          fillAlpha = 0.14f,
+        )
+      },
+      onShapeDrag = { wp ->
+        val start = shapeStartWorld
+        val preview = localPreviewShape
+        if (start != null && preview != null) {
+          var endX = wp.x
+          var endY = wp.y
+          if (preview.type == ShapeType.LINE || preview.type == ShapeType.ARROW) {
+            if (abs(endY - start.y) < 10f && abs(endX - start.x) > 30f) endY = start.y
+            if (abs(endX - start.x) < 10f && abs(endY - start.y) > 30f) endX = start.x
+          }
+          localPreviewShape = preview.copy(x2 = endX, y2 = endY)
+        }
+      },
+      onShapeEnd = {
+        val finished = localPreviewShape
+        shapeStartWorld = null
+        localPreviewShape = null
+        if (finished != null) onAddShape(finished)
+      },
+      onTapeStart = { wp ->
+        tapeStartWorld = wp
+        localPreviewTape = Rect(wp.x, wp.y, wp.x, wp.y)
+      },
+      onTapeDrag = { wp ->
+        val start = tapeStartWorld
+        if (start != null) {
+          localPreviewTape = Rect(
+            left = minOf(start.x, wp.x),
+            top = minOf(start.y, wp.y),
+            right = maxOf(start.x, wp.x),
+            bottom = maxOf(start.y, wp.y),
+          )
+        }
+      },
+      onTapeEnd = {
+        val finished = localPreviewTape
+        tapeStartWorld = null
+        localPreviewTape = null
+        if (finished != null) onAddTape(finished)
+      },
+      onVerticalSpaceStart = { worldY ->
+        localVerticalSpaceY = worldY
+        localVerticalSpaceDelta = 0f
+      },
+      onVerticalSpaceDrag = { deltaYDp ->
+        localVerticalSpaceDelta += deltaYDp
+      },
+      onVerticalSpaceEnd = {
+        val startY = localVerticalSpaceY
+        val deltaY = localVerticalSpaceDelta
+        localVerticalSpaceY = null
+        localVerticalSpaceDelta = 0f
+        if (startY != null) onShiftVerticalSpace(startY, deltaY)
+      },
+      onLaserPoint = { wp ->
+        val now = System.currentTimeMillis()
+        localLaserNowMs = now
+        localLaserPoints = localLaserPoints.filter { now - it.createdAtMs < laserDurationMs } + LaserPoint(wp, now)
+      },
       onTwoFingerTap = onTwoFingerTap,
       onThreeFingerTap = onThreeFingerTap,
       strokeRenderGeneration = strokeRenderGeneration,
+      onPointerDownOnCanvas = { localSelectedObjectId = null },
+    )
+    CanvasObjectsOverlay(
+      objects = pageObjects,
+      camera = paneCamera,
+      pageWidthDp = targetPage.totalWidthDp,
+      activeTool = activeTool,
+      isReadingMode = isReadingMode,
+      resolveMediaFile = resolveMediaFile,
+      resolveFontFile = resolveFontFile,
+      previewShape = localPreviewShape,
+      previewTape = localPreviewTape,
+      lassoWorldPoints = localLassoPoints,
+      selectedStrokeBoundsWorld = localSelectedBounds,
+      verticalSpaceGuideYDp = localVerticalSpaceY,
+      verticalSpaceDeltaYDp = localVerticalSpaceDelta,
+      laserPoints = localLaserPoints,
+      laserNowMs = localLaserNowMs,
+      laserDurationMs = laserDurationMs,
+      onToggleTapeReveal = { tapeId ->
+        onMutateObjects(true) { objs ->
+          objs.copy(tapes = objs.tapes.map { if (it.id == tapeId) it.copy(isRevealed = !it.isRevealed) else it })
+        }
+      },
+      onDeleteTape = { tapeId ->
+        if (localSelectedObjectId == tapeId) localSelectedObjectId = null
+        onMutateObjects(true) { objs -> objs.copy(tapes = objs.tapes.filterNot { it.id == tapeId }) }
+      },
+      onMoveTextBox = { id, dx, dy ->
+        onMutateObjects(false) { objs ->
+          objs.copy(textBoxes = objs.textBoxes.map { if (it.id == id) it.copy(x = it.x + dx, y = it.y + dy) else it })
+        }
+      },
+      onMoveTextBoxEnd = onCommitObjects,
+      onEditTextBox = {},
+      onMoveStickyNote = { id, dx, dy ->
+        onMutateObjects(false) { objs ->
+          objs.copy(stickyNotes = objs.stickyNotes.map { if (it.id == id) it.copy(x = it.x + dx, y = it.y + dy) else it })
+        }
+      },
+      onMoveStickyNoteEnd = onCommitObjects,
+      onToggleStickyExpand = { id ->
+        onMutateObjects(true) { objs ->
+          objs.copy(stickyNotes = objs.stickyNotes.map { if (it.id == id) it.copy(isExpanded = !it.isExpanded) else it })
+        }
+      },
+      onEditStickyNote = {},
+      onMoveTable = { id, dx, dy ->
+        onMutateObjects(false) { objs ->
+          objs.copy(tables = objs.tables.map { if (it.id == id) it.copy(x = it.x + dx, y = it.y + dy) else it })
+        }
+      },
+      onMoveTableEnd = onCommitObjects,
+      onEditTableCell = { _, _, _ -> },
+      onDeleteTable = { id ->
+        if (localSelectedObjectId == id) localSelectedObjectId = null
+        onMutateObjects(true) { objs -> objs.copy(tables = objs.tables.filterNot { it.id == id }) }
+      },
+      onDeleteShape = { shapeId ->
+        if (localSelectedObjectId == shapeId) localSelectedObjectId = null
+        onMutateObjects(true) { objs ->
+          objs.copy(
+            shapes = objs.shapes.filterNot {
+              it.id == shapeId || it.fromShapeId == shapeId || it.toShapeId == shapeId
+            },
+          )
+        }
+      },
+      onMovePolygonVertex = { shapeId, vertexIdx, nx, ny ->
+        onMutateObjects(false) { objs ->
+          objs.copy(
+            shapes = objs.shapes.map { s ->
+              if (s.id != shapeId || vertexIdx !in s.points.indices) s
+              else s.copy(points = s.points.toMutableList().apply { set(vertexIdx, NormalizedPoint(nx, ny)) })
+            },
+          )
+        }
+      },
+      onMovePolygonVertexEnd = onCommitObjects,
+      onMoveImage = { id, dx, dy ->
+        onMutateObjects(false) { objs ->
+          objs.copy(images = objs.images.map { if (it.id == id) it.copy(x = it.x + dx, y = it.y + dy) else it })
+        }
+      },
+      onResizeImage = { id, dw, dh ->
+        onMutateObjects(false) { objs ->
+          objs.copy(
+            images = objs.images.map { img ->
+              if (img.id != id) img
+              else img.copy(
+                widthDp = (img.widthDp + dw).coerceIn(48f, 1200f),
+                heightDp = (img.heightDp + dh).coerceIn(48f, 1400f),
+              )
+            },
+          )
+        }
+      },
+      onMoveImageEnd = onCommitObjects,
+      onDeleteImage = { id ->
+        if (localSelectedObjectId == id) localSelectedObjectId = null
+        onMutateObjects(true) { objs -> objs.copy(images = objs.images.filterNot { it.id == id }) }
+      },
+      onMoveLassoSelection = { dx, dy ->
+        onMoveLasso(localSelectedStrokeIndices, localSelectedObjIds, dx, dy)
+        localSelectedBounds = localSelectedBounds?.translate(dx, dy)
+      },
+      onMoveLassoSelectionEnd = onCommitLassoMove,
+      onDuplicateLassoSelection = {},
+      onDeleteLassoSelection = {
+        onDeleteLasso(localSelectedStrokeIndices, localSelectedObjIds)
+        localSelectedStrokeIndices = emptySet()
+        localSelectedObjIds = emptySet()
+        localSelectedBounds = null
+      },
+      onClearLassoSelection = {
+        localSelectedStrokeIndices = emptySet()
+        localSelectedObjIds = emptySet()
+        localSelectedBounds = null
+      },
+      selectedObjectId = localSelectedObjectId,
+      onSelectObject = { localSelectedObjectId = it },
+      onLongPressSelectObject = { localSelectedObjectId = it },
+      onMoveShape = { id, dx, dy ->
+        onMutateObjects(false) { objs ->
+          val moved = objs.shapes.map { s ->
+            if (s.id != id) s else s.copy(x1 = s.x1 + dx, y1 = s.y1 + dy, x2 = s.x2 + dx, y2 = s.y2 + dy)
+          }
+          objs.copy(shapes = StrokeTransform.syncConnectorEndpoints(moved))
+        }
+      },
+      onResizeShape = { id, dw, dh ->
+        onMutateObjects(false) { objs ->
+          val resized = objs.shapes.map { s ->
+            if (s.id != id) s
+            else if (s.type == ShapeType.LINE || s.type == ShapeType.ARROW) {
+              s.copy(x2 = s.x2 + dw, y2 = s.y2 + dh)
+            } else {
+              val l = minOf(s.x1, s.x2)
+              val t = minOf(s.y1, s.y2)
+              val w = (abs(s.x2 - s.x1) + dw).coerceIn(24f, 1200f)
+              val h = (abs(s.y2 - s.y1) + dh).coerceIn(24f, 1200f)
+              s.copy(x1 = l, y1 = t, x2 = l + w, y2 = t + h)
+            }
+          }
+          objs.copy(shapes = StrokeTransform.syncConnectorEndpoints(resized))
+        }
+      },
+      onMoveTape = { id, dx, dy ->
+        onMutateObjects(false) { objs ->
+          objs.copy(tapes = objs.tapes.map { if (it.id == id) it.copy(x = it.x + dx, y = it.y + dy) else it })
+        }
+      },
+      onResizeTape = { id, dw, dh ->
+        onMutateObjects(false) { objs ->
+          objs.copy(
+            tapes = objs.tapes.map { tp ->
+              if (tp.id != id) tp
+              else tp.copy(
+                widthDp = (tp.widthDp + dw).coerceIn(36f, 1000f),
+                heightDp = (tp.heightDp + dh).coerceIn(24f, 400f),
+              )
+            },
+          )
+        }
+      },
+      onResizeTable = { id, dw, dh ->
+        onMutateObjects(false) { objs ->
+          objs.copy(
+            tables = objs.tables.map { tbl ->
+              if (tbl.id != id) tbl
+              else {
+                val cols = tbl.cols.coerceAtLeast(1)
+                val rows = tbl.rows.coerceAtLeast(1)
+                tbl.copy(
+                  cellWidthDp = (tbl.cellWidthDp + dw / cols).coerceIn(40f, 320f),
+                  cellHeightDp = (tbl.cellHeightDp + dh / rows).coerceIn(28f, 160f),
+                )
+              }
+            },
+          )
+        }
+      },
+      onToggleTableTransparent = { id ->
+        onMutateObjects(true) { objs ->
+          objs.copy(tables = objs.tables.map { if (it.id == id) it.copy(transparentCells = !it.transparentCells) else it })
+        }
+      },
+      onResizeTextBox = { id, dw ->
+        onMutateObjects(false) { objs ->
+          objs.copy(
+            textBoxes = objs.textBoxes.map { tb ->
+              if (tb.id == id) tb.copy(widthDp = (tb.widthDp + dw).coerceIn(80f, 1000f)) else tb
+            },
+          )
+        }
+      },
+      onDeleteTextBox = { id ->
+        if (localSelectedObjectId == id) localSelectedObjectId = null
+        onMutateObjects(true) { objs -> objs.copy(textBoxes = objs.textBoxes.filterNot { it.id == id }) }
+      },
+      onDeleteStickyNote = { id ->
+        if (localSelectedObjectId == id) localSelectedObjectId = null
+        onMutateObjects(true) { objs -> objs.copy(stickyNotes = objs.stickyNotes.filterNot { it.id == id }) }
+      },
+      onResizeStickyNote = { id, dw, dh ->
+        onMutateObjects(false) { objs ->
+          objs.copy(
+            stickyNotes = objs.stickyNotes.map { sn ->
+              if (sn.id != id) sn
+              else {
+                val curH = if (sn.heightDp > 0f) sn.heightDp else if (sn.isExpanded) 132f else 56f
+                sn.copy(
+                  widthDp = (sn.widthDp + dw).coerceIn(120f, 640f),
+                  heightDp = (curH + dh).coerceIn(48f, 600f),
+                )
+              }
+            },
+          )
+        }
+      },
+      onAddTableRow = { tblId ->
+        onMutateObjects(true) { objs ->
+          objs.copy(
+            tables = objs.tables.map { tbl ->
+              if (tbl.id != tblId || tbl.rows >= 20) tbl
+              else {
+                val cells = tbl.cells.toMutableList()
+                while (cells.size < tbl.rows * tbl.cols) cells.add("")
+                repeat(tbl.cols) { cells.add("") }
+                tbl.copy(rows = tbl.rows + 1, cells = cells)
+              }
+            },
+          )
+        }
+      },
+      onRemoveTableRow = { tblId ->
+        onMutateObjects(true) { objs ->
+          objs.copy(
+            tables = objs.tables.map { tbl ->
+              if (tbl.id != tblId || tbl.rows <= 1) tbl
+              else {
+                val newRows = tbl.rows - 1
+                tbl.copy(rows = newRows, cells = tbl.cells.take(newRows * tbl.cols))
+              }
+            },
+          )
+        }
+      },
+      onAddTableCol = { tblId ->
+        onMutateObjects(true) { objs ->
+          objs.copy(
+            tables = objs.tables.map { tbl ->
+              if (tbl.id != tblId || tbl.cols >= 15) tbl
+              else {
+                val padded = tbl.cells.toMutableList().apply { while (size < tbl.rows * tbl.cols) add("") }
+                val newCells = mutableListOf<String>()
+                for (r in 0 until tbl.rows) {
+                  for (c in 0 until tbl.cols) newCells.add(padded[r * tbl.cols + c])
+                  newCells.add("")
+                }
+                tbl.copy(cols = tbl.cols + 1, cells = newCells)
+              }
+            },
+          )
+        }
+      },
+      onRemoveTableCol = { tblId ->
+        onMutateObjects(true) { objs ->
+          objs.copy(
+            tables = objs.tables.map { tbl ->
+              if (tbl.id != tblId || tbl.cols <= 1) tbl
+              else {
+                val padded = tbl.cells.toMutableList().apply { while (size < tbl.rows * tbl.cols) add("") }
+                val newCols = tbl.cols - 1
+                val newCells = mutableListOf<String>()
+                for (r in 0 until tbl.rows) {
+                  for (c in 0 until newCols) newCells.add(padded[r * tbl.cols + c])
+                }
+                tbl.copy(cols = newCols, cells = newCells)
+              }
+            },
+          )
+        }
+      },
+      pageMargin = targetPage.margin,
+      effectivePageWidthDp = targetPage.effectiveWidthDp,
+      effectivePageHeightDp = targetPage.effectiveHeightDp,
     )
     Text(
       text = "P.${targetPageIndex + 1}",
