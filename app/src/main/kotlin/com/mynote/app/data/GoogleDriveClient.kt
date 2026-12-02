@@ -44,6 +44,7 @@ object GoogleDriveClient {
   suspend fun ensureSyncFolder(
     accessToken: String,
     folderName: String = "MyNote_Backups",
+    parentFolderId: String? = null,
   ): Result<String> = withContext(Dispatchers.IO) {
     val cleanToken = accessToken.trim()
     if (cleanToken.isBlank()) {
@@ -53,7 +54,8 @@ object GoogleDriveClient {
     var createConn: HttpURLConnection? = null
     try {
       val safeFolderName = folderName.replace("'", "")
-      val query = "mimeType='$FOLDER_MIME' and name='$safeFolderName' and trashed=false"
+      val parentClause = if (!parentFolderId.isNullOrBlank()) " and '$parentFolderId' in parents" else ""
+      val query = "mimeType='$FOLDER_MIME' and name='$safeFolderName' and trashed=false$parentClause"
       val encodedQ = URLEncoder.encode(query, "UTF-8")
       val searchUrl = "$DRIVE_FILES_URL?q=$encodedQ&fields=files(id,name)&pageSize=5"
 
@@ -87,6 +89,9 @@ object GoogleDriveClient {
       val createBody = JSONObject()
         .put("name", safeFolderName)
         .put("mimeType", FOLDER_MIME)
+      if (!parentFolderId.isNullOrBlank()) {
+        createBody.put("parents", JSONArray().put(parentFolderId))
+      }
       createConn.outputStream.use { it.write(createBody.toString().toByteArray(Charsets.UTF_8)) }
 
       val createCode = createConn.responseCode
@@ -109,11 +114,28 @@ object GoogleDriveClient {
     }
   }
 
+  suspend fun ensureFolderPath(
+    accessToken: String,
+    folderSegments: List<String>,
+    rootFolderName: String = "MyNote_PDF",
+  ): Result<String> = withContext(Dispatchers.IO) {
+    var parentId = ensureSyncFolder(accessToken, rootFolderName).getOrElse { return@withContext Result.failure(it) }
+    for (seg in folderSegments) {
+      val clean = seg.trim()
+      if (clean.isEmpty()) continue
+      parentId = ensureSyncFolder(accessToken, clean, parentFolderId = parentId).getOrElse {
+        return@withContext Result.failure(it)
+      }
+    }
+    Result.success(parentId)
+  }
+
   suspend fun uploadBackupFile(
     accessToken: String,
     fileName: String,
     zipFile: File,
     mimeType: String = "application/zip",
+    targetFolderId: String? = null,
   ): Result<DriveBackupFile> = withContext(Dispatchers.IO) {
     val cleanToken = accessToken.trim()
     if (cleanToken.isBlank()) {
@@ -122,7 +144,7 @@ object GoogleDriveClient {
     if (!zipFile.exists() || zipFile.length() <= 0L) {
       return@withContext Result.failure(IllegalStateException("アップロードするバックアップファイルが見つかりません。"))
     }
-    val folderId = ensureSyncFolder(cleanToken).getOrElse { return@withContext Result.failure(it) }
+    val folderId = targetFolderId ?: ensureSyncFolder(cleanToken).getOrElse { return@withContext Result.failure(it) }
 
     val boundary = "MyNoteBoundary_${UUID.randomUUID().toString().replace("-", "")}"
     val metadataJson = JSONObject()
@@ -193,6 +215,7 @@ object GoogleDriveClient {
     mimeType: String = "application/pdf",
     expectedRemoteModifiedTime: String? = null,
     forceOverwrite: Boolean = true,
+    targetFolderId: String? = null,
   ): Result<DriveBackupFile> = withContext(Dispatchers.IO) {
     val cleanToken = accessToken.trim()
     if (cleanToken.isBlank()) {
@@ -201,7 +224,11 @@ object GoogleDriveClient {
     if (!file.exists() || file.length() <= 0L) {
       return@withContext Result.failure(IllegalStateException("アップロードするファイルが見つかりません。"))
     }
-    val existing = listBackupFiles(cleanToken).getOrNull()?.firstOrNull { it.name == fileName }
+    val existing = if (targetFolderId != null) {
+      findFileInFolder(cleanToken, targetFolderId, fileName)
+    } else {
+      listBackupFiles(cleanToken).getOrNull()?.firstOrNull { it.name == fileName }
+    }
     if (existing != null && !forceOverwrite &&
       !expectedRemoteModifiedTime.isNullOrBlank() &&
       existing.modifiedTime != expectedRemoteModifiedTime
@@ -214,6 +241,7 @@ object GoogleDriveClient {
         fileName = fileName,
         zipFile = file,
         mimeType = mimeType,
+        targetFolderId = targetFolderId,
       )
     }
 
@@ -266,6 +294,40 @@ object GoogleDriveClient {
       )
     } catch (e: Exception) {
       Result.failure(e)
+    } finally {
+      conn?.disconnect()
+    }
+  }
+
+  private fun findFileInFolder(
+    cleanToken: String,
+    folderId: String,
+    fileName: String,
+  ): DriveBackupFile? {
+    val safeName = fileName.replace("'", "")
+    val query = "'$folderId' in parents and name='$safeName' and trashed=false"
+    val encodedQ = URLEncoder.encode(query, "UTF-8")
+    val url = "$DRIVE_FILES_URL?q=$encodedQ&fields=files(id,name,modifiedTime,size,mimeType)&pageSize=5"
+    var conn: HttpURLConnection? = null
+    return try {
+      conn = (URL(url).openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 15_000
+        readTimeout = 20_000
+        setRequestProperty("Authorization", "Bearer $cleanToken")
+      }
+      if (conn.responseCode !in 200..299) return null
+      val body = conn.inputStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+      val obj = JSONObject(body).optJSONArray("files")?.optJSONObject(0) ?: return null
+      DriveBackupFile(
+        id = obj.optString("id"),
+        name = obj.optString("name", fileName),
+        modifiedTime = obj.optString("modifiedTime"),
+        sizeBytes = obj.optString("size").toLongOrNull() ?: 0L,
+        mimeType = obj.optString("mimeType", "application/pdf"),
+      )
+    } catch (_: Exception) {
+      null
     } finally {
       conn?.disconnect()
     }

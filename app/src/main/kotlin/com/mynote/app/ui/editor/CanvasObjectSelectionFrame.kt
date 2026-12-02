@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -74,6 +76,13 @@ fun CanvasObjectSelectionFrame(
   onRemoveTableCol: (String) -> Unit = {},
   onDismiss: () -> Unit,
   onCreateConnector: (String) -> Unit = {},
+  onCropImage: (String) -> Unit = {},
+  onOcrImage: (String) -> Unit = {},
+  onToggleAnchorInkToImage: (String) -> Unit = {},
+  onFlipHorizontal: (CanvasObjectKind, String) -> Unit = { _, _ -> },
+  onFlipVertical: (CanvasObjectKind, String) -> Unit = { _, _ -> },
+  onOpenAlignSheet: () -> Unit = {},
+  onGroupObject: (CanvasObjectKind, String) -> Unit = { _, _ -> },
 ) {
   val scale = camera.zoom * density
   val currentScale by rememberUpdatedState(scale)
@@ -241,7 +250,9 @@ fun CanvasObjectSelectionFrame(
     Row(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(2.dp),
-      modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+      modifier = Modifier
+        .horizontalScroll(rememberScrollState())
+        .padding(horizontal = 8.dp, vertical = 2.dp),
     ) {
       if (tableItem != null) {
         TextButton(
@@ -319,7 +330,51 @@ fun CanvasObjectSelectionFrame(
               Text("接続", style = MaterialTheme.typography.labelSmall)
             }
           }
+          TextButton(
+            onClick = { onFlipHorizontal(hit.kind, hit.id) },
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+          ) {
+            Text("左右反転", style = MaterialTheme.typography.labelSmall)
+          }
+          TextButton(
+            onClick = { onFlipVertical(hit.kind, hit.id) },
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+          ) {
+            Text("上下反転", style = MaterialTheme.typography.labelSmall)
+          }
         }
+      } else if (hit.kind == CanvasObjectKind.IMAGE) {
+        TextButton(
+          onClick = { onCropImage(hit.id) },
+          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+        ) {
+          Text("トリム", style = MaterialTheme.typography.labelSmall)
+        }
+        TextButton(
+          onClick = { onOcrImage(hit.id) },
+          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+        ) {
+          Text("OCR", style = MaterialTheme.typography.labelSmall)
+        }
+        TextButton(
+          onClick = { onToggleAnchorInkToImage(hit.id) },
+          contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+        ) {
+          Text("手書き連動", style = MaterialTheme.typography.labelSmall)
+        }
+      }
+
+      TextButton(
+        onClick = { onGroupObject(hit.kind, hit.id) },
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+      ) {
+        Text("グループ", style = MaterialTheme.typography.labelSmall)
+      }
+      TextButton(
+        onClick = onOpenAlignSheet,
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+      ) {
+        Text("整列", style = MaterialTheme.typography.labelSmall)
       }
 
       TextButton(

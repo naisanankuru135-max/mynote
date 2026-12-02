@@ -37,6 +37,7 @@ import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.PointerInputModifierNode
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.util.fastForEach
 import androidx.core.graphics.withSave
@@ -49,9 +50,11 @@ import androidx.ink.geometry.MutableVec
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.ink.strokes.Stroke
 import com.mynote.app.data.FingerTouchMode
+import com.mynote.app.data.PenFeedbackManager
 import com.mynote.app.data.StylusButtonAction
 import com.mynote.app.data.TimedStroke
 import kotlin.math.abs
+import kotlin.math.hypot
 
 enum class EditorTool(val label: String) {
   PEN("ペン"),
@@ -134,8 +137,15 @@ fun DrawingSurface(
   strokeRenderGeneration: Long = 0L,
   onPdfTextTap: (worldPos: Offset) -> Unit = {},
   onPointerDownOnCanvas: () -> Unit = {},
+  hideAllAnnotations: Boolean = false,
+  onEraseDragWithPressure: ((screenX: Float, screenY: Float, pressure: Float) -> Unit)? = null,
+  onFourFingerTap: () -> Unit = {},
+  penSoundEnabled: Boolean = false,
+  penHapticEnabled: Boolean = false,
+  penFeedbackManager: PenFeedbackManager? = null,
 ) {
   val density = LocalDensity.current.density
+  val hostView = LocalView.current
 
   var pendingStrokes by remember(activeLayerId) { mutableStateOf<List<Stroke>>(emptyList()) }
   var hoverScreenPos by remember { mutableStateOf<Offset?>(null) }
@@ -202,6 +212,11 @@ fun DrawingSurface(
   val currentOnLaserPoint by rememberUpdatedState(onLaserPoint)
   val currentOnTwoFingerTap by rememberUpdatedState(onTwoFingerTap)
   val currentOnThreeFingerTap by rememberUpdatedState(onThreeFingerTap)
+  val currentOnFourFingerTap by rememberUpdatedState(onFourFingerTap)
+  val currentOnEraseDragWithPressure by rememberUpdatedState(onEraseDragWithPressure)
+  val currentPenSoundEnabled by rememberUpdatedState(penSoundEnabled)
+  val currentPenHapticEnabled by rememberUpdatedState(penHapticEnabled)
+  val currentFeedbackManager by rememberUpdatedState(penFeedbackManager)
   val currentOnPdfTextTap by rememberUpdatedState(onPdfTextTap)
   val currentOnPointerDownOnCanvas by rememberUpdatedState(onPointerDownOnCanvas)
   val currentActiveToolState by rememberUpdatedState(activeTool)
@@ -215,33 +230,22 @@ fun DrawingSurface(
       val nativeCanvas = drawContext.canvas.nativeCanvas
       val bounds = drawContext.size.toRect()
 
-      fun drawLayerStrokes(
-        combined: List<TimedStroke>,
+      fun drawSingleStroke(
+        timed: TimedStroke,
         strokeMatrix: android.graphics.Matrix,
       ) {
-        combined.fastForEach { timed ->
-          val stroke = timed.stroke
-          val isFutureDuringSync = audioSyncClipRange != null &&
-            audioSyncCutoffMs != null &&
-            timed.timestampMs in audioSyncClipRange &&
-            timed.timestampMs > audioSyncCutoffMs
-          val needsMultiply = !isFutureDuringSync &&
-            stroke.brush.family == StockBrushes.highlighter() &&
-            !smartInversion
+        val stroke = timed.stroke
+        val isFutureDuringSync = audioSyncClipRange != null &&
+          audioSyncCutoffMs != null &&
+          timed.timestampMs in audioSyncClipRange &&
+          timed.timestampMs > audioSyncCutoffMs
+        val needsMultiply = !isFutureDuringSync &&
+          stroke.brush.family == StockBrushes.highlighter() &&
+          !smartInversion
 
-          if (isFutureDuringSync || needsMultiply) {
-            val specialPaint = if (isFutureDuringSync) dimmedPaint else multiplyPaint
-            drawContext.canvas.withSaveLayer(bounds, specialPaint) {
-              nativeCanvas.withSave {
-                concat(strokeMatrix)
-                canvasStrokeRenderer.draw(
-                  canvas = this,
-                  stroke = stroke,
-                  strokeToScreenTransform = strokeMatrix,
-                )
-              }
-            }
-          } else {
+        if (isFutureDuringSync || needsMultiply) {
+          val specialPaint = if (isFutureDuringSync) dimmedPaint else multiplyPaint
+          drawContext.canvas.withSaveLayer(bounds, specialPaint) {
             nativeCanvas.withSave {
               concat(strokeMatrix)
               canvasStrokeRenderer.draw(
@@ -251,10 +255,36 @@ fun DrawingSurface(
               )
             }
           }
+        } else {
+          nativeCanvas.withSave {
+            concat(strokeMatrix)
+            canvasStrokeRenderer.draw(
+              canvas = this,
+              stroke = stroke,
+              strokeToScreenTransform = strokeMatrix,
+            )
+          }
         }
       }
 
-      if (stripPages.isNotEmpty()) {
+      fun drawLayerStrokes(
+        combined: List<TimedStroke>,
+        strokeMatrix: android.graphics.Matrix,
+      ) {
+        // Under-ink highlighter pass (G-08): draw highlighters first with Multiply before regular ink
+        combined.fastForEach { timed ->
+          if (timed.stroke.brush.family == StockBrushes.highlighter()) {
+            drawSingleStroke(timed, strokeMatrix)
+          }
+        }
+        combined.fastForEach { timed ->
+          if (timed.stroke.brush.family != StockBrushes.highlighter()) {
+            drawSingleStroke(timed, strokeMatrix)
+          }
+        }
+      }
+
+      if (!hideAllAnnotations && stripPages.isNotEmpty()) {
         stripPages.fastForEach { pageEntry ->
           val pageMatrix = VerticalStripLayout.pageCameraFor(camera, pageEntry.topYDp, density)
             .worldToScreenAndroidMatrix(density)
@@ -274,7 +304,7 @@ fun DrawingSurface(
         if (pendingStrokes.isNotEmpty()) {
           drawLayerStrokes(pendingStrokes.map { TimedStroke(it) }, worldToScreenAndroidMatrix)
         }
-      } else {
+      } else if (!hideAllAnnotations) {
         layers.fastForEach { layer ->
           if (!layer.isVisible) return@fastForEach
           val baseList = layer.strokes
@@ -338,7 +368,13 @@ fun DrawingSurface(
                 onDragEnd = { currentOnEraseEnd() },
                 onDragCancel = { currentOnEraseEnd() },
                 onDrag = { change, _ ->
-                  currentOnEraseDrag(change.position.x, change.position.y)
+                  val pressure = change.pressure.takeIf { it > 0f } ?: 0.5f
+                  val pressureHandler = currentOnEraseDragWithPressure
+                  if (pressureHandler != null) {
+                    pressureHandler(change.position.x, change.position.y, pressure)
+                  } else {
+                    currentOnEraseDrag(change.position.x, change.position.y)
+                  }
                   change.consume()
                 },
               )
@@ -496,6 +532,8 @@ fun DrawingSurface(
             var lassoingWithFinger = false
             var firedStylusOneShot = false
             var firstTouchScreenPos: Offset? = null
+            var lastStylusPos: Offset? = null
+            var lastStylusTimeMs = 0L
 
             while (true) {
               val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -503,6 +541,7 @@ fun DrawingSurface(
               val pressedCount = pressedChanges.size
 
               if (pressedCount == 0) {
+                lastStylusPos = null
                 if (gestureActive) {
                   if (erasingWithStylus) {
                     erasingWithStylus = false
@@ -518,9 +557,10 @@ fun DrawingSurface(
                   }
                   firedStylusOneShot = false
                   val elapsed = System.currentTimeMillis() - startTime
-                  if (!hadNonTouchPointer && elapsed < 350L && totalMovement < 25f) {
-                    if (maxTouchPointers == 2) currentOnTwoFingerTap()
-                    else if (maxTouchPointers >= 3) currentOnThreeFingerTap()
+                  if (!hadNonTouchPointer && elapsed < 380L && totalMovement < 28f) {
+                    if (maxTouchPointers >= 4) currentOnFourFingerTap()
+                    else if (maxTouchPointers == 3) currentOnThreeFingerTap()
+                    else if (maxTouchPointers == 2) currentOnTwoFingerTap()
                     else if (currentTapSeekActive && maxTouchPointers == 1) {
                       val lastPos = firstTouchScreenPos ?: event.changes.firstOrNull()?.position
                       if (lastPos != null) {
@@ -602,7 +642,13 @@ fun DrawingSurface(
                       erasingWithStylus = true
                       currentOnEraseStart()
                     }
-                    currentOnEraseDrag(activeStylusChange.position.x, activeStylusChange.position.y)
+                    val pressure = activeStylusChange.pressure.takeIf { it > 0f } ?: 0.5f
+                    val pressureHandler = currentOnEraseDragWithPressure
+                    if (pressureHandler != null) {
+                      pressureHandler(activeStylusChange.position.x, activeStylusChange.position.y, pressure)
+                    } else {
+                      currentOnEraseDrag(activeStylusChange.position.x, activeStylusChange.position.y)
+                    }
                     activeStylusChange.consume()
                   }
                   StylusButtonAction.LASSO -> {
@@ -632,6 +678,23 @@ fun DrawingSurface(
                     activeStylusChange.consume()
                   }
                   StylusButtonAction.NONE -> Unit
+                }
+              } else if (stylusPtr != null && currentActiveToolState == EditorTool.PEN) {
+                // Passive sound/haptic feedback for stylus drawing — NEVER consumes stylus pointer!
+                val fm = currentFeedbackManager
+                if (fm != null && (currentPenSoundEnabled || currentPenHapticEnabled)) {
+                  val nowMs = System.currentTimeMillis()
+                  val prev = lastStylusPos
+                  if (prev == null) {
+                    fm.onStylusDown(hostView, currentPenSoundEnabled, currentPenHapticEnabled)
+                  } else {
+                    val dt = (nowMs - lastStylusTimeMs).coerceAtLeast(1L)
+                    val dist = hypot(stylusPtr.position.x - prev.x, stylusPtr.position.y - prev.y)
+                    val velocity = dist * 1000f / dt
+                    fm.onStylusMove(hostView, velocity, currentPenSoundEnabled, currentPenHapticEnabled)
+                  }
+                  lastStylusPos = stylusPtr.position
+                  lastStylusTimeMs = nowMs
                 }
               }
 

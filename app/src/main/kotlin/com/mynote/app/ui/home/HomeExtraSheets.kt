@@ -1,8 +1,12 @@
 package com.mynote.app.ui.home
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -44,12 +48,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -58,16 +66,25 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.CircleShape
+import com.mynote.app.data.AppSettings
+import com.mynote.app.data.COVER_COLOR_PRESETS
 import com.mynote.app.data.DailyStudyMetric
 import com.mynote.app.data.DueTapeItem
 import com.mynote.app.data.NotebookDocument
 import com.mynote.app.data.NotebookMeta
+import com.mynote.app.data.SmartAccessBundle
+import com.mynote.app.data.WebDavConfig
+import com.mynote.app.data.WebDavProviderPreset
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -88,6 +105,9 @@ fun QuickCreateTileSheet(
   onDocumentScan: () -> Unit,
   onTakePhoto: () -> Unit,
   onCreateFolder: () -> Unit,
+  onImportMultiPdf: () -> Unit = {},
+  onCreateDiary: () -> Unit = {},
+  onOpenSmartViews: () -> Unit = {},
 ) {
   ModalBottomSheet(onDismissRequest = onDismiss) {
     Column(
@@ -107,9 +127,12 @@ fun QuickCreateTileSheet(
         QuickTileItem(Icons.Default.TextFields, "詳細作成") { onDismiss(); onQuickText() }
         QuickTileItem(Icons.Default.Mic, "音声録音ノート") { onDismiss(); onQuickAudio() }
         QuickTileItem(Icons.Default.PictureAsPdf, "PDF読込") { onDismiss(); onImportPdf() }
+        QuickTileItem(Icons.Default.PictureAsPdf, "複数PDF一括") { onDismiss(); onImportMultiPdf() }
         QuickTileItem(Icons.Default.DocumentScanner, "書類スキャン") { onDismiss(); onDocumentScan() }
         QuickTileItem(Icons.Default.CameraAlt, "カメラ撮影") { onDismiss(); onTakePhoto() }
         QuickTileItem(Icons.Default.CreateNewFolder, "フォルダ作成") { onDismiss(); onCreateFolder() }
+        QuickTileItem(Icons.Default.Draw, "デジタルダイアリー") { onDismiss(); onCreateDiary() }
+        QuickTileItem(Icons.Default.Search, "スマート集約") { onDismiss(); onOpenSmartViews() }
       }
       Spacer(Modifier.height(14.dp))
     }
@@ -716,6 +739,321 @@ fun FsrsReviewDialog(
       if (current != null) {
         TextButton(onClick = onDismiss) { Text("あとで") }
       }
+    },
+  )
+}
+
+/**
+ * Ticket G-45: Cross-notebook Smart Access sheet aggregating unfinished To-Dos, photos, audios, and bookmarks.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SmartAccessSheet(
+  bundle: SmartAccessBundle?,
+  onJumpToPage: (notebookId: String, pageIndex: Int) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var selectedTab by remember { mutableIntStateOf(0) }
+  val tabs = listOf("未完了To-Do", "全写真", "全音声", "全ブックマーク")
+
+  ModalBottomSheet(onDismissRequest = onDismiss) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 20.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Text("スマートアクセス (全ノート自動集約)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+      ) {
+        tabs.forEachIndexed { idx, label ->
+          val count = when (idx) {
+            0 -> bundle?.todos?.size ?: 0
+            1 -> bundle?.photos?.size ?: 0
+            2 -> bundle?.audios?.size ?: 0
+            else -> bundle?.bookmarks?.size ?: 0
+          }
+          FilterChip(
+            selected = selectedTab == idx,
+            onClick = { selectedTab = idx },
+            label = { Text("$label ($count)") },
+          )
+        }
+      }
+
+      Column(
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(min = 140.dp, max = 380.dp)
+          .verticalScroll(rememberScrollState()),
+      ) {
+        if (bundle == null) {
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            Text("ノートを検索・集約しています...")
+          }
+        } else {
+          when (selectedTab) {
+            0 -> {
+              if (bundle.todos.isEmpty()) Text("未完了のTo-Doはありません。")
+              bundle.todos.forEach { todo ->
+                Surface(
+                  onClick = { onDismiss(); onJumpToPage(todo.notebookId, todo.pageIndex) },
+                  shape = RoundedCornerShape(10.dp),
+                  color = MaterialTheme.colorScheme.surfaceVariant,
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Column(modifier = Modifier.padding(10.dp)) {
+                    Text("☐ ${todo.text}", fontWeight = FontWeight.SemiBold)
+                    Text("${todo.notebookTitle} · P.${todo.pageIndex + 1}", style = MaterialTheme.typography.labelSmall)
+                  }
+                }
+              }
+            }
+            1 -> {
+              if (bundle.photos.isEmpty()) Text("貼付された写真・図表はまだありません。")
+              bundle.photos.forEach { photo ->
+                Surface(
+                  onClick = { onDismiss(); onJumpToPage(photo.notebookId, photo.pageIndex) },
+                  shape = RoundedCornerShape(10.dp),
+                  color = MaterialTheme.colorScheme.surfaceVariant,
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Column(modifier = Modifier.padding(10.dp)) {
+                    Text("🖼 ${photo.fileName}", fontWeight = FontWeight.SemiBold)
+                    Text("${photo.notebookTitle} · P.${photo.pageIndex + 1}", style = MaterialTheme.typography.labelSmall)
+                  }
+                }
+              }
+            }
+            2 -> {
+              if (bundle.audios.isEmpty()) Text("録音された音声はまだありません。")
+              bundle.audios.forEach { audio ->
+                Surface(
+                  onClick = { onDismiss(); onJumpToPage(audio.notebookId, audio.clip.pageIndex) },
+                  shape = RoundedCornerShape(10.dp),
+                  color = MaterialTheme.colorScheme.surfaceVariant,
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Column(modifier = Modifier.padding(10.dp)) {
+                    Text("🎙 ${audio.clip.title}", fontWeight = FontWeight.SemiBold)
+                    Text("${audio.notebookTitle} · P.${audio.clip.pageIndex + 1}", style = MaterialTheme.typography.labelSmall)
+                  }
+                }
+              }
+            }
+            else -> {
+              if (bundle.bookmarks.isEmpty()) Text("ブックマーク・抜粋リンクはまだありません。")
+              bundle.bookmarks.forEach { bm ->
+                Surface(
+                  onClick = { onDismiss(); onJumpToPage(bm.notebookId, bm.bookmark.pageIndex) },
+                  shape = RoundedCornerShape(10.dp),
+                  color = MaterialTheme.colorScheme.surfaceVariant,
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Column(modifier = Modifier.padding(10.dp)) {
+                    Text("🔖 ${bm.bookmark.label}", fontWeight = FontWeight.SemiBold)
+                    Text("${bm.notebookTitle} · P.${bm.bookmark.pageIndex + 1}", style = MaterialTheme.typography.labelSmall)
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      Spacer(Modifier.height(12.dp))
+    }
+  }
+}
+
+/**
+ * Ticket G-47: Auto-generated Annual + Monthly + Weekly Digital Diary Creation Dialog.
+ */
+@Composable
+fun CreateDigitalDiaryDialog(
+  onCreate: (year: Int, month: Int, monthCount: Int, includeWeekly: Boolean, coverColorHex: Long) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val nowCal = remember { Calendar.getInstance() }
+  var year by remember { mutableIntStateOf(nowCal.get(Calendar.YEAR)) }
+  var month by remember { mutableIntStateOf(nowCal.get(Calendar.MONTH) + 1) }
+  var monthCount by remember { mutableIntStateOf(12) }
+  var includeWeekly by remember { mutableStateOf(true) }
+  var coverColor by remember { mutableStateOf(COVER_COLOR_PRESETS.first()) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("デジタルダイアリー自動生成") },
+    text = {
+      Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+      ) {
+        Text("開始年・月・期間を選ぶと年間・月間・週間ページが相互リンク付きで生成されます。", style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          FilterChip(selected = false, onClick = { year = (year - 1).coerceAtLeast(2024) }, label = { Text("${year - 1}年") })
+          FilterChip(selected = true, onClick = {}, label = { Text("${year}年") })
+          FilterChip(selected = false, onClick = { year = (year + 1).coerceAtMost(2035) }, label = { Text("${year + 1}年") })
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+          listOf(1, 4, 9, 10).forEach { m ->
+            FilterChip(selected = month == m, onClick = { month = m }, label = { Text("${m}月始まり") })
+          }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          listOf(3, 6, 12).forEach { c ->
+            FilterChip(selected = monthCount == c, onClick = { monthCount = c }, label = { Text("${c}ヶ月間") })
+          }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+          Text("週間計画ページを含める", modifier = Modifier.weight(1f))
+          Switch(checked = includeWeekly, onCheckedChange = { includeWeekly = it })
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          COVER_COLOR_PRESETS.take(6).forEach { hex ->
+            Box(
+              modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(Color(hex))
+                .border(if (coverColor == hex) 2.5.dp else 1.dp, if (coverColor == hex) MaterialTheme.colorScheme.primary else Color.Gray, CircleShape)
+                .clickable { coverColor = hex },
+            )
+          }
+        }
+      }
+    },
+    confirmButton = {
+      Button(onClick = { onCreate(year, month, monthCount, includeWeekly, coverColor) }) { Text("生成して開く") }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("キャンセル") }
+    },
+  )
+}
+
+/**
+ * Tickets C-05 & G-39: SAF / Syncthing folder sync & Multi-cloud WebDAV/Nextcloud/NAS backup dialog.
+ */
+@Composable
+fun CloudAndLocalSyncDialog(
+  settings: AppSettings,
+  isWebDavBusy: Boolean,
+  onLoadSavedPassword: suspend () -> String,
+  onPickSafFolder: () -> Unit,
+  onRunSafSyncNow: () -> Unit,
+  onSaveWebDav: (WebDavConfig, String) -> Unit,
+  onTestWebDav: (WebDavConfig, String) -> Unit,
+  onRunWebDavBackupNow: (WebDavConfig, String) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var preset by remember(settings.webDavConfig.preset) { mutableStateOf(settings.webDavConfig.preset) }
+  var baseUrl by remember(settings.webDavConfig.baseUrl) { mutableStateOf(settings.webDavConfig.baseUrl) }
+  var username by remember(settings.webDavConfig.username) { mutableStateOf(settings.webDavConfig.username) }
+  var password by remember { mutableStateOf("") }
+  var enabled by remember(settings.webDavConfig.enabled) { mutableStateOf(settings.webDavConfig.enabled) }
+
+  LaunchedEffect(Unit) {
+    val saved = onLoadSavedPassword()
+    if (saved.isNotEmpty()) password = saved
+  }
+
+  fun currentConfig() = WebDavConfig(
+    enabled = enabled,
+    preset = preset,
+    baseUrl = baseUrl.trim(),
+    username = username.trim(),
+    autoSyncOnSave = settings.webDavConfig.autoSyncOnSave,
+    lastSyncAtMs = settings.webDavConfig.lastSyncAtMs,
+  )
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("SAF ローカル / WebDAV・NAS マルチ同期") },
+    text = {
+      Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+      ) {
+        Text("① 任意ローカルフォルダ (Syncthing / SAF 直接同期)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        Text(
+          text = settings.safSyncTreeUri.ifBlank { "未選択（フォルダを指定するとZIPとPDF階層ミラーを書き出せます）" },
+          style = MaterialTheme.typography.bodySmall,
+          maxLines = 2,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          FilledTonalButton(onClick = onPickSafFolder) { Text("フォルダ選択") }
+          Button(
+            onClick = onRunSafSyncNow,
+            enabled = settings.safSyncTreeUri.isNotBlank(),
+          ) { Text("今すぐSAF同期") }
+        }
+
+        androidx.compose.material3.HorizontalDivider()
+        Text("② WebDAV / Nextcloud / OneDrive / NAS バックアップ", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+          WebDavProviderPreset.entries.forEach { p ->
+            FilterChip(
+              selected = preset == p,
+              onClick = {
+                preset = p
+                if (baseUrl.isBlank() || baseUrl == settings.webDavConfig.preset.defaultEndpoint) {
+                  baseUrl = p.defaultEndpoint
+                }
+              },
+              label = { Text(p.displayName, style = MaterialTheme.typography.labelSmall) },
+            )
+          }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+          Text("WebDAV 同期を有効化", modifier = Modifier.weight(1f))
+          Switch(checked = enabled, onCheckedChange = { enabled = it })
+        }
+        OutlinedTextField(
+          value = baseUrl,
+          onValueChange = { baseUrl = it },
+          label = { Text("WebDAV エンドポイント URL") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+          value = username,
+          onValueChange = { username = it },
+          label = { Text("ユーザー名") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+          value = password,
+          onValueChange = { password = it },
+          label = { Text("アプリパスワード / トークン") },
+          visualTransformation = PasswordVisualTransformation(),
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedButton(
+            onClick = { onTestWebDav(currentConfig(), password) },
+            enabled = !isWebDavBusy && baseUrl.isNotBlank(),
+          ) { Text("接続テスト") }
+          Button(
+            onClick = { onRunWebDavBackupNow(currentConfig(), password) },
+            enabled = !isWebDavBusy && baseUrl.isNotBlank(),
+          ) { Text(if (isWebDavBusy) "送信中..." else "バックアップ送信") }
+        }
+      }
+    },
+    confirmButton = {
+      Button(onClick = {
+        onSaveWebDav(currentConfig(), password)
+        onDismiss()
+      }) { Text("保存") }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) { Text("閉じる") }
     },
   )
 }

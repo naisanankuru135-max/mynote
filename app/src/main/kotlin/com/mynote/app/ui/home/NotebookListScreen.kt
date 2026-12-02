@@ -186,6 +186,8 @@ fun NotebookListScreen(
   onOpenNotebook: (String) -> Unit,
   modifier: Modifier = Modifier,
   onOpenNotebookAtPage: (String, Int) -> Unit = { id, _ -> onOpenNotebook(id) },
+  startFsrsOnLaunch: Boolean = false,
+  onConsumeFsrsLaunch: () -> Unit = {},
   viewModel: NotebookListViewModel = viewModel(
     factory = NotebookListViewModel.Factory(repository),
   ),
@@ -197,6 +199,9 @@ fun NotebookListScreen(
 
   var showCreateDialog by remember { mutableStateOf(false) }
   var showQuickCreateSheet by remember { mutableStateOf(false) }
+  var showSmartAccessSheet by remember { mutableStateOf(false) }
+  var showCreateDiaryDialog by remember { mutableStateOf(false) }
+  var showCloudSyncDialog by remember { mutableStateOf(false) }
   var showAssetGallery by remember { mutableStateOf(false) }
   var showCrossAiDialog by remember { mutableStateOf(false) }
   var showFsrsDialog by remember { mutableStateOf(false) }
@@ -211,6 +216,7 @@ fun NotebookListScreen(
   var renameTarget by remember { mutableStateOf<NotebookMeta?>(null) }
   var renameFolderTarget by remember { mutableStateOf<NotebookFolder?>(null) }
   var deleteFolderTarget by remember { mutableStateOf<NotebookFolder?>(null) }
+  var pendingFolderUnlock by remember { mutableStateOf<NotebookFolder?>(null) }
   var singleMoveNotebookTarget by remember { mutableStateOf<NotebookMeta?>(null) }
   var showBatchMoveDialog by remember { mutableStateOf(false) }
   var showBatchTagDialog by remember { mutableStateOf(false) }
@@ -219,12 +225,48 @@ fun NotebookListScreen(
   var showEmptyTrashConfirm by remember { mutableStateOf(false) }
   var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
+  LaunchedEffect(startFsrsOnLaunch) {
+    if (startFsrsOnLaunch) {
+      viewModel.refreshStatsAndFonts()
+      showFsrsDialog = true
+      onConsumeFsrsLaunch()
+    }
+  }
+
   val pdfPickerLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.OpenDocument(),
   ) { uri ->
     if (uri != null) {
       viewModel.importPdf(context, uri, onOpenNotebook)
     }
+  }
+
+  val multiPdfPickerLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenMultipleDocuments(),
+  ) { uris ->
+    if (uris.isNotEmpty()) {
+      viewModel.importMultiplePdfNotebooks(context, uris)
+    }
+  }
+
+  val safSyncFolderLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenDocumentTree(),
+  ) { uri ->
+    if (uri != null) viewModel.setSafSyncTreeUri(context, uri)
+  }
+
+  val packExportLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.CreateDocument("application/zip"),
+  ) { uri ->
+    if (uri != null) {
+      context.contentResolver.openOutputStream(uri)?.let { out -> viewModel.exportMyNotePack(out) }
+    }
+  }
+
+  val packImportLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) viewModel.importMyNotePack(context, uri)
   }
 
   val cameraCaptureLauncher = rememberLauncherForActivityResult(
@@ -653,9 +695,18 @@ fun NotebookListScreen(
                     FolderPillChip(
                       folder = child,
                       count = count,
-                      onClick = { viewModel.selectFolder(child.id) },
+                      onClick = {
+                        if (child.isLocked && (uiState.settings.pinHashSha256 != null || com.mynote.app.data.BiometricUnlockHelper.canAuthenticate(context))) {
+                          pendingFolderUnlock = child
+                        } else {
+                          viewModel.selectFolder(child.id)
+                        }
+                      },
                       onRename = { renameFolderTarget = child },
                       onDelete = { deleteFolderTarget = child },
+                      onToggleLock = { viewModel.toggleFolderLock(child.id) },
+                      onMoveLeft = { viewModel.moveFolderOrder(child.id, moveUp = true) },
+                      onMoveRight = { viewModel.moveFolderOrder(child.id, moveUp = false) },
                     )
                   }
                 }
@@ -675,9 +726,18 @@ fun NotebookListScreen(
                 FolderPillChip(
                   folder = folder,
                   count = count,
-                  onClick = { viewModel.selectFolder(folder.id) },
+                  onClick = {
+                    if (folder.isLocked && (uiState.settings.pinHashSha256 != null || com.mynote.app.data.BiometricUnlockHelper.canAuthenticate(context))) {
+                      pendingFolderUnlock = folder
+                    } else {
+                      viewModel.selectFolder(folder.id)
+                    }
+                  },
                   onRename = { renameFolderTarget = folder },
                   onDelete = { deleteFolderTarget = folder },
+                  onToggleLock = { viewModel.toggleFolderLock(folder.id) },
+                  onMoveLeft = { viewModel.moveFolderOrder(folder.id, moveUp = true) },
+                  onMoveRight = { viewModel.moveFolderOrder(folder.id, moveUp = false) },
                 )
               }
               OutlinedButton(
@@ -760,7 +820,7 @@ fun NotebookListScreen(
           }
           else -> {
             LazyVerticalGrid(
-              columns = if (uiState.isListView) GridCells.Fixed(1) else GridCells.Adaptive(minSize = 185.dp),
+              columns = if (uiState.isListView || uiState.settings.compactHomeListMode) GridCells.Fixed(1) else GridCells.Adaptive(minSize = 185.dp),
               contentPadding = PaddingValues(bottom = 104.dp),
               horizontalArrangement = Arrangement.spacedBy(12.dp),
               verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -973,6 +1033,65 @@ fun NotebookListScreen(
       onDocumentScan = { launchDocumentScanner() },
       onTakePhoto = { launchCameraCapture() },
       onCreateFolder = { showCreateFolderDialog = true },
+      onImportMultiPdf = { multiPdfPickerLauncher.launch(arrayOf("application/pdf")) },
+      onCreateDiary = { showCreateDiaryDialog = true },
+      onOpenSmartViews = {
+        viewModel.loadSmartAccessBundle()
+        showSmartAccessSheet = true
+      },
+    )
+  }
+
+  if (showSmartAccessSheet) {
+    SmartAccessSheet(
+      bundle = uiState.smartAccessBundle,
+      onJumpToPage = { nbId, pageIdx -> onOpenNotebookAtPage(nbId, pageIdx) },
+      onDismiss = { showSmartAccessSheet = false },
+    )
+  }
+
+  if (showCreateDiaryDialog) {
+    CreateDigitalDiaryDialog(
+      onCreate = { y, m, cnt, weekly, coverHex ->
+        showCreateDiaryDialog = false
+        viewModel.createDigitalDiary(y, m, cnt, weekly, coverHex, onOpenNotebook)
+      },
+      onDismiss = { showCreateDiaryDialog = false },
+    )
+  }
+
+  if (showCloudSyncDialog) {
+    CloudAndLocalSyncDialog(
+      settings = uiState.settings,
+      isWebDavBusy = uiState.isWebDavBusy,
+      onLoadSavedPassword = { viewModel.loadSavedWebDavPassword() },
+      onPickSafFolder = { safSyncFolderLauncher.launch(null) },
+      onRunSafSyncNow = { viewModel.runSafFolderSyncNow(context) },
+      onSaveWebDav = viewModel::saveWebDavSettings,
+      onTestWebDav = viewModel::testWebDavConnection,
+      onRunWebDavBackupNow = viewModel::runWebDavBackupNow,
+      onDismiss = { showCloudSyncDialog = false },
+    )
+  }
+
+  pendingFolderUnlock?.let { lockedFolder ->
+    PinUnlockDialog(
+      title = "ロックフォルダを開く: ${lockedFolder.name}",
+      confirmLabel = "開く",
+      onDismiss = { pendingFolderUnlock = null },
+      onBiometricSuccess = {
+        pendingFolderUnlock = null
+        viewModel.selectFolder(lockedFolder.id)
+      },
+      onVerify = { pin ->
+        if (viewModel.verifyPinAsync(pin)) {
+          pendingFolderUnlock = null
+          viewModel.selectFolder(lockedFolder.id)
+          true
+        } else {
+          false
+        }
+      },
     )
   }
 
@@ -1184,6 +1303,14 @@ fun NotebookListScreen(
       onDisconnectDrive = { viewModel.disconnectGoogleDrive(context) },
       onDismiss = { showSettingsDialog = false },
       onVerifyPin = viewModel::verifyPinAsync,
+      onOpenCloudSync = {
+        showSettingsDialog = false
+        showCloudSyncDialog = true
+      },
+      onExportPack = { packExportLauncher.launch("MyNote_CustomPack.mynotepack") },
+      onImportPack = { packImportLauncher.launch(arrayOf("*/*")) },
+      onSaveExamCountdown = { title, dateMs -> viewModel.saveExamCountdown(context, title, dateMs) },
+      onToggleCompactMode = viewModel::toggleCompactHomeListMode,
       onSave = { updated, newPlainPin, clearPin ->
         showSettingsDialog = false
         viewModel.saveSettingsWithPin(updated, newPlainPin, clearPin)
@@ -1281,6 +1408,9 @@ private fun FolderPillChip(
   onClick: () -> Unit,
   onRename: () -> Unit,
   onDelete: () -> Unit,
+  onToggleLock: () -> Unit = {},
+  onMoveLeft: () -> Unit = {},
+  onMoveRight: () -> Unit = {},
 ) {
   var menuOpen by remember { mutableStateOf(false) }
   Box {
@@ -1302,6 +1432,9 @@ private fun FolderPillChip(
           text = folder.iconEmoji.ifBlank { "📁" },
           style = MaterialTheme.typography.bodyMedium,
         )
+        if (folder.isLocked) {
+          Icon(Icons.Default.Lock, contentDescription = "ロック中", modifier = Modifier.size(13.dp))
+        }
         Text(
           text = "${folder.name} ($count)",
           style = MaterialTheme.typography.labelLarge,
@@ -1318,6 +1451,27 @@ private fun FolderPillChip(
         onClick = {
           menuOpen = false
           onRename()
+        },
+      )
+      DropdownMenuItem(
+        text = { Text(if (folder.isLocked) "ロック解除" else "フォルダをロック") },
+        onClick = {
+          menuOpen = false
+          onToggleLock()
+        },
+      )
+      DropdownMenuItem(
+        text = { Text("左（先頭側）へ移動") },
+        onClick = {
+          menuOpen = false
+          onMoveLeft()
+        },
+      )
+      DropdownMenuItem(
+        text = { Text("右（末尾側）へ移動") },
+        onClick = {
+          menuOpen = false
+          onMoveRight()
         },
       )
       DropdownMenuItem(
@@ -1531,6 +1685,16 @@ private fun NotebookCard(
                 modifier = Modifier.size(22.dp),
               )
             } else if (!inTrash) {
+              if (meta.driveSyncedAtMs != null) {
+                Icon(
+                  Icons.Default.CloudDone,
+                  contentDescription = "同期済み",
+                  tint = Color(0xFF4ADE80),
+                  modifier = Modifier
+                    .padding(end = 4.dp)
+                    .size(17.dp),
+                )
+              }
               if (meta.isLocked) {
                 Icon(
                   Icons.Default.Lock,
@@ -1579,7 +1743,7 @@ private fun NotebookCard(
                     },
                   )
                   DropdownMenuItem(
-                    text = { Text("Google Drive へ送信") },
+                    text = { Text("PDF を Google Drive へ送信") },
                     leadingIcon = { Icon(Icons.Default.CloudUpload, contentDescription = null) },
                     onClick = {
                       menuExpanded = false
@@ -2396,6 +2560,11 @@ private fun AppSettingsDialog(
   onDisconnectDrive: () -> Unit,
   onDismiss: () -> Unit,
   onVerifyPin: suspend (String) -> Boolean,
+  onOpenCloudSync: () -> Unit = {},
+  onExportPack: () -> Unit = {},
+  onImportPack: () -> Unit = {},
+  onSaveExamCountdown: (String, Long) -> Unit = { _, _ -> },
+  onToggleCompactMode: () -> Unit = {},
   onSave: (updated: AppSettings, newPlainPin: String?, clearPin: Boolean) -> Unit,
 ) {
   val scope = rememberCoroutineScope()
@@ -2601,6 +2770,53 @@ private fun AppSettingsDialog(
         Column {
           Text("レーザーポインター残光時間: ${(laserMs / 1000f * 10).roundToInt() / 10f}秒")
           Slider(value = laserMs, onValueChange = { laserMs = it }, valueRange = 500f..4000f)
+        }
+
+        HorizontalDivider()
+        Text("マルチクラウド同期・カスタムパック・ウィジェット目標", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text("コンパクト一覧表示", modifier = Modifier.weight(1f))
+          Switch(checked = settings.compactHomeListMode, onCheckedChange = { onToggleCompactMode() })
+        }
+        FilledTonalButton(onClick = onOpenCloudSync, modifier = Modifier.fillMaxWidth()) {
+          Text("SAF (Syncthing) / WebDAV・NAS 同期設定")
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+          OutlinedButton(onClick = onExportPack, modifier = Modifier.weight(1f)) {
+            Text(".mynotepack 出力", style = MaterialTheme.typography.labelSmall)
+          }
+          OutlinedButton(onClick = onImportPack, modifier = Modifier.weight(1f)) {
+            Text(".mynotepack 取込", style = MaterialTheme.typography.labelSmall)
+          }
+        }
+        var examTitle by remember(settings.examCountdownTitle) { mutableStateOf(settings.examCountdownTitle) }
+        var examDaysInput by remember(settings.examCountdownDateMs) {
+          mutableStateOf(
+            if (settings.examCountdownDateMs > System.currentTimeMillis()) {
+              ((settings.examCountdownDateMs - System.currentTimeMillis()) / 86_400_000L).coerceAtLeast(1L).toString()
+            } else "",
+          )
+        }
+        OutlinedTextField(
+          value = examTitle,
+          onValueChange = { examTitle = it },
+          label = { Text("試験・資格カウントダウン名（例: 共通テスト）") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(
+            value = examDaysInput,
+            onValueChange = { s -> if (s.length <= 4 && s.all(Char::isDigit)) examDaysInput = s },
+            label = { Text("残り日数") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+          )
+          FilledTonalButton(onClick = {
+            val days = examDaysInput.toLongOrNull() ?: 0L
+            val targetMs = if (days > 0L) System.currentTimeMillis() + days * 86_400_000L else 0L
+            onSaveExamCountdown(examTitle, targetMs)
+          }) { Text("ウィジェット反映") }
         }
       }
     },

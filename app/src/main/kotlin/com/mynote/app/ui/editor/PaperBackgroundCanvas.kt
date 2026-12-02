@@ -54,6 +54,7 @@ data class StripSheetRenderItem(
   val gridLineSpacingDp: Float = 28f,
   val customSectionTitles: List<String> = emptyList(),
   val backgroundDecors: List<BackgroundDecorItem> = emptyList(),
+  val pdfOpacity: Float = 1f,
 )
 
 private val SHARED_SMART_INVERT_FILTER = ColorFilter.colorMatrix(
@@ -118,6 +119,7 @@ fun VerticalStripPaperCanvas(
         customSectionTitles = sheet.customSectionTitles,
         backgroundDecors = sheet.backgroundDecors,
         resolveMediaFile = resolveMediaFile,
+        pdfOpacity = sheet.pdfOpacity,
       )
     }
   }
@@ -151,6 +153,7 @@ fun PaperBackgroundCanvas(
   customSectionTitles: List<String> = emptyList(),
   backgroundDecors: List<BackgroundDecorItem> = emptyList(),
   resolveMediaFile: ((String) -> File)? = null,
+  pdfOpacity: Float = 1f,
 ) {
   val pdfImageBitmap = remember(pdfBitmap) { pdfBitmap?.asImageBitmap() }
 
@@ -226,6 +229,7 @@ fun PaperBackgroundCanvas(
         customSectionTitles = customSectionTitles,
         backgroundDecors = backgroundDecors,
         resolveMediaFile = resolveMediaFile,
+        pdfOpacity = pdfOpacity,
       )
     }
   }
@@ -253,6 +257,7 @@ private fun DrawScope.drawSingleSheet(
   customSectionTitles: List<String> = emptyList(),
   backgroundDecors: List<BackgroundDecorItem> = emptyList(),
   resolveMediaFile: ((String) -> File)? = null,
+  pdfOpacity: Float = 1f,
 ) {
   val effectiveDark = if (smartInversion) {
     !(template.isDark || paperTexture == PaperTexture.CHALKBOARD)
@@ -350,6 +355,7 @@ private fun DrawScope.drawSingleSheet(
         image = pdfImageBitmap,
         dstOffset = IntOffset(dstLeft, dstTop),
         dstSize = IntSize(dstW, dstH),
+        alpha = pdfOpacity.coerceIn(0.05f, 1f),
         colorFilter = if (smartInversion) SHARED_SMART_INVERT_FILTER else null,
       )
     } else if (!customSvgTemplate.isNullOrBlank()) {

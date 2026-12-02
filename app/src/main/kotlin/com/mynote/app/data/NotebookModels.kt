@@ -146,6 +146,53 @@ enum class NotebookSortOrder(val displayName: String) {
   TITLE_ASC("タイトル順"),
 }
 
+@Serializable
+enum class EraserFilter(val displayName: String) {
+  ALL("すべて"),
+  HIGHLIGHTER_ONLY("蛍光ペンのみ"),
+  TAPE_ONLY("暗記テープのみ"),
+  INK_ONLY("手書きのみ"),
+  SHAPES_ONLY("図形のみ"),
+}
+
+@Serializable
+enum class LassoFilter(val displayName: String) {
+  ALL("すべて"),
+  INK_ONLY("手書きのみ"),
+  OBJECTS_ONLY("オブジェクトのみ"),
+  IMAGES_ONLY("画像のみ"),
+  SHAPES_ONLY("図形のみ"),
+}
+
+@Serializable
+enum class ToolbarSkin(val displayName: String) {
+  DEFAULT("標準"),
+  GLASS("半透明ガラス"),
+  MINIMAL("ミニマル"),
+  HIGH_CONTRAST("高コントラスト"),
+  PASTEL("パステル"),
+}
+
+@Serializable
+enum class HermesMode(val displayName: String) {
+  DISCORD_WEB("Discord Web"),
+  TELEGRAM_WEB("Telegram Web"),
+  CUSTOM_URL("Hermes API / 任意URL"),
+}
+
+@Serializable
+enum class PdfHighlightStyle(val displayName: String) {
+  HIGHLIGHT("マーカー"),
+  UNDERLINE("下線"),
+}
+
+enum class AiWorkspaceTab(val label: String) {
+  API_CHAT("設定 API"),
+  BROWSER_GEMINI("ブラウザ Gemini"),
+  HERMES("Hermes"),
+  MUSE("Muse"),
+}
+
 /**
  * Supported brush families mapped onto Android Ink [StockBrushes].
  */
@@ -248,6 +295,7 @@ data class PageMeta(
   val pdfSourceFileName: String? = null,
   val recognizedHandwritingText: String = "",
   val isCoverPage: Boolean = false,
+  val pdfOpacity: Float = 1f,
 ) {
   val effectiveWidthDp: Float
     get() = if ((rotationDegrees % 180) != 0) heightDp else widthDp
@@ -277,6 +325,10 @@ enum class ShapeType(val displayName: String) {
   BRACKET("カッコ"),
   COORDINATE_AXES("X-Y座標軸"),
   POLYGON("自由多角形"),
+  CUBE_3D("立方体3D"),
+  CYLINDER_3D("円柱3D"),
+  PYRAMID_3D("角錐3D"),
+  SPHERE_3D("球体3D"),
 }
 
 @Serializable
@@ -305,6 +357,7 @@ data class ShapeItem(
   val isConnector: Boolean = false,
   val fromShapeId: String? = null,
   val toShapeId: String? = null,
+  val groupId: String? = null,
 )
 
 /**
@@ -322,6 +375,8 @@ data class ImageItem(
   val rotationDegrees: Float = 0f,
   val opacity: Float = 1f,
   val caption: String = "",
+  val groupId: String? = null,
+  val cropPolygon: List<NormalizedPoint> = emptyList(),
 )
 
 /**
@@ -343,6 +398,7 @@ data class TapeItem(
   val fsrsDifficulty: Float = 5f,
   val nextReviewAtMs: Long = 0L,
   val lastReviewedAtMs: Long = 0L,
+  val groupId: String? = null,
 )
 
 /**
@@ -364,6 +420,11 @@ data class TextBoxItem(
   val isTranslationOverlay: Boolean = false,
   val isBold: Boolean = false,
   val textAlign: Int = 0,
+  val groupId: String? = null,
+  val isVerticalText: Boolean = false,
+  val isRtl: Boolean = false,
+  val lineSpacingMultiplier: Float = 1.25f,
+  val isEraserProtected: Boolean = true,
 )
 
 @Serializable
@@ -415,6 +476,7 @@ data class StickyNoteItem(
   val isExpanded: Boolean = false,
   val widthDp: Float = 220f,
   val heightDp: Float = 0f,
+  val groupId: String? = null,
 )
 
 data class PdfExportOptions(
@@ -444,6 +506,42 @@ data class TableItem(
   val headerColorHex: Long = 0xFFE3F2FD,
   val cells: List<String> = List(9) { "" },
   val transparentCells: Boolean = false,
+  val groupId: String? = null,
+)
+
+@Serializable
+data class PdfHighlightItem(
+  val id: String = UUID.randomUUID().toString(),
+  val rectLeftDp: Float,
+  val rectTopDp: Float,
+  val rectRightDp: Float,
+  val rectBottomDp: Float,
+  val colorHex: Long = 0x80FFF176L,
+  val style: PdfHighlightStyle = PdfHighlightStyle.HIGHLIGHT,
+  val extractedText: String = "",
+  val translatedText: String = "",
+  val dictionaryNote: String = "",
+)
+
+@Serializable
+data class PdfTranslationOverlayItem(
+  val id: String = UUID.randomUUID().toString(),
+  val leftDp: Float,
+  val topDp: Float,
+  val widthDp: Float,
+  val heightDp: Float,
+  val originalText: String,
+  val translatedText: String,
+)
+
+@Serializable
+data class PdfReferenceLink(
+  val id: String = UUID.randomUUID().toString(),
+  val label: String,
+  val sourcePageIndex: Int,
+  val sourceWorldY: Float,
+  val excerptText: String = "",
+  val createdAtMs: Long = System.currentTimeMillis(),
 )
 
 /**
@@ -484,6 +582,9 @@ data class PageObjects(
   val images: List<ImageItem> = emptyList(),
   val pdfTextEdits: List<PdfDirectEditRecord> = emptyList(),
   val backgroundDecors: List<BackgroundDecorItem> = emptyList(),
+  val pdfHighlights: List<PdfHighlightItem> = emptyList(),
+  val pageTranslations: List<PdfTranslationOverlayItem> = emptyList(),
+  val referenceLinks: List<PdfReferenceLink> = emptyList(),
 )
 
 /**
@@ -503,6 +604,14 @@ data class ExcerptBookmark(
   val outlineLevel: Int = 1,
 )
 
+@Serializable
+data class AudioBookmark(
+  val id: String = UUID.randomUUID().toString(),
+  val offsetMs: Long,
+  val label: String = "",
+  val createdAtMs: Long = System.currentTimeMillis(),
+)
+
 /**
  * Recorded or imported audio clip metadata for Audio-to-Ink Sync and Gemini AI transcription/summary.
  */
@@ -516,6 +625,7 @@ data class AudioClipMeta(
   val durationMs: Long,
   val transcript: String = "",
   val aiSummary: String = "",
+  val bookmarks: List<AudioBookmark> = emptyList(),
 )
 
 @Serializable
@@ -568,6 +678,8 @@ data class NotebookFolder(
   val createdAtMs: Long = System.currentTimeMillis(),
   val parentId: String? = null,
   val iconEmoji: String = "📁",
+  val isLocked: Boolean = false,
+  val sortOrder: Int = 0,
 )
 
 /**
@@ -599,6 +711,7 @@ data class NotebookMeta(
   val defaultHandwritingFontFileName: String? = null,
   val lastViewedPageIndex: Int = 0,
   val lastScrollYDp: Float = 0f,
+  val driveSyncedAtMs: Long = 0L,
 )
 
 /**
@@ -628,6 +741,62 @@ data class CustomStamp(
   val svgContent: String,
   val widthDp: Float = 160f,
   val heightDp: Float = 160f,
+  val vectorStrokes: List<SerializedStroke> = emptyList(),
+  val lastUsedAtMs: Long = 0L,
+)
+
+@Serializable
+data class QuizQuestion(
+  val id: String = UUID.randomUUID().toString(),
+  val question: String,
+  val options: List<String> = emptyList(),
+  val correctAnswer: String,
+  val explanation: String = "",
+  val isFillInBlank: Boolean = false,
+)
+
+@Serializable
+data class QuizAttemptRecord(
+  val id: String = UUID.randomUUID().toString(),
+  val notebookId: String,
+  val pageIndex: Int,
+  val score: Int,
+  val total: Int,
+  val attemptedAtMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+enum class WebDavProviderPreset(val displayName: String, val defaultEndpoint: String) {
+  CUSTOM_WEBDAV("WebDAV (汎用)", "https://"),
+  NEXTCLOUD("Nextcloud", "https://cloud.example.com/remote.php/dav/files/USER/MyNote"),
+  ONEDRIVE("OneDrive", "https://d.docs.live.net/"),
+  DROPBOX("Dropbox WebDAV", "https://webdav.example.com/"),
+  BOX("Box", "https://dav.box.com/dav/MyNote"),
+  HOME_NAS("自宅 NAS (Synology / QNAP)", "https://nas.local:5006/MyNote"),
+}
+
+@Serializable
+data class WebDavConfig(
+  val enabled: Boolean = false,
+  val preset: WebDavProviderPreset = WebDavProviderPreset.NEXTCLOUD,
+  val baseUrl: String = "",
+  val username: String = "",
+  val autoSyncOnSave: Boolean = false,
+  val lastSyncAtMs: Long = 0L,
+)
+
+@Serializable
+data class TextBoxDefaultStyle(
+  val fontSizeSp: Float = 16f,
+  val textColorHex: Long = 0xFF1A1C1E,
+  val backgroundColorHex: Long = 0x00000000,
+  val isBold: Boolean = false,
+  val textAlign: Int = 0,
+  val isVerticalText: Boolean = false,
+  val isRtl: Boolean = false,
+  val lineSpacingMultiplier: Float = 1.25f,
+  val decorationUnderline: Boolean = false,
+  val underlineColorHex: Long = 0x80FDE047L,
 )
 
 @Serializable
@@ -704,6 +873,30 @@ data class AppSettings(
   val showQuickHud: Boolean = true,
   val keepPaperWhiteInDarkMode: Boolean = false,
   val showPersistentPageNavButtons: Boolean = true,
+  val eraserFilter: EraserFilter = EraserFilter.ALL,
+  val lassoFilter: LassoFilter = LassoFilter.ALL,
+  val pressureEraseEnabled: Boolean = true,
+  val protectTypedTextFromEraser: Boolean = true,
+  val highlighterMultiplyUnderInk: Boolean = true,
+  val autoLayerByBrush: Boolean = false,
+  val penHapticsEnabled: Boolean = false,
+  val penSoundEnabled: Boolean = false,
+  val sPenAirActionsEnabled: Boolean = true,
+  val toolbarSkin: ToolbarSkin = ToolbarSkin.DEFAULT,
+  val textBoxDefaultStyle: TextBoxDefaultStyle = TextBoxDefaultStyle(),
+  val hermesMode: HermesMode = HermesMode.DISCORD_WEB,
+  val hermesCustomUrl: String = "https://discord.com/app",
+  val hermesHideDiscordSidebar: Boolean = false,
+  val webDavConfig: WebDavConfig = WebDavConfig(),
+  val safSyncTreeUri: String = "",
+  val mediaSearchGiphyKey: String = "",
+  val mediaSearchUnsplashKey: String = "",
+  val mediaSearchPixabayKey: String = "",
+  val mediaSearchPexelsKey: String = "",
+  val compactHomeListMode: Boolean = false,
+  val examCountdownTitle: String = "",
+  val examCountdownDateMs: Long = 0L,
+  val recentStampIds: List<String> = emptyList(),
 )
 
 const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
@@ -748,6 +941,8 @@ val PAPER_BG_COLOR_PRESETS = listOf(
 data class TimedStroke(
   val stroke: Stroke,
   val timestampMs: Long = System.currentTimeMillis(),
+  val groupId: String? = null,
+  val anchorImageId: String? = null,
 )
 
 /**
@@ -761,6 +956,8 @@ data class SerializedStroke(
   val epsilon: Float,
   val toolType: PenToolType,
   val timestampMs: Long = System.currentTimeMillis(),
+  val groupId: String? = null,
+  val anchorImageId: String? = null,
 )
 
 @Serializable

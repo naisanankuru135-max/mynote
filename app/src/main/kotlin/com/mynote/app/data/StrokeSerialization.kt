@@ -38,6 +38,8 @@ object StrokeSerialization {
       epsilon = stroke.brush.epsilon,
       toolType = toolType,
       timestampMs = timedStroke.timestampMs,
+      groupId = timedStroke.groupId,
+      anchorImageId = timedStroke.anchorImageId,
     )
   }
 
@@ -58,6 +60,8 @@ object StrokeSerialization {
       TimedStroke(
         stroke = Stroke(brush = brush, inputs = inputs),
         timestampMs = record.timestampMs,
+        groupId = record.groupId,
+        anchorImageId = record.anchorImageId,
       )
     } catch (_: Exception) {
       null

@@ -3,6 +3,7 @@ package com.mynote.app.ui.editor
 import android.Manifest
 import android.app.Activity
 import android.app.Application
+import android.content.ClipDescription
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
@@ -10,7 +11,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.background
@@ -174,6 +177,10 @@ import com.mynote.app.data.TimedStroke
 import androidx.compose.foundation.focusable
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.mimeTypes
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -185,9 +192,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import android.graphics.Bitmap
+import com.mynote.app.data.ObjectAlignMode
 import com.mynote.app.data.PageMeta
 import com.mynote.app.data.PageObjects
 import com.mynote.app.data.PaperTexture
+import com.mynote.app.data.ToolbarSkin
+import com.mynote.app.data.rememberFoldHingeState
 import com.mynote.app.data.StylusButtonAction
 import com.mynote.app.data.TapeItem
 import com.mynote.app.data.ToolbarPosition
@@ -334,6 +344,9 @@ private fun SingleEditorPane(
   var showMoreMenuSheet by remember { mutableStateOf(false) }
   var showSplitPicker by remember { mutableStateOf(false) }
   var showPaperStudioSheet by remember { mutableStateOf(false) }
+  var showCopyPageNotebookDialog by remember { mutableStateOf(false) }
+  var showExtractPdfDialog by remember { mutableStateOf(false) }
+  var pendingExtractPages by remember { mutableStateOf(listOf(1)) }
   var mirrorPresentation by remember { mutableStateOf<ExternalMirrorPresentation?>(null) }
 
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -575,6 +588,32 @@ private fun SingleEditorPane(
     }
   }
 
+  val mergePdfLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) viewModel.mergeExternalPdfIntoNotebook(context, uri)
+  }
+
+  val extractPdfCreateLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.CreateDocument("application/pdf"),
+  ) { uri ->
+    if (uri != null) {
+      context.contentResolver.openOutputStream(uri)?.let { out ->
+        viewModel.extractPagesToPdf(context, pendingExtractPages, out)
+      }
+    }
+  }
+
+  val audioZipCreateLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.CreateDocument("application/zip"),
+  ) { uri ->
+    if (uri != null) {
+      context.contentResolver.openOutputStream(uri)?.let { out ->
+        viewModel.exportAllAudioZip(out)
+      }
+    }
+  }
+
   LaunchedEffect(uiState.statusMessage) {
     val msg = uiState.statusMessage ?: return@LaunchedEffect
     snackbarHostState.showSnackbar(msg)
@@ -725,6 +764,7 @@ private fun SingleEditorPane(
           pageHeightDp = p.effectiveHeightDp,
           pageMargin = p.margin,
           pdfBitmap = uiState.stripPdfBitmaps[p.id] ?: if (idx == uiState.currentPageIndex) uiState.pdfBitmap else null,
+          pdfOpacity = p.pdfOpacity,
           paperBackgroundColorHex = p.backgroundColorHex ?: meta.paperBackgroundColorHex,
           paperTexture = p.paperTexture ?: meta.paperTexture,
           customSvgTemplate = p.customSvgTemplate,
@@ -826,15 +866,48 @@ private fun SingleEditorPane(
     snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
   ) { innerPadding ->
     val isDialogEditing = editingTextBox != null || editingStickyNote != null ||
-      editingTableCell != null || editingShapeLabel != null || showSearchSheet || uiState.showAiAgentSheet
+      editingTableCell != null || editingShapeLabel != null || showSearchSheet || uiState.showQuizDialog
+    val splitDropTarget = remember(viewportCenterWorld, notebookId) {
+      object : DragAndDropTarget {
+        override fun onDrop(event: DragAndDropEvent): Boolean {
+          val clip = event.toAndroidDragEvent().clipData ?: return false
+          var handled = false
+          for (i in 0 until clip.itemCount) {
+            val item = clip.getItemAt(i)
+            val uri = item.uri
+            if (uri != null) {
+              viewModel.insertImageFromUri(context, uri, viewportCenterWorld)
+              handled = true
+            } else {
+              val txt = item.text?.toString()?.trim()
+              if (!txt.isNullOrEmpty()) {
+                viewModel.addTextBox(txt, viewportCenterWorld)
+                handled = true
+              }
+            }
+          }
+          if (handled) viewModel.reportStatus("他アプリからのドロップを受け入れました")
+          return handled
+        }
+      }
+    }
     Box(
       modifier = modifier
         .fillMaxSize()
         .padding(innerPadding)
         .onSizeChanged { viewportSize = it }
+        .dragAndDropTarget(
+          shouldStartDragAndDrop = { startEvent ->
+            startEvent.mimeTypes().any { it.startsWith("image/") || it == ClipDescription.MIMETYPE_TEXT_PLAIN }
+          },
+          target = splitDropTarget,
+        )
         .focusable()
         .onPreviewKeyEvent { keyEvent ->
           if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+          if (uiState.settings.sPenAirActionsEnabled && viewModel.handleAirActionKey(keyEvent.nativeKeyEvent.keyCode)) {
+            return@onPreviewKeyEvent true
+          }
           if (keyEvent.isCtrlPressed) {
             when (keyEvent.key) {
               Key.Z -> if (meta.mode != NotebookMode.DOCUMENT) {
@@ -1022,6 +1095,17 @@ private fun SingleEditorPane(
             onScaleRotateLassoSelection = viewModel::scaleAndRotateLassoSelection,
             onCopyLassoSelection = viewModel::copyLassoSelection,
             onPasteLassoSelection = { viewModel.pasteLassoSelection() },
+            hideAllAnnotations = uiState.hideAllAnnotations,
+            onTapPdfHighlight = viewModel::openPdfHighlightPopup,
+            onTapReferenceLink = viewModel::openReferencePreview,
+            onTapActionEntity = { ent -> viewModel.handleActionEntityTap(context, ent) },
+            onCropImage = viewModel::openImageCrop,
+            onOcrImage = { id -> viewModel.ocrImageToTextBoxOrClipboard(context, id) },
+            onToggleAnchorInkToImage = viewModel::toggleAnchorInkToImage,
+            onFlipObject = viewModel::flipObject,
+            onOpenAlignSheet = viewModel::openAlignSheet,
+            onGroupObject = viewModel::groupSingleObjectWithNearby,
+            onGenerateLassoQuiz = { viewModel.generateInteractiveQuizFromCurrentPage(fromLasso = true) },
           )
         }
 
@@ -1038,6 +1122,7 @@ private fun SingleEditorPane(
             pageHeightDp = page.effectiveHeightDp,
             pageMargin = page.margin,
             pdfBitmap = uiState.pdfBitmap,
+            pdfOpacity = page.pdfOpacity,
             smartInversion = uiState.smartInversion,
             paperBackgroundColorHex = effectiveBgHex,
             paperTexture = effectiveTexture,
@@ -1058,6 +1143,8 @@ private fun SingleEditorPane(
             isDarkSurface = isDark,
             resolveMediaFile = { fn -> repository.resolveMediaFile(notebookId, fn) },
             resolveFontFile = { fn -> File(repository.getFontDir(), fn) },
+            showTranslationOverlay = uiState.showTranslationOverlay,
+            hideAllAnnotations = uiState.hideAllAnnotations,
           )
           DrawingSurface(
             layers = layerRenderList,
@@ -1103,6 +1190,12 @@ private fun SingleEditorPane(
             strokeRenderGeneration = uiState.strokeRenderGeneration,
             onPdfTextTap = viewModel::onPdfCanvasTap,
             onPointerDownOnCanvas = viewModel::clearSelectedObject,
+            hideAllAnnotations = uiState.hideAllAnnotations,
+            onEraseDragWithPressure = { sx, sy, p -> viewModel.eraseDrag(sx, sy, density, p) },
+            onFourFingerTap = viewModel::toggleFocusMode,
+            penSoundEnabled = uiState.settings.penSoundEnabled,
+            penHapticEnabled = uiState.settings.penHapticsEnabled,
+            penFeedbackManager = viewModel.penFeedbackManager,
           )
           renderObjectsOverlay(page, uiState.pageObjects, uiState.camera, true)
         }
@@ -1435,7 +1528,13 @@ private fun SingleEditorPane(
             renderSinglePageInteractiveLayer()
           }
           if (nextPage != null) {
-            Box(modifier = Modifier.width(2.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
+            val foldHinge = rememberFoldHingeState()
+            val hingeGapDp = if (foldHinge.hasVerticalHinge && foldHinge.hingeBoundsPx.width > 0f) {
+              (foldHinge.hingeBoundsPx.width / density).coerceIn(2f, 48f).dp
+            } else {
+              2.dp
+            }
+            Box(modifier = Modifier.width(hingeGapDp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)))
             val nextLayers = nextPage.layers.map { l ->
               LayerRenderData(
                 id = l.id,
@@ -1519,6 +1618,8 @@ private fun SingleEditorPane(
               isDarkSurface = isDark,
               resolveMediaFile = { fn -> repository.resolveMediaFile(notebookId, fn) },
               resolveFontFile = { fn -> File(repository.getFontDir(), fn) },
+              showTranslationOverlay = uiState.showTranslationOverlay,
+              hideAllAnnotations = uiState.hideAllAnnotations,
             )
           }
         }
@@ -1566,6 +1667,12 @@ private fun SingleEditorPane(
           strokeRenderGeneration = uiState.strokeRenderGeneration,
           onPdfTextTap = viewModel::onPdfCanvasTap,
           onPointerDownOnCanvas = viewModel::clearSelectedObject,
+          hideAllAnnotations = uiState.hideAllAnnotations,
+          onEraseDragWithPressure = { sx, sy, p -> viewModel.eraseDrag(sx, sy, density, p) },
+          onFourFingerTap = viewModel::toggleFocusMode,
+          penSoundEnabled = uiState.settings.penSoundEnabled,
+          penHapticEnabled = uiState.settings.penHapticsEnabled,
+          penFeedbackManager = viewModel.penFeedbackManager,
         )
         uiState.visibleStripRange.forEach { idx ->
           val stripPage = uiState.pages.getOrNull(idx) ?: return@forEach
@@ -1677,9 +1784,9 @@ private fun SingleEditorPane(
         }
       }
 
-      // 4. Top Header Bar (+ Multi-Tab Switcher when >=2 open + ToolBar when TOP)
+      // 4. Top Header Bar (+ Multi-Tab Switcher C-04 + ToolBar when TOP)
       AnimatedVisibility(
-        visible = !uiState.isReadingMode,
+        visible = !uiState.isReadingMode && !uiState.isFocusMode,
         modifier = Modifier
           .align(Alignment.TopCenter)
           .statusBarsPadding()
@@ -1734,7 +1841,7 @@ private fun SingleEditorPane(
             onOpenLayers = { showLayerSheet = true },
             onOpenExport = { showExportSheet = true },
             onEnterReadingMode = viewModel::toggleReadingMode,
-            onOpenAiAgent = viewModel::toggleAiAgentSheet,
+            onOpenAiAgent = { viewModel.toggleAiWorkspacePanel() },
             onToggleMindMap = viewModel::toggleMindMapPanel,
             onOpenMiniBrowser = { viewModel.openWebSearch(meta.title) },
             onTogglePopupNote = viewModel::togglePopupMiniNote,
@@ -1751,14 +1858,14 @@ private fun SingleEditorPane(
             onOpenMoreMenu = { showMoreMenuSheet = true },
           )
 
-          if (uiState.openTabMetas.size >= 2) {
+          if (uiState.openTabMetas.isNotEmpty()) {
             Row(
               modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
               horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-              uiState.openTabMetas.forEach { tabMeta ->
+              uiState.openTabMetas.take(6).forEach { tabMeta ->
                 val isCurrentTab = tabMeta.id == notebookId
                 Surface(
                   shape = RoundedCornerShape(14.dp),
@@ -1788,6 +1895,13 @@ private fun SingleEditorPane(
                   }
                 }
               }
+              OutlinedButton(
+                onClick = { showSplitPicker = true },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                modifier = Modifier.height(26.dp),
+              ) {
+                Text("＋ 比較", style = MaterialTheme.typography.labelSmall)
+              }
             }
           }
 
@@ -1801,6 +1915,7 @@ private fun SingleEditorPane(
               toolbarPosition = toolbarPos,
               stylusOnlyDrawing = uiState.settings.stylusOnlyDrawing,
               isCanvasLocked = uiState.isCanvasLocked,
+              toolbarSkin = uiState.settings.toolbarSkin,
               onCycleToolbarEdge = {
                 val all = ToolbarPosition.entries
                 viewModel.setOrientationToolbarPosition(isLandscapeWindow, all[(all.indexOf(toolbarPos) + 1) % all.size])
@@ -1904,7 +2019,7 @@ private fun SingleEditorPane(
       }
 
       // 4c. Dockable Left / Right / Bottom ToolBar (All 4 screen edges)
-      if (!uiState.isReadingMode && meta.mode != NotebookMode.DOCUMENT) {
+      if (!uiState.isReadingMode && !uiState.isFocusMode && meta.mode != NotebookMode.DOCUMENT) {
         if (isLeftToolbar || isRightToolbar) {
           Box(
             modifier = Modifier
@@ -1921,6 +2036,7 @@ private fun SingleEditorPane(
               toolbarPosition = toolbarPos,
               stylusOnlyDrawing = uiState.settings.stylusOnlyDrawing,
               isCanvasLocked = uiState.isCanvasLocked,
+              toolbarSkin = uiState.settings.toolbarSkin,
               onCycleToolbarEdge = {
                 val all = ToolbarPosition.entries
                 viewModel.setOrientationToolbarPosition(isLandscapeWindow, all[(all.indexOf(toolbarPos) + 1) % all.size])
@@ -1947,6 +2063,7 @@ private fun SingleEditorPane(
               toolbarPosition = toolbarPos,
               stylusOnlyDrawing = uiState.settings.stylusOnlyDrawing,
               isCanvasLocked = uiState.isCanvasLocked,
+              toolbarSkin = uiState.settings.toolbarSkin,
               onCycleToolbarEdge = {
                 val all = ToolbarPosition.entries
                 viewModel.setOrientationToolbarPosition(isLandscapeWindow, all[(all.indexOf(toolbarPos) + 1) % all.size])
@@ -2141,7 +2258,7 @@ private fun SingleEditorPane(
       }
 
       // 6. Persistent Edge Prev/Next Page Navigation Buttons (C-21) & Bottom-Right Zoom HUD (C-17)
-      if (!uiState.isReadingMode && meta.mode == NotebookMode.PAGED && uiState.settings.showPersistentPageNavButtons) {
+      if (!uiState.isReadingMode && !uiState.isFocusMode && meta.mode == NotebookMode.PAGED && uiState.settings.showPersistentPageNavButtons) {
         if (uiState.currentPageIndex > 0) {
           FilledTonalIconButton(
             onClick = { viewModel.selectPage(uiState.currentPageIndex - 1) },
@@ -2174,6 +2291,10 @@ private fun SingleEditorPane(
               detectTapGestures { tapScreen ->
                 val bmp = uiState.pdfBitmap
                 val world = uiState.camera.screenToWorldPoint(tapScreen, density)
+                if (viewModel.eyedropperPickFromStrokeAt(world)) {
+                  isEyedropperActive = false
+                  return@detectTapGestures
+                }
                 val sampled: Long = if (bmp != null) {
                   val nx = ((world.x - page.margin.leftDp) / page.effectiveWidthDp.coerceAtLeast(1f)).coerceIn(0f, 0.999f)
                   val ny = ((world.y - page.margin.topDp) / page.effectiveHeightDp.coerceAtLeast(1f)).coerceIn(0f, 0.999f)
@@ -2353,6 +2474,154 @@ private fun SingleEditorPane(
             .navigationBarsPadding(),
         )
       }
+
+      // 8b. C-35 + G-32: Non-modal 4-tab Docking AI Workspace Side Panel
+      if (uiState.showAiWorkspacePanel) {
+        AiWorkspaceSidePanel(
+          activeTab = uiState.aiWorkspaceTab,
+          hermesMode = uiState.settings.hermesMode,
+          hermesCustomUrl = uiState.settings.hermesCustomUrl,
+          hermesHideSidebar = uiState.settings.hermesHideDiscordSidebar,
+          agentLog = uiState.aiAgentLog,
+          aiBusy = uiState.aiBusy || uiState.aiAgentRunning,
+          aiResponseText = uiState.aiResponseText,
+          isSpeechListening = uiState.isSpeechListening,
+          liveSpeechTranscript = uiState.liveSpeechTranscript,
+          onSelectTab = viewModel::setAiWorkspaceTab,
+          onSetHermesMode = viewModel::setHermesMode,
+          onToggleHermesHideSidebar = viewModel::toggleHermesHideSidebar,
+          onSendApiPrompt = viewModel::sendAiAgentPrompt,
+          onSendLassoToAi = { p -> viewModel.analyzeLassoWithAi(p) { } },
+          onCopyLassoForBrowserAi = { viewModel.copyLassoAsPngToClipboard(context) },
+          onInsertTextToCanvas = viewModel::insertAiTextToCanvas,
+          onToggleSpeechInput = {
+            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+              PackageManager.PERMISSION_GRANTED
+            if (granted) viewModel.toggleLiveSpeechListening()
+            else {
+              isSpeechPermissionPending = true
+              audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+          },
+          onOpenExternalAiProvider = { prov -> viewModel.sendSelectionToExternalAi(context, prov) },
+          onClose = { viewModel.toggleAiWorkspacePanel(null) },
+          modifier = Modifier
+            .align(Alignment.CenterEnd)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+        )
+      }
+
+      // 8c. C-08: PDF Highlight & Annotations Sidebar
+      if (uiState.showAnnotationsSidebar) {
+        AnnotationsSidebarPanel(
+          pages = uiState.pages,
+          currentPageIndex = uiState.currentPageIndex,
+          currentPageObjects = uiState.pageObjects,
+          stripPageObjects = uiState.stripPageObjects,
+          aiBusy = uiState.aiBusy,
+          onJumpToPage = { pIdx -> viewModel.selectPage(pIdx) },
+          onSummarizeHighlights = viewModel::summarizeAllHighlightsWithAi,
+          onClose = viewModel::toggleAnnotationsSidebar,
+          modifier = Modifier
+            .align(Alignment.CenterStart)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+        )
+      }
+
+      // 8d. G-20: Draggable Floating Calculator
+      if (uiState.showCalculatorOverlay) {
+        FloatingCalculatorOverlay(
+          onInsertResult = viewModel::insertCalculatorResultAsTextBox,
+          onDismiss = viewModel::toggleCalculatorOverlay,
+        )
+      }
+
+      // 8e. G-36: Immersive Reader TTS Line-Focus Overlay
+      if (uiState.immersiveReaderState.isActive) {
+        Box(
+          modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(12.dp),
+        ) {
+          ImmersiveReaderOverlay(
+            state = uiState.immersiveReaderState,
+            onPlayPause = viewModel::immersivePlayPause,
+            onPrev = viewModel::immersivePrev,
+            onNext = viewModel::immersiveNext,
+            onSelectLine = viewModel::immersiveSelectLine,
+            onSetRate = viewModel::immersiveSetRate,
+            onClose = viewModel::closeImmersiveReader,
+          )
+        }
+      }
+
+      // 8f. G-45: Quick Access Left Edge Drawer
+      if (uiState.showQuickAccessDrawer) {
+        Surface(
+          shape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp),
+          color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+          tonalElevation = 8.dp,
+          shadowElevation = 8.dp,
+          modifier = Modifier
+            .align(Alignment.CenterStart)
+            .width(276.dp)
+            .fillMaxHeight()
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+        ) {
+          val bundle = uiState.smartAccessBundle
+          Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxSize().padding(12.dp).verticalScroll(rememberScrollState()),
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+              Text("Quick Access スマート集約", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+              IconButton(onClick = viewModel::toggleQuickAccessDrawer, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(16.dp))
+              }
+            }
+            HorizontalDivider()
+            Text("ブックマーク (${bundle?.bookmarks?.size ?: 0})", style = MaterialTheme.typography.labelLarge)
+            bundle?.bookmarks?.take(8)?.forEach { bm ->
+              Surface(
+                onClick = {
+                  viewModel.toggleQuickAccessDrawer()
+                  if (bm.notebookId != notebookId) onOpenNotebook(bm.notebookId, bm.bookmark.pageIndex)
+                  else viewModel.selectPage(bm.bookmark.pageIndex)
+                },
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Text("${bm.notebookTitle} P.${bm.bookmark.pageIndex + 1}: ${bm.bookmark.label}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
+              }
+            }
+            Text("未完了To-Do (${bundle?.todos?.size ?: 0})", style = MaterialTheme.typography.labelLarge)
+            bundle?.todos?.take(6)?.forEach { td ->
+              Text("☐ ${td.text} (${td.notebookTitle})", style = MaterialTheme.typography.bodySmall)
+            }
+          }
+        }
+      }
+
+      // 8g. G-48: Focus Mode Corner Restore Pill
+      if (uiState.isFocusMode) {
+        Surface(
+          onClick = viewModel::toggleFocusMode,
+          shape = RoundedCornerShape(16.dp),
+          color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+          tonalElevation = 4.dp,
+          modifier = Modifier
+            .align(Alignment.TopEnd)
+            .statusBarsPadding()
+            .padding(10.dp),
+        ) {
+          Text("UI復帰 (4本指タップ)", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+        }
+      }
     }
   }
 
@@ -2385,6 +2654,18 @@ private fun SingleEditorPane(
       recentColors = uiState.settings.recentPenColors,
       onRemoveRecentColor = viewModel::removeRecentPenColor,
       onStartEyedropper = { isEyedropperActive = true },
+      eraserFilter = uiState.eraserFilter,
+      onSetEraserFilter = viewModel::setEraserFilter,
+      lassoFilter = uiState.lassoFilter,
+      onSetLassoFilter = viewModel::setLassoFilter,
+      eraserPressureSensitive = uiState.settings.pressureEraseEnabled,
+      onToggleEraserPressureSensitive = viewModel::toggleEraserPressureSensitive,
+      penSoundEnabled = uiState.settings.penSoundEnabled,
+      onTogglePenSound = viewModel::togglePenSound,
+      penHapticEnabled = uiState.settings.penHapticsEnabled,
+      onTogglePenHaptic = viewModel::togglePenHaptic,
+      autoLayerByBrushEnabled = uiState.settings.autoLayerByBrush,
+      onToggleAutoLayerByBrush = viewModel::toggleAutoLayerByBrush,
     )
   }
 
@@ -2481,6 +2762,23 @@ private fun SingleEditorPane(
       onInsertBackgroundSvg = { svg, w, h -> viewModel.addBackgroundDecorSvg(svg, w, h) },
       onInsertExternalPdf = { externalPdfInsertLauncher.launch(arrayOf("application/pdf")) },
       onInsertExternalImage = { externalImageInsertLauncher.launch(arrayOf("image/*")) },
+      pdfOpacity = page.pdfOpacity,
+      hideAllAnnotations = uiState.hideAllAnnotations,
+      showTranslationOverlay = uiState.showTranslationOverlay,
+      onSetPdfOpacity = viewModel::setCurrentPagePdfOpacity,
+      onAutoTrimPdf = viewModel::autoTrimCurrentPdfPage,
+      onExpandSideMargin = { viewModel.expandSelectedPageSideMargin() },
+      onToggleHideAllAnnotations = viewModel::toggleHideAllAnnotations,
+      onImportPdfAnnotations = viewModel::importExternalAnnotationsOnCurrentPage,
+      onMergePdf = { mergePdfLauncher.launch(arrayOf("application/pdf")) },
+      onTranslatePdfPage = { all -> if (all) viewModel.translateAllPdfPagesOverlay() else viewModel.translateCurrentPdfPageOverlay() },
+      onToggleTranslationOverlay = viewModel::toggleTranslationOverlayVisible,
+      onTogglePageOrientation = viewModel::toggleCurrentPageOrientation,
+      onInsertMultipleBlankPages = { n -> viewModel.insertMultipleBlankPages(n) },
+      onCopyPageToNotebook = { showCopyPageNotebookDialog = true },
+      onOpenImmersiveReader = viewModel::openImmersiveReader,
+      onLaunchInteractiveQuiz = { viewModel.generateInteractiveQuizFromCurrentPage(fromLasso = false) },
+      onOpenFreeMediaSheet = viewModel::toggleFreeMediaSheet,
     )
   }
 
@@ -2506,6 +2804,12 @@ private fun SingleEditorPane(
       onTranscribeClip = viewModel::transcribeAndSummarizeClip,
       onRunAiPagePrompt = viewModel::runAiPageAnalysis,
       onInsertAiTextToPage = { txt -> viewModel.addTextBox(txt, viewportCenterWorld) },
+      onSetPlaybackSpeed = viewModel::setAudioPlaybackSpeed,
+      onSkipSeconds = { sec -> viewModel.skipAudioByMs(sec * 1000L) },
+      onToggleSilenceSkip = viewModel::toggleAudioSilenceSkip,
+      onToggleNoiseSuppression = viewModel::toggleAudioNoiseSuppression,
+      onAddAudioBookmark = { viewModel.addAudioRecordingBookmark() },
+      onExportAllAudioZip = { audioZipCreateLauncher.launch("${meta.title}_audio.zip") },
     )
   }
 
@@ -2558,6 +2862,7 @@ private fun SingleEditorPane(
       onMirrorPdfToDriveNow = {
         viewModel.mirrorPdfToDrive(context, isAutoExit = false)
       },
+      onPrintNotebook = { viewModel.printCurrentNotebook(context) },
       layers = page.layers,
     )
   }
@@ -2711,6 +3016,14 @@ private fun SingleEditorPane(
       onToggleShowQuickHud = viewModel::toggleShowQuickHud,
       onToggleKeepPaperWhiteInDarkMode = viewModel::toggleKeepPaperWhiteInDarkMode,
       onTogglePersistentPageNavButtons = viewModel::togglePersistentPageNavButtons,
+      onToggleFocusMode = viewModel::toggleFocusMode,
+      onSetToolbarSkin = viewModel::setToolbarSkin,
+      onOpenCalculator = viewModel::toggleCalculatorOverlay,
+      onOpenAnnotationsSidebar = viewModel::toggleAnnotationsSidebar,
+      onOpenAiWorkspace = { viewModel.toggleAiWorkspacePanel(null) },
+      onOpenAlignSheet = viewModel::openAlignSheet,
+      onOpenQuickAccessDrawer = viewModel::toggleQuickAccessDrawer,
+      onExtractPdfPages = { showExtractPdfDialog = true },
     )
   }
 
@@ -2727,6 +3040,7 @@ private fun SingleEditorPane(
         editingTextBox = null
         viewModel.deleteTextBox(tb.id)
       },
+      onSaveAsDefaultStyle = viewModel::saveTextBoxAsDefaultStyle,
     )
   }
 
@@ -2780,15 +3094,179 @@ private fun SingleEditorPane(
   }
 
   if (uiState.showAiAgentSheet) {
-    AiAgentChatSheet(
-      isRunning = uiState.aiAgentRunning,
-      replyLog = uiState.aiAgentLog,
-      pendingDeleteConfirmation = uiState.pendingAgentDeletePageConfirm,
-      onSendPrompt = viewModel::sendAiAgentPrompt,
-      onConfirmDeletePage = viewModel::confirmPendingAgentDeletePage,
-      onCancelDeletePage = viewModel::cancelPendingAgentDeletePage,
-      onUndoLast = viewModel::undo,
-      onDismiss = viewModel::toggleAiAgentSheet,
+    LaunchedEffect(Unit) {
+      viewModel.toggleAiAgentSheet()
+      viewModel.toggleAiWorkspacePanel(com.mynote.app.data.AiWorkspaceTab.API_CHAT)
+    }
+  }
+
+  // New v3.4 Sheets & Dialogs
+  if (uiState.showFreeMediaSheet) {
+    FreeMediaSearchSheet(
+      settings = uiState.settings,
+      onInsertMediaBytes = { bytes, caption -> viewModel.insertImageBytesToCurrentPage(bytes, caption) },
+      onSaveProviderKey = { prov, key -> viewModel.saveMediaApiKey(prov.name, key) },
+      onDismiss = viewModel::toggleFreeMediaSheet,
+    )
+  }
+
+  uiState.croppingImageId?.let { imgId ->
+    val targetImg = uiState.pageObjects.images.firstOrNull { it.id == imgId }
+    if (targetImg != null) {
+      ImageCropDialog(
+        item = targetImg,
+        imageFile = repository.resolveMediaFile(notebookId, targetImg.fileName),
+        onApplyCrop = { poly -> viewModel.applyImageCrop(imgId, poly) },
+        onResetCrop = { viewModel.resetImageCrop(imgId) },
+        onDismiss = viewModel::dismissImageCrop,
+      )
+    }
+  }
+
+  if (uiState.showQuizDialog) {
+    InteractiveQuizDialog(
+      questions = uiState.activeQuizQuestions,
+      history = uiState.quizHistory,
+      onSaveAttempt = viewModel::recordQuizAttempt,
+      onDismiss = viewModel::dismissQuizDialog,
+    )
+  }
+
+  uiState.activePdfHighlightPopup?.let { hl ->
+    AlertDialog(
+      onDismissRequest = viewModel::dismissPdfHighlightPopup,
+      title = { Text("PDFハイライト / 読解アクション") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          if (hl.extractedText.isNotBlank()) {
+            Text(hl.extractedText, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+          }
+          if (hl.translatedText.isNotBlank()) {
+            Text("訳: ${hl.translatedText}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+          }
+          if (hl.dictionaryNote.isNotBlank()) {
+            Text("解説: ${hl.dictionaryNote}", style = MaterialTheme.typography.bodySmall)
+          }
+          Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            FilledTonalButton(onClick = { viewModel.lookupOrTranslateHighlight(hl, "TRANSLATE") }) { Text("翻訳") }
+            FilledTonalButton(onClick = { viewModel.lookupOrTranslateHighlight(hl, "DICT") }) { Text("辞書") }
+            FilledTonalButton(onClick = { viewModel.lookupOrTranslateHighlight(hl, "ASK") }) { Text("AI解説") }
+            FilledTonalButton(onClick = { viewModel.lookupOrTranslateHighlight(hl, "MINDMAP") }) { Text("マップへ") }
+          }
+          OutlinedButton(
+            onClick = { viewModel.createReferenceLinkFromHighlightOrSelection(hl.extractedText.take(20), hl.extractedText) },
+            modifier = Modifier.fillMaxWidth(),
+          ) { Text("参照リンク付きポップアップメモ作成") }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = viewModel::dismissPdfHighlightPopup) { Text("閉じる") }
+      },
+      dismissButton = {
+        TextButton(onClick = { viewModel.deletePdfHighlight(hl.id) }) {
+          Text("削除", color = MaterialTheme.colorScheme.error)
+        }
+      },
+    )
+  }
+
+  uiState.activeReferencePreview?.let { link ->
+    AlertDialog(
+      onDismissRequest = viewModel::dismissReferencePreview,
+      title = { Text("参照リンク (p.${link.sourcePageIndex + 1})") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(link.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+          if (link.excerptText.isNotBlank()) Text(link.excerptText, style = MaterialTheme.typography.bodySmall)
+        }
+      },
+      confirmButton = {
+        Button(onClick = { viewModel.jumpToReferenceLink(link) }) { Text("元ページへジャンプ") }
+      },
+      dismissButton = {
+        TextButton(onClick = viewModel::dismissReferencePreview) { Text("閉じる") }
+      },
+    )
+  }
+
+  if (uiState.showAlignSheet) {
+    AlertDialog(
+      onDismissRequest = viewModel::dismissAlignSheet,
+      title = { Text("オブジェクト整列・均等配置") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          ObjectAlignMode.entries.chunked(2).forEach { pair ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+              pair.forEach { mode ->
+                FilledTonalButton(
+                  onClick = { viewModel.alignPageObjects(mode) },
+                  modifier = Modifier.weight(1f),
+                ) { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
+              }
+            }
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = viewModel::dismissAlignSheet) { Text("閉じる") }
+      },
+    )
+  }
+
+  if (showCopyPageNotebookDialog) {
+    AlertDialog(
+      onDismissRequest = { showCopyPageNotebookDialog = false },
+      title = { Text("現在ページを別ノートへコピー") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+          if (uiState.otherNotebooks.isEmpty()) {
+            Text("コピー先の他ノートがありません。")
+          } else {
+            uiState.otherNotebooks.forEach { nb ->
+              FilledTonalButton(
+                onClick = {
+                  showCopyPageNotebookDialog = false
+                  viewModel.copyCurrentPageToNotebook(nb.id)
+                },
+                modifier = Modifier.fillMaxWidth(),
+              ) { Text(nb.title) }
+            }
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = { showCopyPageNotebookDialog = false }) { Text("閉じる") }
+      },
+    )
+  }
+
+  if (showExtractPdfDialog) {
+    var rangeText by remember { mutableStateOf("${uiState.currentPageIndex + 1}") }
+    AlertDialog(
+      onDismissRequest = { showExtractPdfDialog = false },
+      title = { Text("特定ページをPDF抽出") },
+      text = {
+        OutlinedTextField(
+          value = rangeText,
+          onValueChange = { rangeText = it },
+          label = { Text("ページ番号 (例: 1, 3, 5)") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+      },
+      confirmButton = {
+        Button(onClick = {
+          val parsed = rangeText.split(',', ' ', '、').mapNotNull { it.trim().toIntOrNull() }.filter { it >= 1 }
+          if (parsed.isNotEmpty()) {
+            pendingExtractPages = parsed
+            showExtractPdfDialog = false
+            extractPdfCreateLauncher.launch("${meta.title}_extracted.pdf")
+          }
+        }) { Text("PDF保存") }
+      },
+      dismissButton = {
+        TextButton(onClick = { showExtractPdfDialog = false }) { Text("キャンセル") }
+      },
     )
   }
 
@@ -3139,6 +3617,7 @@ private fun EditorToolBar(
   toolbarPosition: ToolbarPosition = ToolbarPosition.TOP,
   stylusOnlyDrawing: Boolean = true,
   isCanvasLocked: Boolean = false,
+  toolbarSkin: ToolbarSkin = ToolbarSkin.DEFAULT,
   onCycleToolbarEdge: () -> Unit = {},
   onToggleEditLayerMode: () -> Unit = {},
   onToggleStylusOnlyDrawing: () -> Unit = {},
@@ -3211,10 +3690,20 @@ private fun EditorToolBar(
     }
   }
 
+  val skinBgColor = when (toolbarSkin) {
+    ToolbarSkin.GLASS -> MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+    ToolbarSkin.MINIMAL -> MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+    ToolbarSkin.HIGH_CONTRAST -> Color(0xFF111827).copy(alpha = 0.95f)
+    ToolbarSkin.PASTEL -> Color(0xFFFDF2F8).copy(alpha = 0.96f)
+    ToolbarSkin.DEFAULT -> MaterialTheme.colorScheme.surface
+  }
+  val skinContentColor = if (toolbarSkin == ToolbarSkin.HIGH_CONTRAST) Color.White else MaterialTheme.colorScheme.onSurface
   Surface(
-    shape = RoundedCornerShape(22.dp),
-    tonalElevation = 4.dp,
-    shadowElevation = 4.dp,
+    shape = RoundedCornerShape(if (toolbarSkin == ToolbarSkin.MINIMAL) 14.dp else 22.dp),
+    color = skinBgColor,
+    contentColor = skinContentColor,
+    tonalElevation = if (toolbarSkin == ToolbarSkin.MINIMAL) 1.dp else 4.dp,
+    shadowElevation = if (toolbarSkin == ToolbarSkin.MINIMAL) 1.dp else 4.dp,
   ) {
     if (vertical) {
       Column(

@@ -11,8 +11,8 @@ android {
     applicationId = "com.mynote.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 10
-    versionName = "3.3.0"
+    versionCode = 11
+    versionName = "3.4.0"
   }
 
   buildTypes {
@@ -113,4 +113,5 @@ dependencies {
   // Google Drive OAuth AuthorizationClient & PdfBox-Android (v2.1.0)
   implementation(libs.play.services.auth)
   implementation(libs.pdfbox.android)
+  implementation(libs.androidx.window)
 }

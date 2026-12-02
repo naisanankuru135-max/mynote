@@ -21,6 +21,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
+import java.time.LocalDate
 import java.util.Base64
 import java.util.Date
 import java.util.Locale
@@ -44,6 +45,39 @@ data class CrossNotebookSnippet(
   val notebookTitle: String,
   val pageIndex: Int,
   val text: String,
+)
+
+data class SmartTodoItem(
+  val notebookId: String,
+  val notebookTitle: String,
+  val text: String,
+  val pageIndex: Int = 0,
+)
+
+data class SmartMediaItem(
+  val notebookId: String,
+  val notebookTitle: String,
+  val pageIndex: Int,
+  val fileName: String,
+)
+
+data class SmartAudioItem(
+  val notebookId: String,
+  val notebookTitle: String,
+  val clip: AudioClipMeta,
+)
+
+data class SmartBookmarkItem(
+  val notebookId: String,
+  val notebookTitle: String,
+  val bookmark: ExcerptBookmark,
+)
+
+data class SmartAccessBundle(
+  val todos: List<SmartTodoItem> = emptyList(),
+  val photos: List<SmartMediaItem> = emptyList(),
+  val audios: List<SmartAudioItem> = emptyList(),
+  val bookmarks: List<SmartBookmarkItem> = emptyList(),
 )
 
 /**
@@ -181,6 +215,21 @@ interface NotebookRepository {
   suspend fun exportAllNotebooksZip(outputStream: OutputStream)
   suspend fun importBackupZip(inputStream: InputStream): NotebookMeta?
   suspend fun importBackupOrBundleZip(inputStream: InputStream): List<NotebookMeta>
+  suspend fun toggleFolderLock(folderId: String) {}
+  suspend fun moveFolderOrder(folderId: String, moveUp: Boolean) {}
+  suspend fun markNotebookDriveSynced(notebookId: String, syncedAtMs: Long = System.currentTimeMillis()) {}
+  suspend fun saveWebDavPassword(password: String) {}
+  suspend fun loadWebDavPassword(): String = ""
+  suspend fun loadQuizHistory(notebookId: String? = null): List<QuizAttemptRecord> = emptyList()
+  suspend fun saveQuizAttempt(record: QuizAttemptRecord) {}
+  suspend fun exportAllAudioToZip(notebookId: String, outputStream: OutputStream) {}
+  suspend fun createDigitalDiaryNotebook(
+    plan: DigitalDiaryGenerator.GeneratedDiaryPlan,
+    coverColorHex: Long = COVER_COLOR_PRESETS.first(),
+    folderId: String? = null,
+  ): NotebookMeta? = null
+  suspend fun copyPageToNotebook(sourceNotebookId: String, sourcePageId: String, targetNotebookId: String): Boolean = false
+  suspend fun collectSmartAccessBundle(): SmartAccessBundle = SmartAccessBundle()
 }
 
 class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
@@ -220,12 +269,16 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   private val paperStylePresetsFile: File get() = File(rootDir, "paper_style_presets.json")
   private val clipboardFile: File get() = File(rootDir, "clipboard_history.json")
   private val studyStatsFile: File get() = File(rootDir, "study_stats.json")
+  private val quizHistoryFile: File get() = File(rootDir, "quiz_history.json")
   private val settingsFile: File get() = File(rootDir, "settings.json")
   private val secretStorage: SecretStorage by lazy {
     SecretStorage(File(rootDir, "secrets.bin"), "mynote_secrets_aes_gcm_v1")
   }
   private val driveTokenStorage: SecretStorage by lazy {
     SecretStorage(File(rootDir, "drive_token.bin"), "mynote_drive_token_aes_gcm_v1")
+  }
+  private val webDavSecretStorage: SecretStorage by lazy {
+    SecretStorage(File(rootDir, "webdav_cred.bin"), "mynote_webdav_cred_aes_gcm_v1")
   }
   @Volatile private var lastAutoBackupAttemptMs: Long = 0L
 
@@ -1851,6 +1904,308 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     appContext?.let { com.mynote.app.widget.MyNoteHomeWidgetProvider.requestUpdate(it) }
   }
 
+  override suspend fun toggleFolderLock(folderId: String) {
+    val updated = withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        val next = readFoldersLocked().map {
+          if (it.id == folderId) it.copy(isLocked = !it.isLocked) else it
+        }
+        writeFoldersLocked(next)
+        next
+      }
+    }
+    _folders.value = updated
+  }
+
+  override suspend fun moveFolderOrder(folderId: String, moveUp: Boolean) {
+    val updated = withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        val list = readFoldersLocked().sortedBy { it.sortOrder }.toMutableList()
+        val idx = list.indexOfFirst { it.id == folderId }
+        if (idx < 0) return@withLock list
+        val swapIdx = if (moveUp) idx - 1 else idx + 1
+        if (swapIdx in list.indices) {
+          val item = list.removeAt(idx)
+          list.add(swapIdx, item)
+        }
+        val reindexed = list.mapIndexed { i, folder -> folder.copy(sortOrder = i) }
+        writeFoldersLocked(reindexed)
+        reindexed
+      }
+    }
+    _folders.value = updated.sortedBy { it.sortOrder }
+  }
+
+  override suspend fun markNotebookDriveSynced(notebookId: String, syncedAtMs: Long) {
+    val updatedIndex = withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        val doc = readDocumentLocked(notebookId)
+        if (doc != null) {
+          writeDocumentLocked(doc.copy(meta = doc.meta.copy(driveSyncedAtMs = syncedAtMs)))
+        }
+        val nextIndex = readIndexLocked().map {
+          if (it.id == notebookId) it.copy(driveSyncedAtMs = syncedAtMs) else it
+        }
+        writeIndexLocked(nextIndex)
+        nextIndex
+      }
+    }
+    publishIndex(updatedIndex)
+  }
+
+  override suspend fun saveWebDavPassword(password: String) = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      ensureRoot()
+      webDavSecretStorage.saveApiKey(password)
+    }
+  }
+
+  override suspend fun loadWebDavPassword(): String = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      ensureRoot()
+      webDavSecretStorage.loadApiKey()
+    }
+  }
+
+  override suspend fun loadQuizHistory(notebookId: String?): List<QuizAttemptRecord> = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      ensureRoot()
+      if (!quizHistoryFile.exists()) return@withLock emptyList()
+      val all = runCatching {
+        json.decodeFromString<List<QuizAttemptRecord>>(quizHistoryFile.readText())
+      }.getOrDefault(emptyList())
+      if (notebookId.isNullOrBlank()) all else all.filter { it.notebookId == notebookId }
+    }
+  }
+
+  override suspend fun saveQuizAttempt(record: QuizAttemptRecord) = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      ensureRoot()
+      val existing = if (quizHistoryFile.exists()) {
+        runCatching { json.decodeFromString<List<QuizAttemptRecord>>(quizHistoryFile.readText()) }.getOrDefault(emptyList())
+      } else emptyList()
+      val updated = (listOf(record) + existing).take(100)
+      atomicWrite(quizHistoryFile, json.encodeToString(updated))
+    }
+  }
+
+  override suspend fun exportAllAudioToZip(notebookId: String, outputStream: OutputStream) = withContext(Dispatchers.IO) {
+    val doc = loadNotebookDocument(notebookId) ?: return@withContext
+    val nbDir = File(notebooksDir, notebookId)
+    val audioDir = File(nbDir, "audio")
+    ZipOutputStream(BufferedOutputStream(outputStream)).use { zos ->
+      doc.audioClips.forEachIndexed { idx, clip ->
+        val file = File(audioDir, clip.fileName)
+        if (file.exists() && file.isFile) {
+          val safeTitle = clip.title.replace(Regex("""[\\/:*?"<>|]"""), "_").ifBlank { "audio_${idx + 1}" }
+          val ext = file.extension.ifBlank { "m4a" }
+          zos.putNextEntry(ZipEntry("${idx + 1}_$safeTitle.$ext"))
+          file.inputStream().buffered().use { it.copyTo(zos) }
+          zos.closeEntry()
+          if (clip.transcript.isNotBlank() || clip.aiSummary.isNotBlank()) {
+            zos.putNextEntry(ZipEntry("${idx + 1}_${safeTitle}_notes.txt"))
+            val text = buildString {
+              appendLine("Title: ${clip.title}")
+              if (clip.bookmarks.isNotEmpty()) {
+                appendLine("Bookmarks:")
+                clip.bookmarks.forEach { bm -> appendLine(" - ${bm.offsetMs / 1000}s: ${bm.label}") }
+              }
+              if (clip.aiSummary.isNotBlank()) appendLine("\n[AI Summary]\n${clip.aiSummary}")
+              if (clip.transcript.isNotBlank()) appendLine("\n[Transcript]\n${clip.transcript}")
+            }
+            zos.write(text.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+          }
+        }
+      }
+    }
+  }
+
+  override suspend fun createDigitalDiaryNotebook(
+    plan: DigitalDiaryGenerator.GeneratedDiaryPlan,
+    coverColorHex: Long,
+    folderId: String?,
+  ): NotebookMeta = withContext(Dispatchers.IO) {
+    val createdMeta = ioMutex.withLock {
+      ensureRoot()
+      val now = System.currentTimeMillis()
+      val meta = NotebookMeta(
+        id = UUID.randomUUID().toString(),
+        title = plan.title,
+        mode = NotebookMode.PAGED,
+        template = PaperTemplate.PLANNER,
+        createdAtMs = now,
+        updatedAtMs = now,
+        pageIds = plan.pages.map { it.id },
+        coverColorHex = coverColorHex,
+        folderId = folderId,
+      )
+      val doc = NotebookDocument(
+        meta = meta,
+        pages = plan.pages,
+        bookmarks = plan.bookmarks,
+      )
+      writeDocumentLocked(doc)
+      for ((pageId, objs) in plan.objectsByPageId) {
+        val file = objectsFile(meta.id, pageId)
+        file.parentFile?.mkdirs()
+        atomicWrite(file, json.encodeToString(objs))
+      }
+      val nextIndex = readIndexLocked() + meta
+      writeIndexLocked(nextIndex)
+      meta to nextIndex
+    }
+    publishIndex(createdMeta.second)
+    createdMeta.first
+  }
+
+  override suspend fun copyPageToNotebook(
+    sourceNotebookId: String,
+    sourcePageId: String,
+    targetNotebookId: String,
+  ): Boolean {
+    val result = withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        val srcDoc = readDocumentLocked(sourceNotebookId) ?: return@withLock null
+        val srcPage = srcDoc.pages.firstOrNull { it.id == sourcePageId } ?: return@withLock null
+        val dstDoc = readDocumentLocked(targetNotebookId) ?: return@withLock null
+
+        val newPageId = UUID.randomUUID().toString()
+        val copiedPage = srcPage.copy(
+          id = newPageId,
+          layers = srcPage.layers.ifEmpty { listOf(LayerMeta(name = "レイヤー 1")) },
+        )
+        // Copy layer strokes
+        for (layer in copiedPage.layers) {
+          val srcLayer = layerFile(sourceNotebookId, sourcePageId, layer.id)
+          if (srcLayer.exists()) {
+            val dstLayer = layerFile(targetNotebookId, newPageId, layer.id)
+            dstLayer.parentFile?.mkdirs()
+            srcLayer.copyTo(dstLayer, overwrite = true)
+          }
+        }
+        // Copy page objects & referenced media files
+        val srcObjFile = objectsFile(sourceNotebookId, sourcePageId)
+        if (srcObjFile.exists()) {
+          val dstObjFile = objectsFile(targetNotebookId, newPageId)
+          dstObjFile.parentFile?.mkdirs()
+          srcObjFile.copyTo(dstObjFile, overwrite = true)
+          val objs = runCatching { json.decodeFromString<PageObjects>(srcObjFile.readText()) }.getOrNull()
+          objs?.images?.forEach { img ->
+            val srcMedia = File(File(File(notebooksDir, sourceNotebookId), "media"), img.fileName)
+            if (srcMedia.exists()) {
+              val dstMedia = File(File(File(notebooksDir, targetNotebookId), "media"), img.fileName)
+              dstMedia.parentFile?.mkdirs()
+              if (!dstMedia.exists()) srcMedia.copyTo(dstMedia, overwrite = false)
+            }
+          }
+          objs?.backgroundDecors?.forEach { dec ->
+            val fn = dec.fileName
+            if (!fn.isNullOrBlank()) {
+              val srcMedia = File(File(File(notebooksDir, sourceNotebookId), "media"), fn)
+              if (srcMedia.exists()) {
+                val dstMedia = File(File(File(notebooksDir, targetNotebookId), "media"), fn)
+                dstMedia.parentFile?.mkdirs()
+                if (!dstMedia.exists()) srcMedia.copyTo(dstMedia, overwrite = false)
+              }
+            }
+          }
+        }
+        // Copy source PDF if needed
+        val pdfFileNames = listOfNotNull(
+          copiedPage.pdfSourceFileName,
+          if (copiedPage.pdfPageIndex != null && copiedPage.pdfSourceFileName == null) "source.pdf" else null,
+        )
+        var finalPage = copiedPage
+        for (pdfName in pdfFileNames) {
+          val srcPdf = if (pdfName == "source.pdf") {
+            File(File(notebooksDir, sourceNotebookId), "source.pdf")
+          } else {
+            File(File(File(notebooksDir, sourceNotebookId), "pdf_sources"), pdfName)
+          }
+          if (srcPdf.exists()) {
+            val dstRelName = "copied_${sourceNotebookId.take(6)}_$pdfName"
+            val dstPdf = File(File(File(notebooksDir, targetNotebookId), "pdf_sources"), dstRelName)
+            dstPdf.parentFile?.mkdirs()
+            if (!dstPdf.exists()) srcPdf.copyTo(dstPdf, overwrite = false)
+            finalPage = finalPage.copy(pdfSourceFileName = dstRelName)
+          }
+        }
+
+        val now = System.currentTimeMillis()
+        val updatedPages = dstDoc.pages + finalPage
+        val updatedMeta = dstDoc.meta.copy(
+          pageIds = updatedPages.map { it.id },
+          updatedAtMs = now,
+        )
+        writeDocumentLocked(dstDoc.copy(meta = updatedMeta, pages = updatedPages))
+        val updatedIndex = readIndexLocked().map {
+          if (it.id == targetNotebookId) updatedMeta else it
+        }
+        writeIndexLocked(updatedIndex)
+        updatedIndex
+      }
+    }
+    if (result != null) {
+      publishIndex(result)
+      return true
+    }
+    return false
+  }
+
+  override suspend fun collectSmartAccessBundle(): SmartAccessBundle = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      ensureRoot()
+      val activeMetas = readIndexLocked().filter { it.deletedAtMs == null && !it.isLocked }
+      val todos = mutableListOf<SmartTodoItem>()
+      val photos = mutableListOf<SmartMediaItem>()
+      val audios = mutableListOf<SmartAudioItem>()
+      val bookmarks = mutableListOf<SmartBookmarkItem>()
+
+      for (meta in activeMetas) {
+        val doc = readDocumentLocked(meta.id) ?: continue
+        doc.documentBlocks.forEach { block ->
+          if (block.type == DocumentBlockType.CHECKLIST && !block.checked && block.text.isNotBlank()) {
+            todos.add(SmartTodoItem(meta.id, meta.title, block.text))
+          }
+        }
+        doc.pages.forEachIndexed { pageIdx, p ->
+          val objFile = objectsFile(meta.id, p.id)
+          if (objFile.exists()) {
+            val objs = runCatching { json.decodeFromString<PageObjects>(objFile.readText()) }.getOrNull()
+            objs?.images?.forEach { img ->
+              photos.add(SmartMediaItem(meta.id, meta.title, pageIdx, img.fileName))
+            }
+            objs?.textBoxes?.forEach { tb ->
+              tb.text.lines().forEach { line ->
+                val t = line.trim()
+                if (t.startsWith("[ ]") || t.startsWith("☐")) {
+                  todos.add(SmartTodoItem(meta.id, meta.title, t, pageIdx))
+                }
+              }
+            }
+          }
+        }
+        doc.audioClips.forEach { clip ->
+          audios.add(SmartAudioItem(meta.id, meta.title, clip))
+        }
+        doc.bookmarks.forEach { bm ->
+          bookmarks.add(SmartBookmarkItem(meta.id, meta.title, bm))
+        }
+      }
+      SmartAccessBundle(
+        todos = todos.take(200),
+        photos = photos.take(200),
+        audios = audios.take(200),
+        bookmarks = bookmarks.take(200),
+      )
+    }
+  }
+
   companion object {
     @Volatile private var sharedInstance: FileNotebookRepository? = null
 
@@ -1863,6 +2218,24 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
 
     internal const val MAX_ZIP_ENTRIES = 2_000
     internal const val MAX_ZIP_UNCOMPRESSED_BYTES = 512L * 1024L * 1024L
+
+    fun computeStudyStreakDays(
+      stats: List<DailyStudyMetric>,
+      today: LocalDate = LocalDate.now(),
+    ): Int {
+      val activeDates = stats
+        .filter { it.strokeCount > 0 || it.focusMinutes > 0 || it.recordingMinutes > 0 || it.tapeReviewCount > 0 }
+        .mapNotNull { runCatching { LocalDate.parse(it.dateKey) }.getOrNull() }
+        .toSet()
+      if (activeDates.isEmpty()) return 0
+      var cursor = if (today in activeDates) today else if (today.minusDays(1) in activeDates) today.minusDays(1) else return 0
+      var streak = 0
+      while (cursor in activeDates) {
+        streak++
+        cursor = cursor.minusDays(1)
+      }
+      return streak
+    }
 
     /**
      * Generates multilingual search tokens supporting English/word tokens, CJK character 2-grams,

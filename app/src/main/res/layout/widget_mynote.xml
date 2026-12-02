@@ -29,22 +29,49 @@
             android:id="@+id/widget_subtitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
+            android:layout_marginTop="2dp"
             android:ellipsize="end"
             android:maxLines="1"
             android:text="@string/widget_default_subtitle"
             android:textColor="#FFCBD5E1"
             android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/widget_study_metrics"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text=""
+            android:textColor="#FF5EEAD4"
+            android:textSize="11sp"
+            android:textStyle="bold" />
     </LinearLayout>
+
+    <TextView
+        android:id="@+id/widget_fsrs_btn"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="6dp"
+        android:background="#FF1D4ED8"
+        android:paddingStart="10dp"
+        android:paddingTop="8dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="8dp"
+        android:text="@string/widget_fsrs_action"
+        android:textColor="#FFFFFFFF"
+        android:textSize="12sp"
+        android:textStyle="bold" />
 
     <TextView
         android:id="@+id/widget_quick_note_btn"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:background="#FF0F766E"
-        android:paddingStart="12dp"
+        android:paddingStart="10dp"
         android:paddingTop="8dp"
-        android:paddingEnd="12dp"
+        android:paddingEnd="10dp"
         android:paddingBottom="8dp"
         android:text="@string/widget_quick_note_action"
         android:textColor="#FFFFFFFF"

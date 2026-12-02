@@ -93,7 +93,9 @@ import com.mynote.app.data.AssetGalleryCatalog
 import com.mynote.app.data.AudioClipMeta
 import com.mynote.app.data.AudioPlaybackState
 import com.mynote.app.data.CsvTableStamp
+import com.mynote.app.data.EraserFilter
 import com.mynote.app.data.ExcerptBookmark
+import com.mynote.app.data.LassoFilter
 import com.mynote.app.data.LayerMeta
 import com.mynote.app.data.PageMargin
 import com.mynote.app.data.PageMeta
@@ -122,6 +124,18 @@ fun PenCustomizerSheet(
   recentColors: List<Long> = emptyList(),
   onRemoveRecentColor: (Long) -> Unit = {},
   onStartEyedropper: () -> Unit = {},
+  eraserFilter: EraserFilter = EraserFilter.ALL,
+  onSetEraserFilter: (EraserFilter) -> Unit = {},
+  lassoFilter: LassoFilter = LassoFilter.ALL,
+  onSetLassoFilter: (LassoFilter) -> Unit = {},
+  eraserPressureSensitive: Boolean = false,
+  onToggleEraserPressureSensitive: () -> Unit = {},
+  penSoundEnabled: Boolean = false,
+  onTogglePenSound: () -> Unit = {},
+  penHapticEnabled: Boolean = false,
+  onTogglePenHaptic: () -> Unit = {},
+  autoLayerByBrushEnabled: Boolean = false,
+  onToggleAutoLayerByBrush: () -> Unit = {},
 ) {
   var hexText by remember(slot.id, slot.colorHex) {
     mutableStateOf(String.format("#%06X", (slot.colorHex and 0xFFFFFF)))
@@ -323,6 +337,35 @@ fun PenCustomizerSheet(
         )
       }
 
+      HorizontalDivider()
+      Text("消しゴム・なげなわフィルタ ＆ フィードバック設定", style = MaterialTheme.typography.labelLarge)
+      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+        EraserFilter.entries.forEach { f ->
+          FilterChip(selected = eraserFilter == f, onClick = { onSetEraserFilter(f) }, label = { Text("消: ${f.displayName}", style = MaterialTheme.typography.labelSmall) })
+        }
+      }
+      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+        LassoFilter.entries.forEach { f ->
+          FilterChip(selected = lassoFilter == f, onClick = { onSetLassoFilter(f) }, label = { Text("選択: ${f.displayName}", style = MaterialTheme.typography.labelSmall) })
+        }
+      }
+      Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text("筆圧連動消しゴム半径", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        Switch(checked = eraserPressureSensitive, onCheckedChange = { onToggleEraserPressureSensitive() })
+      }
+      Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text("筆記音フィードバック（紙摩擦音）", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        Switch(checked = penSoundEnabled, onCheckedChange = { onTogglePenSound() })
+      }
+      Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text("ペン触覚ハプティクス振動", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        Switch(checked = penHapticEnabled, onCheckedChange = { onTogglePenHaptic() })
+      }
+      Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text("蛍光ペン自動レイヤー振り分け", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        Switch(checked = autoLayerByBrushEnabled, onCheckedChange = { onToggleAutoLayerByBrush() })
+      }
+
       Spacer(Modifier.height(16.dp))
     }
   }
@@ -471,6 +514,23 @@ fun InsertAndPageToolsSheet(
   onInsertBackgroundSvg: (String, Float, Float) -> Unit = { _, _, _ -> },
   onInsertExternalPdf: () -> Unit = {},
   onInsertExternalImage: () -> Unit = {},
+  pdfOpacity: Float = 1f,
+  hideAllAnnotations: Boolean = false,
+  showTranslationOverlay: Boolean = true,
+  onSetPdfOpacity: (Float) -> Unit = {},
+  onAutoTrimPdf: (Boolean) -> Unit = {},
+  onExpandSideMargin: () -> Unit = {},
+  onToggleHideAllAnnotations: () -> Unit = {},
+  onImportPdfAnnotations: () -> Unit = {},
+  onMergePdf: () -> Unit = {},
+  onTranslatePdfPage: (Boolean) -> Unit = {},
+  onToggleTranslationOverlay: () -> Unit = {},
+  onTogglePageOrientation: () -> Unit = {},
+  onInsertMultipleBlankPages: (Int) -> Unit = {},
+  onCopyPageToNotebook: () -> Unit = {},
+  onOpenImmersiveReader: () -> Unit = {},
+  onLaunchInteractiveQuiz: () -> Unit = {},
+  onOpenFreeMediaSheet: () -> Unit = {},
 ) {
   var tableRows by remember { mutableIntStateOf(3) }
   var tableCols by remember { mutableIntStateOf(3) }
@@ -637,6 +697,37 @@ fun InsertAndPageToolsSheet(
         }) { Text("余白を適用") }
       }
 
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+        FilledTonalButton(onClick = { onAutoTrimPdf(false) }) { Text("1ページ自動トリム", style = MaterialTheme.typography.labelSmall) }
+        FilledTonalButton(onClick = { onAutoTrimPdf(true) }) { Text("全ページ一括トリム", style = MaterialTheme.typography.labelSmall) }
+        FilledTonalButton(onClick = onExpandSideMargin) { Text("右メモ余白+220dp", style = MaterialTheme.typography.labelSmall) }
+      }
+      Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text("PDF透明度: ${(pdfOpacity * 100).roundToInt()}%", modifier = Modifier.width(120.dp), style = MaterialTheme.typography.labelMedium)
+        Slider(value = pdfOpacity, onValueChange = onSetPdfOpacity, valueRange = 0.1f..1f, modifier = Modifier.weight(1f))
+      }
+
+      HorizontalDivider()
+      Text("PDF高度読解 ＆ 学習・ページ管理", style = MaterialTheme.typography.labelLarge)
+      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+        FilledTonalButton(onClick = { onDismiss(); onOpenFreeMediaSheet() }) { Text("フリー画像/GIF検索", style = MaterialTheme.typography.labelSmall) }
+        FilledTonalButton(onClick = { onDismiss(); onOpenImmersiveReader() }) { Text("TTS読み上げ", style = MaterialTheme.typography.labelSmall) }
+        FilledTonalButton(onClick = { onDismiss(); onLaunchInteractiveQuiz() }) { Text("4択クイズ作成", style = MaterialTheme.typography.labelSmall) }
+        FilledTonalButton(onClick = onToggleHideAllAnnotations) { Text(if (hideAllAnnotations) "注釈を表示" else "注釈を一時非表示", style = MaterialTheme.typography.labelSmall) }
+      }
+      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+        OutlinedButton(onClick = { onTranslatePdfPage(false) }) { Text("現在ページ対訳", style = MaterialTheme.typography.labelSmall) }
+        OutlinedButton(onClick = { onTranslatePdfPage(true) }) { Text("全PDF一括翻訳", style = MaterialTheme.typography.labelSmall) }
+        OutlinedButton(onClick = onToggleTranslationOverlay) { Text(if (showTranslationOverlay) "原文表示へ" else "訳文表示へ", style = MaterialTheme.typography.labelSmall) }
+      }
+      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+        OutlinedButton(onClick = onImportPdfAnnotations) { Text("他PDF注釈取込", style = MaterialTheme.typography.labelSmall) }
+        OutlinedButton(onClick = onMergePdf) { Text("PDF結合", style = MaterialTheme.typography.labelSmall) }
+        OutlinedButton(onClick = onTogglePageOrientation) { Text("縦横切替", style = MaterialTheme.typography.labelSmall) }
+        OutlinedButton(onClick = { onInsertMultipleBlankPages(5) }) { Text("+5ページ追加", style = MaterialTheme.typography.labelSmall) }
+        OutlinedButton(onClick = onCopyPageToNotebook) { Text("他ノートへコピー", style = MaterialTheme.typography.labelSmall) }
+      }
+
       HorizontalDivider()
 
       // Linked Excerpt Bookmarks
@@ -718,6 +809,12 @@ fun AudioAndAiSheet(
   onTranscribeClip: (AudioClipMeta) -> Unit,
   onRunAiPagePrompt: (String) -> Unit,
   onInsertAiTextToPage: (String) -> Unit,
+  onSetPlaybackSpeed: (Float) -> Unit = {},
+  onSkipSeconds: (Int) -> Unit = {},
+  onToggleSilenceSkip: () -> Unit = {},
+  onToggleNoiseSuppression: () -> Unit = {},
+  onAddAudioBookmark: () -> Unit = {},
+  onExportAllAudioZip: () -> Unit = {},
 ) {
   var customPrompt by remember { mutableStateOf("") }
 
@@ -761,6 +858,24 @@ fun AudioAndAiSheet(
           }
         }
       }
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.horizontalScroll(rememberScrollState())) {
+        if (audioState.isRecording) {
+          FilledTonalButton(onClick = onAddAudioBookmark) { Text("+ 録音栞", style = MaterialTheme.typography.labelSmall) }
+        }
+        FilterChip(
+          selected = audioState.noiseSuppressionEnabled,
+          onClick = onToggleNoiseSuppression,
+          label = { Text("ノイズ低減", style = MaterialTheme.typography.labelSmall) },
+        )
+        FilterChip(
+          selected = audioState.silenceSkipEnabled,
+          onClick = onToggleSilenceSkip,
+          label = { Text("無音スキップ", style = MaterialTheme.typography.labelSmall) },
+        )
+        if (clips.isNotEmpty()) {
+          OutlinedButton(onClick = onExportAllAudioZip) { Text("全録音ZIP出力", style = MaterialTheme.typography.labelSmall) }
+        }
+      }
 
       // Active playback sync bar
       if (audioState.activeClipId != null) {
@@ -776,10 +891,21 @@ fun AudioAndAiSheet(
               IconButton(onClick = onStopPlayback) {
                 Icon(Icons.Default.Stop, contentDescription = null)
               }
+              TextButton(onClick = { onSkipSeconds(-10) }) { Text("-10s", style = MaterialTheme.typography.labelSmall) }
+              TextButton(onClick = { onSkipSeconds(10) }) { Text("+10s", style = MaterialTheme.typography.labelSmall) }
               Text(
-                text = "${formatDuration(audioState.playbackPositionMs)} / ${formatDuration(audioState.playbackDurationMs)} (筆跡同期中)",
-                style = MaterialTheme.typography.labelMedium,
+                text = "${formatDuration(audioState.playbackPositionMs)} / ${formatDuration(audioState.playbackDurationMs)}",
+                style = MaterialTheme.typography.labelSmall,
               )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+              listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
+                FilterChip(
+                  selected = kotlin.math.abs(audioState.playbackSpeed - spd) < 0.05f,
+                  onClick = { onSetPlaybackSpeed(spd) },
+                  label = { Text("${spd}x", style = MaterialTheme.typography.labelSmall) },
+                )
+              }
             }
             if (audioState.playbackDurationMs > 0) {
               Slider(
@@ -940,6 +1066,23 @@ fun ColorPickerSheet(
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
       Text("その他の色を選択", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+      ColorStudioPanel(
+        selectedColorHex = selectedHex,
+        onSelectColor = { picked ->
+          selectedHex = picked
+          hexText = ColorHarmonyHelper.toHexString(picked)
+          onColorSelected(picked)
+          onDismiss()
+        },
+        onRequestScreenEyedropper = onStartEyedropper?.let { cb ->
+          {
+            onDismiss()
+            cb()
+          }
+        },
+      )
+      HorizontalDivider()
 
       if (onApplyHarmonyPalette != null) {
         Text("調和5色パレット（左下5色ドックを一括切替）", style = MaterialTheme.typography.labelLarge)
@@ -1108,6 +1251,7 @@ fun ExportSheet(
   onShareBackupToDrive: () -> Unit,
   onExportEditableInkPdf: () -> Unit = {},
   onMirrorPdfToDriveNow: () -> Unit = {},
+  onPrintNotebook: () -> Unit = {},
   layers: List<LayerMeta> = emptyList(),
 ) {
   var includeBg by remember { mutableStateOf(true) }
@@ -1238,6 +1382,15 @@ fun ExportSheet(
         modifier = Modifier.fillMaxWidth(),
       ) {
         Text("ノート丸ごとバックアップ (.mynote.zip)")
+      }
+      OutlinedButton(
+        onClick = {
+          onDismiss()
+          onPrintNotebook()
+        },
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Text("Wi-Fi / Android ダイレクト印刷 (PrintManager)")
       }
       HorizontalDivider()
       Text("Google Drive へ直接送信", style = MaterialTheme.typography.labelLarge)
@@ -1392,6 +1545,7 @@ fun EditTextBoxDialog(
   onDismiss: () -> Unit,
   onSave: (TextBoxItem) -> Unit,
   onDelete: () -> Unit,
+  onSaveAsDefaultStyle: (TextBoxItem) -> Unit = {},
 ) {
   var text by remember(item.id) { mutableStateOf(item.text) }
   var fontSize by remember(item.id) { mutableFloatStateOf(item.fontSizeSp) }
@@ -1402,6 +1556,10 @@ fun EditTextBoxDialog(
   var underlineColorHex by remember(item.id) { mutableLongStateOf(item.underlineColorHex) }
   var isBold by remember(item.id) { mutableStateOf(item.isBold) }
   var textAlign by remember(item.id) { mutableIntStateOf(item.textAlign) }
+  var isVerticalText by remember(item.id) { mutableStateOf(item.isVerticalText) }
+  var isRtl by remember(item.id) { mutableStateOf(item.isRtl) }
+  var lineSpacing by remember(item.id) { mutableFloatStateOf(item.lineSpacingMultiplier) }
+  var isEraserProtected by remember(item.id) { mutableStateOf(item.isEraserProtected) }
 
   val textColors = remember { listOf(0xFF1A1C1EL, 0xFF1565C0L, 0xFFC62828L, 0xFF2E7D32L, 0xFF7C3AEDL, 0xFFF8FAFC) }
   val bgColors = remember { listOf(0x00000000L, 0xFFFEF3C7L, 0xFFE0F2FEL, 0xFFDCFCE7L, 0xFFFCE7F3L, 0xFF1E293BL) }
@@ -1462,6 +1620,39 @@ fun EditTextBoxDialog(
           Text("蛍光マーカー風下線デコ", modifier = Modifier.weight(1f))
           Switch(checked = decorationUnderline, onCheckedChange = { decorationUnderline = it })
         }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text("日本語 縦書きモード", modifier = Modifier.weight(1f))
+          Switch(checked = isVerticalText, onCheckedChange = { isVerticalText = it })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text("RTL（右→左）段落揃え", modifier = Modifier.weight(1f))
+          Switch(checked = isRtl, onCheckedChange = { isRtl = it })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text("消しゴム対象外ロック", modifier = Modifier.weight(1f))
+          Switch(checked = isEraserProtected, onCheckedChange = { isEraserProtected = it })
+        }
+        Text("行間倍率: ${"%.2f".format(lineSpacing)}x")
+        Slider(value = lineSpacing, onValueChange = { lineSpacing = it }, valueRange = 0.9f..2.2f)
+        OutlinedButton(
+          onClick = {
+            onSaveAsDefaultStyle(
+              item.copy(
+                fontSizeSp = fontSize,
+                textColorHex = textColorHex,
+                backgroundColorHex = bgColorHex,
+                underlineColorHex = underlineColorHex,
+                decorationUnderline = decorationUnderline,
+                isBold = isBold,
+                textAlign = textAlign,
+                isVerticalText = isVerticalText,
+                isRtl = isRtl,
+                lineSpacingMultiplier = lineSpacing,
+              ),
+            )
+          },
+          modifier = Modifier.fillMaxWidth(),
+        ) { Text("この書式を既定スタイルとして保存") }
         if (decorationUnderline) {
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             underlineColors.forEach { c ->
@@ -1512,6 +1703,10 @@ fun EditTextBoxDialog(
               underlineColorHex = underlineColorHex,
               isBold = isBold,
               textAlign = textAlign,
+              isVerticalText = isVerticalText,
+              isRtl = isRtl,
+              lineSpacingMultiplier = lineSpacing,
+              isEraserProtected = isEraserProtected,
             ),
           )
         },

@@ -2,5 +2,6 @@
     <string name="app_name">MyNote</string>
     <string name="quick_note_tile_label">MyNote クイックメモ</string>
     <string name="widget_default_subtitle">タップしてすぐメモを開始</string>
-    <string name="widget_quick_note_action">＋ クイックメモ</string>
+    <string name="widget_quick_note_action">＋ メモ</string>
+    <string name="widget_fsrs_action">復習</string>
 </resources>

@@ -58,10 +58,14 @@ fun MainNavigation(
   val repository = remember(context) { FileNotebookRepository.getInstance(context) }
   val backStack = rememberNavBackStack(Main)
   var pendingLockedOpen by remember { mutableStateOf<PendingLockedOpen?>(null) }
+  var openFsrsFromWidget by remember { mutableStateOf(false) }
 
   LaunchedEffect(incomingAction) {
     val action = incomingAction ?: return@LaunchedEffect
     when (action) {
+      is IncomingAppAction.StartFsrsReview -> {
+        openFsrsFromWidget = true
+      }
       is IncomingAppAction.QuickNote -> {
         val created = repository.createNotebook(
           title = "クイックメモ",
@@ -233,6 +237,8 @@ fun MainNavigation(
           repository = repository,
           onOpenNotebook = { notebookId -> backStack.add(Editor(notebookId)) },
           onOpenNotebookAtPage = { notebookId, pageIndex -> backStack.add(Editor(notebookId, pageIndex)) },
+          startFsrsOnLaunch = openFsrsFromWidget,
+          onConsumeFsrsLaunch = { openFsrsFromWidget = false },
         )
       }
       entry<Editor> { key ->

@@ -188,7 +188,9 @@ class ExternalMirrorPresentation(
           val ml = currentPage.margin.leftDp * scale
           val mt = currentPage.margin.topDp * scale
           val dst = RectF(ml, mt, ml + currentPage.effectiveWidthDp * scale, mt + currentPage.effectiveHeightDp * scale)
+          bmpPaint.alpha = (currentPage.pdfOpacity.coerceIn(0.05f, 1f) * 255).roundToInt()
           drawBitmap(pdfBmp, null, dst, bmpPaint)
+          bmpPaint.alpha = 255
         } else if (!currentPage.customSvgTemplate.isNullOrBlank()) {
           SvgRenderer.renderToCanvas(this, currentPage.customSvgTemplate, RectF(0f, 0f, pageW, pageH))
         } else if (currentPage.showTemplateLines) {

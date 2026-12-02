@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
@@ -35,15 +37,20 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.shape.GenericShape
+import androidx.compose.runtime.CompositionLocalProvider
 import com.mynote.app.data.ImageItem
 import com.mynote.app.data.PageObjects
+import com.mynote.app.data.PdfHighlightStyle
 import com.mynote.app.data.ShapeItem
 import com.mynote.app.data.ShapeType
 import com.mynote.app.data.TableItem
@@ -67,10 +74,64 @@ fun UnderInkObjectsLayer(
   resolveMediaFile: (String) -> File,
   resolveFontFile: (String) -> File,
   modifier: Modifier = Modifier,
+  showTranslationOverlay: Boolean = true,
+  hideAllAnnotations: Boolean = false,
 ) {
+  if (hideAllAnnotations) return
   val density = LocalDensity.current.density
 
   Box(modifier = modifier.fillMaxSize().clipToBounds()) {
+    // 0. PDF Text Highlights & Underlines (`R4-05`)
+    if (objects.pdfHighlights.isNotEmpty()) {
+      Canvas(modifier = Modifier.fillMaxSize()) {
+        objects.pdfHighlights.forEach { hl ->
+          val tl = camera.worldToScreenPoint(Offset(hl.rectLeftDp, hl.rectTopDp), density)
+          val br = camera.worldToScreenPoint(Offset(hl.rectRightDp, hl.rectBottomDp), density)
+          val col = Color(hl.colorHex)
+          if (hl.style == PdfHighlightStyle.UNDERLINE) {
+            drawLine(
+              color = col,
+              start = Offset(tl.x, br.y),
+              end = Offset(br.x, br.y),
+              strokeWidth = (2.5f * camera.zoom * density).coerceAtLeast(2f),
+              cap = StrokeCap.Round,
+            )
+          } else {
+            drawRoundRect(
+              color = col.copy(alpha = if (col.alpha > 0.7f) 0.42f else col.alpha),
+              topLeft = tl,
+              size = Size((br.x - tl.x).coerceAtLeast(4f), (br.y - tl.y).coerceAtLeast(4f)),
+              cornerRadius = CornerRadius(3f * camera.zoom * density),
+            )
+          }
+        }
+      }
+    }
+
+    // 0b. AI Page Translation Overlays (`G-22`)
+    if (showTranslationOverlay && objects.pageTranslations.isNotEmpty()) {
+      objects.pageTranslations.forEach { tr ->
+        val tl = camera.worldToScreenPoint(Offset(tr.leftDp, tr.topDp), density)
+        val wDp = (tr.widthDp * camera.zoom).coerceAtLeast(72f).dp
+        Surface(
+          shape = RoundedCornerShape(6.dp),
+          color = Color(0xFFFFFBEB).copy(alpha = 0.92f),
+          border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF59E0B)),
+          modifier = Modifier
+            .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
+            .widthIn(min = 60.dp, max = wDp),
+        ) {
+          Text(
+            text = tr.translatedText,
+            color = Color(0xFF1E293B),
+            fontSize = (11f * camera.zoom).coerceIn(8f, 32f).sp,
+            lineHeight = (15f * camera.zoom).coerceIn(11f, 42f).sp,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+          )
+        }
+      }
+    }
+
     // 1. Images & SVG graphics
     objects.images.forEach { img ->
       ImageVisualItem(
@@ -169,16 +230,28 @@ private fun ImageVisualItem(
   }
 
   val bmp = bitmap ?: return
+  val cropShape = if (item.cropPolygon.size >= 3) {
+    GenericShape { sz, _ ->
+      item.cropPolygon.forEachIndexed { idx, np ->
+        val px = np.x.coerceIn(0f, 1f) * sz.width
+        val py = np.y.coerceIn(0f, 1f) * sz.height
+        if (idx == 0) moveTo(px, py) else lineTo(px, py)
+      }
+      close()
+    }
+  } else null
+
   Box(
     modifier = Modifier
       .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
       .size(width = wDp, height = hDp)
-      .rotate(item.rotationDegrees),
+      .rotate(item.rotationDegrees)
+      .let { m -> if (cropShape != null) m.clip(cropShape) else m },
   ) {
     Image(
       bitmap = bmp,
       contentDescription = item.caption,
-      contentScale = ContentScale.Fit,
+      contentScale = if (cropShape != null) ContentScale.Crop else ContentScale.Fit,
       alpha = item.opacity.coerceIn(0.1f, 1f),
       modifier = Modifier.fillMaxSize(),
     )
@@ -262,46 +335,78 @@ private fun TextBoxVisualItem(
     rawColor
   }
 
-  Column(
-    modifier = Modifier
-      .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
-      .widthIn(min = 60.dp, max = (item.widthDp * camera.zoom).dp)
-      .background(bg, RoundedCornerShape(6.dp))
-      .padding(6.dp),
-  ) {
-    if (item.isTranslationOverlay) {
-      Text(
-        "翻訳ノート",
-        style = MaterialTheme.typography.labelSmall,
-        fontWeight = FontWeight.Bold,
-        color = Color(0xFFB45309),
-      )
+  if (item.isVerticalText) {
+    val lines = item.text.split('\n').ifEmpty { listOf("") }
+    Row(
+      horizontalArrangement = Arrangement.spacedBy((item.fontSizeSp * 0.35f * item.lineSpacingMultiplier * camera.zoom).dp),
+      modifier = Modifier
+        .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
+        .background(bg, RoundedCornerShape(6.dp))
+        .padding(6.dp),
+    ) {
+      lines.reversed().forEach { col ->
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+          col.forEach { ch ->
+            val rot = if (ch in listOf('ー', '―', '(', ')', '（', '）', '「', '」', '[', ']', '〜', '~', '-')) 90f else 0f
+            Text(
+              text = ch.toString(),
+              color = effectiveTextColor,
+              fontFamily = customFontFamily,
+              fontWeight = if (item.isBold) FontWeight.Bold else FontWeight.Normal,
+              fontSize = (item.fontSizeSp * camera.zoom).coerceIn(8f, 48f).sp,
+              lineHeight = (item.fontSizeSp * 1.12f * camera.zoom).coerceIn(10f, 54f).sp,
+              modifier = Modifier.rotate(rot),
+            )
+          }
+        }
+      }
     }
-    Text(
-      text = item.text,
-      color = effectiveTextColor,
-      fontFamily = customFontFamily,
-      fontWeight = if (item.isBold) FontWeight.Bold else FontWeight.Normal,
-      textAlign = when (item.textAlign) {
-        1 -> TextAlign.Center
-        2 -> TextAlign.End
-        else -> TextAlign.Start
-      },
-      fontSize = (item.fontSizeSp * camera.zoom).coerceIn(8f, 48f).sp,
-      lineHeight = (item.fontSizeSp * 1.35f * camera.zoom).coerceIn(11f, 64f).sp,
-      modifier = Modifier.fillMaxWidth(),
-    )
-    if (item.decorationUnderline) {
-      Box(
+  } else {
+    val layoutDir = if (item.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+    CompositionLocalProvider(LocalLayoutDirection provides layoutDir) {
+      Column(
         modifier = Modifier
-          .padding(top = 2.dp)
-          .widthIn(min = 48.dp, max = ((item.widthDp - 12f) * camera.zoom).coerceAtLeast(48f).dp)
-          .size(
-            height = (4f * camera.zoom).coerceIn(2f, 8f).dp,
-            width = ((item.widthDp - 16f) * camera.zoom).coerceAtLeast(48f).dp,
+          .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
+          .widthIn(min = 60.dp, max = (item.widthDp * camera.zoom).dp)
+          .background(bg, RoundedCornerShape(6.dp))
+          .padding(6.dp),
+      ) {
+        if (item.isTranslationOverlay) {
+          Text(
+            "翻訳ノート",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFFB45309),
           )
-          .background(Color(item.underlineColorHex), RoundedCornerShape(3.dp)),
-      )
+        }
+        Text(
+          text = item.text,
+          color = effectiveTextColor,
+          fontFamily = customFontFamily,
+          fontWeight = if (item.isBold) FontWeight.Bold else FontWeight.Normal,
+          textAlign = when {
+            item.isRtl -> TextAlign.Start
+            item.textAlign == 1 -> TextAlign.Center
+            item.textAlign == 2 -> TextAlign.End
+            else -> TextAlign.Start
+          },
+          fontSize = (item.fontSizeSp * camera.zoom).coerceIn(8f, 48f).sp,
+          lineHeight = (item.fontSizeSp * item.lineSpacingMultiplier.coerceIn(0.8f, 2.5f) * camera.zoom).coerceIn(11f, 76f).sp,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        if (item.decorationUnderline) {
+          Box(
+            modifier = Modifier
+              .padding(top = 2.dp)
+              .widthIn(min = 48.dp, max = ((item.widthDp - 12f) * camera.zoom).coerceAtLeast(48f).dp)
+              .size(
+                height = (4f * camera.zoom).coerceIn(2f, 8f).dp,
+                width = ((item.widthDp - 16f) * camera.zoom).coerceAtLeast(48f).dp,
+              )
+              .background(Color(item.underlineColorHex), RoundedCornerShape(3.dp)),
+          )
+        }
+      }
     }
   }
 }
@@ -421,6 +526,55 @@ internal fun DrawScope.drawShapeItem(
         drawPath(path, fillColor)
         drawPath(path, strokeColor, style = ComposeStroke(width = strokeWidthPx))
       }
+    }
+    ShapeType.CUBE_3D -> {
+      val dx = sz.width * 0.24f
+      val dy = sz.height * 0.24f
+      val frontSize = Size((sz.width - dx).coerceAtLeast(8f), (sz.height - dy).coerceAtLeast(8f))
+      val frontTl = Offset(left, top + dy)
+      val backTl = Offset(left + dx, top)
+      drawRect(fillColor, topLeft = backTl, size = frontSize)
+      drawRect(fillColor, topLeft = frontTl, size = frontSize)
+      drawRect(strokeColor, topLeft = backTl, size = frontSize, style = ComposeStroke(width = strokeWidthPx))
+      drawRect(strokeColor, topLeft = frontTl, size = frontSize, style = ComposeStroke(width = strokeWidthPx))
+      drawLine(strokeColor, frontTl, backTl, strokeWidthPx)
+      drawLine(strokeColor, Offset(frontTl.x + frontSize.width, frontTl.y), Offset(backTl.x + frontSize.width, backTl.y), strokeWidthPx)
+      drawLine(strokeColor, Offset(frontTl.x, frontTl.y + frontSize.height), Offset(backTl.x, backTl.y + frontSize.height), strokeWidthPx)
+      drawLine(strokeColor, Offset(frontTl.x + frontSize.width, frontTl.y + frontSize.height), Offset(backTl.x + frontSize.width, backTl.y + frontSize.height), strokeWidthPx)
+    }
+    ShapeType.CYLINDER_3D -> {
+      val ovalH = (sz.height * 0.24f).coerceAtLeast(8f)
+      val ovalSz = Size(sz.width, ovalH)
+      val bodyTop = top + ovalH / 2f
+      val bodyBottom = bottom - ovalH / 2f
+      drawRect(fillColor, topLeft = Offset(left, bodyTop), size = Size(sz.width, (bodyBottom - bodyTop).coerceAtLeast(4f)))
+      drawOval(fillColor, topLeft = Offset(left, top), size = ovalSz)
+      drawOval(fillColor, topLeft = Offset(left, bottom - ovalH), size = ovalSz)
+      drawOval(strokeColor, topLeft = Offset(left, top), size = ovalSz, style = ComposeStroke(width = strokeWidthPx))
+      drawLine(strokeColor, Offset(left, bodyTop), Offset(left, bodyBottom), strokeWidthPx)
+      drawLine(strokeColor, Offset(right, bodyTop), Offset(right, bodyBottom), strokeWidthPx)
+      drawArc(strokeColor, startAngle = 0f, sweepAngle = 180f, useCenter = false, topLeft = Offset(left, bottom - ovalH), size = ovalSz, style = ComposeStroke(width = strokeWidthPx))
+    }
+    ShapeType.PYRAMID_3D -> {
+      val apex = Offset((left + right) / 2f, top)
+      val baseMid = Offset((left + right) / 2f + sz.width * 0.08f, bottom)
+      val baseY = bottom - sz.height * 0.14f
+      val p = Path().apply {
+        moveTo(apex.x, apex.y)
+        lineTo(left, baseY)
+        lineTo(baseMid.x, baseMid.y)
+        lineTo(right, baseY)
+        close()
+      }
+      drawPath(p, fillColor)
+      drawPath(p, strokeColor, style = ComposeStroke(width = strokeWidthPx))
+      drawLine(strokeColor, apex, baseMid, strokeWidthPx)
+    }
+    ShapeType.SPHERE_3D -> {
+      drawOval(fillColor, topLeft = tl, size = sz)
+      drawOval(strokeColor, topLeft = tl, size = sz, style = ComposeStroke(width = strokeWidthPx))
+      drawOval(strokeColor.copy(alpha = 0.7f), topLeft = Offset(left, top + sz.height * 0.33f), size = Size(sz.width, sz.height * 0.34f), style = ComposeStroke(width = strokeWidthPx * 0.8f))
+      drawOval(strokeColor.copy(alpha = 0.7f), topLeft = Offset(left + sz.width * 0.31f, top), size = Size(sz.width * 0.38f, sz.height), style = ComposeStroke(width = strokeWidthPx * 0.8f))
     }
   }
 }

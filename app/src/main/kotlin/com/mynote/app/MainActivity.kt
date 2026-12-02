@@ -25,6 +25,7 @@ sealed interface IncomingAppAction {
   data class ImportImage(val uri: Uri) : IncomingAppAction
   data class CreateTextNote(val text: String) : IncomingAppAction
   data object QuickNote : IncomingAppAction
+  data object StartFsrsReview : IncomingAppAction
   data class OpenNotebook(val notebookId: String) : IncomingAppAction
 }
 
@@ -69,6 +70,9 @@ class MainActivity : FragmentActivity() {
     when (intent.action) {
       MyNoteHomeWidgetProvider.ACTION_QUICK_NOTE -> {
         incomingActionFlow.value = IncomingAppAction.QuickNote
+      }
+      MyNoteHomeWidgetProvider.ACTION_START_FSRS_REVIEW -> {
+        incomingActionFlow.value = IncomingAppAction.StartFsrsReview
       }
       MyNoteHomeWidgetProvider.ACTION_OPEN_NOTEBOOK -> {
         val id = intent.getStringExtra(MyNoteHomeWidgetProvider.EXTRA_NOTEBOOK_ID)

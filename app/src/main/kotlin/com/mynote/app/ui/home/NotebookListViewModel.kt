@@ -16,6 +16,7 @@ import com.mynote.app.data.CoverStyle
 import com.mynote.app.data.CsvTableStamp
 import com.mynote.app.data.CustomStamp
 import com.mynote.app.data.DailyStudyMetric
+import com.mynote.app.data.DigitalDiaryGenerator
 import com.mynote.app.data.DriveAuthManager
 import com.mynote.app.data.DriveAuthOutcome
 import com.mynote.app.data.DriveBackupFile
@@ -29,6 +30,8 @@ import com.mynote.app.data.GoogleDriveClient
 import com.mynote.app.data.GoogleDriveShareHelper
 import com.mynote.app.data.ImageItem
 import com.mynote.app.data.MyNoteAiAgent
+import com.mynote.app.data.MyNotePackBundle
+import com.mynote.app.data.MyNotePackManager
 import com.mynote.app.data.NotebookDocument
 import com.mynote.app.data.NotebookFolder
 import com.mynote.app.data.NotebookMeta
@@ -43,6 +46,11 @@ import com.mynote.app.data.PaperTemplate
 import com.mynote.app.data.PaperTexture
 import com.mynote.app.data.PdfExportOptions
 import com.mynote.app.data.PdfHelper
+import com.mynote.app.data.SafFolderSyncManager
+import com.mynote.app.data.SmartAccessBundle
+import com.mynote.app.data.WebDavConfig
+import com.mynote.app.data.WebDavSyncClient
+import com.mynote.app.widget.MyNoteHomeWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -99,6 +107,8 @@ data class NotebookListUiState(
   val isAskingCrossAi: Boolean = false,
   val crossAiAnswer: String? = null,
   val crossAiError: String? = null,
+  val smartAccessBundle: SmartAccessBundle? = null,
+  val isWebDavBusy: Boolean = false,
   val isLoading: Boolean = true,
   val statusMessage: String? = null,
 ) {
@@ -135,6 +145,8 @@ private data class HomeRemoteState(
   val isAskingCrossAi: Boolean = false,
   val crossAiAnswer: String? = null,
   val crossAiError: String? = null,
+  val smartAccessBundle: SmartAccessBundle? = null,
+  val isWebDavBusy: Boolean = false,
   val isReady: Boolean = false,
   val statusMessage: String? = null,
 )
@@ -235,9 +247,13 @@ class NotebookListViewModel(
       isAskingCrossAi = rs.isAskingCrossAi,
       crossAiAnswer = rs.crossAiAnswer,
       crossAiError = rs.crossAiError,
+      smartAccessBundle = rs.smartAccessBundle,
+      isWebDavBusy = rs.isWebDavBusy,
       isLoading = !rs.isReady,
       statusMessage = rs.statusMessage,
-    )
+    ).let { st ->
+      st.copy(folders = st.folders.sortedBy { it.sortOrder })
+    }
   }.stateIn(
     scope = viewModelScope,
     started = SharingStarted.WhileSubscribed(5_000),
@@ -817,20 +833,32 @@ class NotebookListViewModel(
     viewModelScope.launch {
       remoteState.update { it.copy(isDriveBusy = true) }
       try {
-        val name = "${meta.title}.mynote.zip"
+        val doc = withContext(Dispatchers.IO) { repository.loadNotebookDocument(meta.id) }
+          ?: throw IllegalStateException("ノートデータの読み込みに失敗しました")
+        val safeTitle = meta.title.replace(Regex("""[\\/:*?"<>|]"""), "_").ifBlank { "MyNote" }
+        val name = "$safeTitle.pdf"
         val file = withContext(Dispatchers.IO) {
-          GoogleDriveShareHelper.createTempExportFile(context, name).also { tmp ->
-            tmp.outputStream().use { repository.exportBackupZip(meta.id, it) }
+          com.mynote.app.data.GoogleDriveShareHelper.createTempExportFile(context, name).also { tmp ->
+            tmp.outputStream().use { out ->
+              com.mynote.app.data.PdfHelper.exportNotebookToPdf(
+                repository = repository,
+                document = doc,
+                outputStream = out,
+                includeBackground = true,
+                includeTapes = false,
+                context = context,
+              )
+            }
           }
         }
         GoogleDriveShareHelper.shareFileToGoogleDrive(
           context = context,
           file = file,
-          mimeType = "application/zip",
+          mimeType = "application/pdf",
           title = name,
         )
       } catch (e: Exception) {
-        reportStatus("Google Drive 送信準備エラー: ${e.message ?: "エラー"}")
+        reportStatus("PDF の Google Drive 送信準備エラー: ${e.message ?: "エラー"}")
       } finally {
         remoteState.update { it.copy(isDriveBusy = false) }
       }
@@ -1008,8 +1036,10 @@ class NotebookListViewModel(
         ) { activeToken ->
           GoogleDriveClient.uploadBackupFile(activeToken, fileName, tempZip)
         }.onSuccess { uploaded ->
+          val nowMs = System.currentTimeMillis()
           val current = repository.loadSettings()
-          repository.saveSettings(current.copy(lastBackupAtMs = System.currentTimeMillis()))
+          repository.saveSettings(current.copy(lastBackupAtMs = nowMs))
+          uiState.value.allActiveNotebooks.forEach { nb -> repository.markNotebookDriveSynced(nb.id, nowMs) }
           reportStatus("Google Drive「MyNote_Backups」へ同期完了: ${uploaded.name}")
           refreshGoogleDriveFiles(context, onNeedsConsent)
         }.onFailure { err ->
@@ -1252,6 +1282,193 @@ class NotebookListViewModel(
 
   fun clearCrossNotebookAi() {
     remoteState.update { it.copy(isAskingCrossAi = false, crossAiAnswer = null, crossAiError = null) }
+  }
+
+  // ============================================================================================
+  // MyNote v3.4 Home Actions (C-05, C-24, G-39, G-45, G-46, G-47)
+  // ============================================================================================
+
+  fun toggleFolderLock(folderId: String) {
+    viewModelScope.launch {
+      repository.toggleFolderLock(folderId)
+      reportStatus("フォルダのロック状態を変更しました")
+    }
+  }
+
+  fun moveFolderOrder(folderId: String, moveUp: Boolean) {
+    viewModelScope.launch { repository.moveFolderOrder(folderId, moveUp) }
+  }
+
+  fun toggleCompactHomeListMode() {
+    viewModelScope.launch {
+      val cur = repository.loadSettings()
+      repository.saveSettings(cur.copy(compactHomeListMode = !cur.compactHomeListMode))
+    }
+  }
+
+  fun importMultiplePdfNotebooks(context: Context, uris: List<Uri>) {
+    if (uris.isEmpty()) return
+    viewModelScope.launch {
+      var imported = 0
+      for (uri in uris) {
+        val name = resolveFileName(context, uri).substringBeforeLast('.')
+        val meta = repository.importPdfNotebook(context, uri, title = name)
+        if (meta != null) imported++
+      }
+      reportStatus("${imported}冊のPDFを一括インポートしました")
+    }
+  }
+
+  fun loadSmartAccessBundle() {
+    viewModelScope.launch {
+      val bundle = repository.collectSmartAccessBundle()
+      remoteState.update { it.copy(smartAccessBundle = bundle) }
+    }
+  }
+
+  fun setSafSyncTreeUri(context: Context, uri: Uri) {
+    viewModelScope.launch {
+      runCatching {
+        context.contentResolver.takePersistableUriPermission(
+          uri,
+          Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+        )
+      }
+      val cur = repository.loadSettings()
+      repository.saveSettings(cur.copy(safSyncTreeUri = uri.toString()))
+      reportStatus("SAF / Syncthing 同期先フォルダを設定しました")
+    }
+  }
+
+  fun runSafFolderSyncNow(context: Context) {
+    val treeUri = uiState.value.settings.safSyncTreeUri
+    viewModelScope.launch {
+      SafFolderSyncManager.syncAllToSafFolder(context, repository, treeUri, includePdfMirrors = true)
+        .onSuccess { rep ->
+          reportStatus("SAF同期完了: ZIP ${rep.syncedBackups}冊 / PDF ${rep.syncedPdfs}冊")
+        }
+        .onFailure { err ->
+          reportStatus("SAF同期エラー: ${err.message}")
+        }
+    }
+  }
+
+  suspend fun loadSavedWebDavPassword(): String = repository.loadWebDavPassword()
+
+  fun saveWebDavSettings(config: WebDavConfig, password: String) {
+    viewModelScope.launch {
+      val cur = repository.loadSettings()
+      repository.saveSettings(cur.copy(webDavConfig = config))
+      if (password.isNotBlank()) repository.saveWebDavPassword(password)
+      reportStatus("WebDAV / クラウドバックアップ設定を保存しました")
+    }
+  }
+
+  fun testWebDavConnection(config: WebDavConfig, password: String) {
+    viewModelScope.launch {
+      remoteState.update { it.copy(isWebDavBusy = true) }
+      WebDavSyncClient.testConnection(config, password)
+        .onSuccess { list ->
+          remoteState.update { it.copy(isWebDavBusy = false, statusMessage = "WebDAV接続成功 (${list.size}エントリ)") }
+        }
+        .onFailure { err ->
+          remoteState.update { it.copy(isWebDavBusy = false, statusMessage = "WebDAV接続失敗: ${err.message}") }
+        }
+    }
+  }
+
+  fun runWebDavBackupNow(config: WebDavConfig, password: String) {
+    viewModelScope.launch {
+      remoteState.update { it.copy(isWebDavBusy = true) }
+      WebDavSyncClient.uploadFullBackupBundle(repository, config, password)
+        .onSuccess { url ->
+          val cur = repository.loadSettings()
+          repository.saveSettings(cur.copy(lastBackupAtMs = System.currentTimeMillis(), webDavConfig = config))
+          remoteState.update { it.copy(isWebDavBusy = false, statusMessage = "WebDAVバックアップ完了: $url") }
+        }
+        .onFailure { err ->
+          remoteState.update { it.copy(isWebDavBusy = false, statusMessage = "WebDAV送信失敗: ${err.message}") }
+        }
+    }
+  }
+
+  fun exportMyNotePack(outputStream: OutputStream) {
+    viewModelScope.launch {
+      val settings = uiState.value.settings
+      val bundle = MyNotePackBundle(
+        packName = "MyNote_CustomPack",
+        paperPresets = repository.loadPaperStylePresets(),
+        customStamps = repository.loadCustomStamps(),
+        penCases = repository.loadPenCases(),
+        colorPalette = settings.recentPenColors,
+      )
+      withContext(Dispatchers.IO) { MyNotePackManager.exportPackZip(bundle, outputStream) }
+      reportStatus(".mynotepack カスタムパックを書き出しました")
+    }
+  }
+
+  fun importMyNotePack(context: Context, uri: Uri) {
+    viewModelScope.launch {
+      val bundle = withContext(Dispatchers.IO) {
+        context.contentResolver.openInputStream(uri)?.use { MyNotePackManager.importPackZip(it) }
+      }
+      if (bundle == null) {
+        reportStatus(".mynotepack の読み込みに失敗しました")
+        return@launch
+      }
+      if (bundle.paperPresets.isNotEmpty()) {
+        val merged = (repository.loadPaperStylePresets() + bundle.paperPresets).distinctBy { it.id }
+        repository.savePaperStylePresets(merged)
+      }
+      if (bundle.customStamps.isNotEmpty()) {
+        val merged = (repository.loadCustomStamps() + bundle.customStamps).distinctBy { it.id }
+        repository.saveCustomStamps(merged)
+      }
+      if (bundle.penCases.isNotEmpty()) {
+        val merged = (repository.loadPenCases() + bundle.penCases).distinctBy { it.id }
+        repository.savePenCases(merged)
+      }
+      if (bundle.colorPalette.isNotEmpty()) {
+        val cur = repository.loadSettings()
+        repository.saveSettings(cur.copy(recentPenColors = (bundle.colorPalette + cur.recentPenColors).distinct().take(12)))
+      }
+      reportStatus("パック「${bundle.packName}」を取り込みました")
+    }
+  }
+
+  fun createDigitalDiary(
+    startYear: Int,
+    startMonth: Int,
+    monthCount: Int,
+    includeWeekly: Boolean,
+    coverColorHex: Long,
+    onCreated: (String) -> Unit,
+  ) {
+    viewModelScope.launch {
+      val plan = DigitalDiaryGenerator.generateDiary(
+        startYear = startYear,
+        startMonth = startMonth,
+        monthCount = monthCount,
+        includeWeeklyPages = includeWeekly,
+        coverColorHex = coverColorHex,
+      )
+      val meta = repository.createDigitalDiaryNotebook(plan, coverColorHex, uiState.value.selectedFolderId)
+      if (meta == null) {
+        reportStatus("ダイアリーの作成に失敗しました")
+        return@launch
+      }
+      reportStatus("ダイアリー（${plan.pages.size}ページ）を作成しました")
+      onCreated(meta.id)
+    }
+  }
+
+  fun saveExamCountdown(context: Context, title: String, targetDateMs: Long) {
+    viewModelScope.launch {
+      val cur = repository.loadSettings()
+      repository.saveSettings(cur.copy(examCountdownTitle = title.trim(), examCountdownDateMs = targetDateMs))
+      MyNoteHomeWidgetProvider.requestUpdate(context)
+      reportStatus(if (targetDateMs > 0L) "試験カウントダウンをウィジェットに設定しました" else "カウントダウンをクリアしました")
+    }
   }
 
   private fun resolveFileName(context: Context, uri: Uri): String {

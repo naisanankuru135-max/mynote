@@ -109,6 +109,7 @@ import com.mynote.app.data.PAPER_BG_COLOR_PRESETS
 import com.mynote.app.data.StylusButtonAction
 import com.mynote.app.data.TimedStroke
 import com.mynote.app.data.ToolbarPosition
+import com.mynote.app.data.ToolbarSkin
 import kotlinx.coroutines.delay
 import java.net.URLEncoder
 import kotlin.math.roundToInt
@@ -877,6 +878,14 @@ fun EditorMoreMenuSheet(
   onToggleShowQuickHud: () -> Unit = {},
   onToggleKeepPaperWhiteInDarkMode: () -> Unit = {},
   onTogglePersistentPageNavButtons: () -> Unit = {},
+  onToggleFocusMode: () -> Unit = {},
+  onSetToolbarSkin: (ToolbarSkin) -> Unit = {},
+  onOpenCalculator: () -> Unit = {},
+  onOpenAnnotationsSidebar: () -> Unit = {},
+  onOpenAiWorkspace: () -> Unit = {},
+  onOpenAlignSheet: () -> Unit = {},
+  onOpenQuickAccessDrawer: () -> Unit = {},
+  onExtractPdfPages: () -> Unit = {},
 ) {
   var titleEdit by remember(uiState.meta?.title) { mutableStateOf(uiState.meta?.title.orEmpty()) }
   var tagsEdit by remember(uiState.meta?.tags) { mutableStateOf(uiState.meta?.tags?.joinToString(", ").orEmpty()) }
@@ -895,6 +904,13 @@ fun EditorMoreMenuSheet(
       // Quick Actions Row
       FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FilledTonalButton(onClick = { onDismiss(); onOpenGeminiStudio() }) { Text("Gemini AIスタジオ") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenAiWorkspace() }) { Text("4タブAIサイドパネル") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenAnnotationsSidebar() }) { Text("注釈一覧") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenCalculator() }) { Text("フローティング電卓") }
+        FilledTonalButton(onClick = { onDismiss(); onToggleFocusMode() }) { Text(if (uiState.isFocusMode) "フォーカス解除" else "集中フォーカス") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenQuickAccessDrawer() }) { Text("Quick Access") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenAlignSheet() }) { Text("整列・均等配置") }
+        FilledTonalButton(onClick = { onDismiss(); onExtractPdfPages() }) { Text("PDFページ抽出") }
         FilledTonalButton(onClick = { onDismiss(); onInsertImage() }) { Text("画像・SVG挿入") }
         FilledTonalButton(onClick = { onDismiss(); onInsertScan() }) { Text("書類スキャン") }
         FilledTonalButton(onClick = { onDismiss(); onImportAudio() }) { Text("外部音声(MP3)読込") }
@@ -1118,12 +1134,36 @@ fun EditorMoreMenuSheet(
         }
       }
 
+      Text("ツールバースキン", style = MaterialTheme.typography.labelLarge)
+      Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        ToolbarSkin.entries.forEach { skin ->
+          FilterChip(
+            selected = uiState.settings.toolbarSkin == skin,
+            onClick = { onSetToolbarSkin(skin) },
+            label = { Text(skin.displayName) },
+          )
+        }
+      }
+
       if (uiState.customStamps.isNotEmpty()) {
         HorizontalDivider()
+        val recentStamps = uiState.customStamps.filter { it.lastUsedAtMs > 0L }.sortedByDescending { it.lastUsedAtMs }
+        if (recentStamps.isNotEmpty()) {
+          Text("最近使ったスタンプ (${recentStamps.size})", style = MaterialTheme.typography.labelLarge)
+          Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            recentStamps.take(8).forEach { st ->
+              FilledTonalButton(onClick = { onDismiss(); onInsertStamp(st) }) {
+                Text(if (st.vectorStrokes.isNotEmpty()) "${st.name} [編集可]" else st.name)
+              }
+            }
+          }
+        }
         Text("マイ図形スタンプ (${uiState.customStamps.size})", style = MaterialTheme.typography.labelLarge)
         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           uiState.customStamps.forEach { st ->
-            FilledTonalButton(onClick = { onDismiss(); onInsertStamp(st) }) { Text(st.name) }
+            FilledTonalButton(onClick = { onDismiss(); onInsertStamp(st) }) {
+              Text(if (st.vectorStrokes.isNotEmpty()) "${st.name} [編集可]" else st.name)
+            }
           }
         }
       }

@@ -859,7 +859,10 @@ object PdfHelper {
             top + page.effectiveHeightDp * scalePxPerDp,
           )
           withExportQualityBitmap(pdfBmp, options.jpegQuality) { drawBmp ->
-            canvas.drawBitmap(drawBmp, null, dst, Paint(Paint.FILTER_BITMAP_FLAG))
+            val pdfPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+              alpha = (page.pdfOpacity.coerceIn(0.05f, 1f) * 255).roundToInt()
+            }
+            canvas.drawBitmap(drawBmp, null, dst, pdfPaint)
           }
         }
       } else if (options.includeTemplateLines && !page.customSvgTemplate.isNullOrBlank()) {
@@ -1093,7 +1096,73 @@ object PdfHelper {
     resolveMediaFile: ((String) -> File)?,
     fontDir: File?,
     jpegQuality: Int = 95,
+    showTranslationOverlay: Boolean = true,
   ) {
+    // PDF Text Highlights & Underlines (`R4-05`)
+    for (hl in objects.pdfHighlights) {
+      val rect = RectF(
+        hl.rectLeftDp * scale,
+        hl.rectTopDp * scale,
+        hl.rectRightDp * scale,
+        hl.rectBottomDp * scale,
+      )
+      if (hl.style == PdfHighlightStyle.UNDERLINE) {
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+          color = hl.colorHex.toInt()
+          style = Paint.Style.STROKE
+          strokeWidth = (2.5f * scale).coerceAtLeast(1.5f)
+        }
+        canvas.drawLine(rect.left, rect.bottom, rect.right, rect.bottom, linePaint)
+      } else {
+        val hlPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+          color = hl.colorHex.toInt()
+          if (Color.alpha(hl.colorHex.toInt()) > 200) alpha = 115
+          style = Paint.Style.FILL
+        }
+        canvas.drawRoundRect(rect, 3f * scale, 3f * scale, hlPaint)
+      }
+    }
+
+    // Whole-Page / Region AI Translation Overlays (`G-22`)
+    if (showTranslationOverlay) {
+      for (tr in objects.pageTranslations) {
+        if (tr.translatedText.isBlank()) continue
+        val cardRect = RectF(
+          tr.leftDp * scale,
+          tr.topDp * scale,
+          (tr.leftDp + tr.widthDp) * scale,
+          (tr.topDp + tr.heightDp) * scale,
+        )
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+          color = Color.argb(232, 255, 251, 235)
+          style = Paint.Style.FILL
+        }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+          color = Color.rgb(245, 158, 11)
+          style = Paint.Style.STROKE
+          strokeWidth = 1.2f * scale
+        }
+        canvas.drawRoundRect(cardRect, 6f * scale, 6f * scale, bgPaint)
+        canvas.drawRoundRect(cardRect, 6f * scale, 6f * scale, borderPaint)
+        val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+          color = Color.rgb(30, 41, 59)
+          textSize = (11f * scale).coerceIn(8f, 44f)
+        }
+        val layout = StaticLayout.Builder.obtain(
+          tr.translatedText,
+          0,
+          tr.translatedText.length,
+          tp,
+          (cardRect.width() - 8f * scale).roundToInt().coerceAtLeast(24),
+        ).build()
+        canvas.withSave {
+          clipRect(cardRect)
+          translate(cardRect.left + 4f * scale, cardRect.top + 3f * scale)
+          layout.draw(this)
+        }
+      }
+    }
+
     // Images & SVG Graphics (drawn underneath foreground ink)
     for (img in objects.images) {
       val file = resolveMediaFile?.invoke(img.fileName) ?: continue
@@ -1107,6 +1176,16 @@ object PdfHelper {
       canvas.withSave {
         if (img.rotationDegrees != 0f) {
           rotate(img.rotationDegrees, dst.centerX(), dst.centerY())
+        }
+        if (img.cropPolygon.size >= 3) {
+          val clipPath = Path()
+          img.cropPolygon.forEachIndexed { idx, np ->
+            val px = dst.left + np.x.coerceIn(0f, 1f) * dst.width()
+            val py = dst.top + np.y.coerceIn(0f, 1f) * dst.height()
+            if (idx == 0) clipPath.moveTo(px, py) else clipPath.lineTo(px, py)
+          }
+          clipPath.close()
+          clipPath(clipPath)
         }
         if (img.isSvg) {
           val svg = runCatching { file.readText() }.getOrNull()
@@ -1248,6 +1327,60 @@ object PdfHelper {
             canvas.drawPath(p, strokePaint)
           }
         }
+        ShapeType.CUBE_3D -> {
+          val dx = rect.width() * 0.24f
+          val dy = rect.height() * 0.24f
+          val front = RectF(left, top + dy, right - dx, bottom)
+          val back = RectF(left + dx, top, right, bottom - dy)
+          canvas.drawRect(back, fillPaint)
+          canvas.drawRect(front, fillPaint)
+          canvas.drawRect(back, strokePaint)
+          canvas.drawRect(front, strokePaint)
+          canvas.drawLine(front.left, front.top, back.left, back.top, strokePaint)
+          canvas.drawLine(front.right, front.top, back.right, back.top, strokePaint)
+          canvas.drawLine(front.left, front.bottom, back.left, back.bottom, strokePaint)
+          canvas.drawLine(front.right, front.bottom, back.right, back.bottom, strokePaint)
+        }
+        ShapeType.CYLINDER_3D -> {
+          val ovalH = (rect.height() * 0.24f).coerceAtLeast(8f * scale)
+          val topOval = RectF(left, top, right, top + ovalH)
+          val bottomOval = RectF(left, bottom - ovalH, right, bottom)
+          val bodyRect = RectF(left, top + ovalH / 2f, right, bottom - ovalH / 2f)
+          canvas.drawRect(bodyRect, fillPaint)
+          canvas.drawOval(topOval, fillPaint)
+          canvas.drawOval(bottomOval, fillPaint)
+          canvas.drawOval(topOval, strokePaint)
+          canvas.drawLine(left, top + ovalH / 2f, left, bottom - ovalH / 2f, strokePaint)
+          canvas.drawLine(right, top + ovalH / 2f, right, bottom - ovalH / 2f, strokePaint)
+          canvas.drawArc(bottomOval, 0f, 180f, false, strokePaint)
+        }
+        ShapeType.PYRAMID_3D -> {
+          val apexX = (left + right) / 2f
+          val apexY = top
+          val baseY = bottom - rect.height() * 0.14f
+          val p = Path().apply {
+            moveTo(apexX, apexY)
+            lineTo(left, baseY)
+            lineTo(apexX + rect.width() * 0.08f, bottom)
+            lineTo(right, baseY)
+            close()
+          }
+          canvas.drawPath(p, fillPaint)
+          canvas.drawPath(p, strokePaint)
+          canvas.drawLine(apexX, apexY, apexX + rect.width() * 0.08f, bottom, strokePaint)
+          canvas.drawLine(left, baseY, apexX + rect.width() * 0.08f, bottom, strokePaint)
+          canvas.drawLine(right, baseY, apexX + rect.width() * 0.08f, bottom, strokePaint)
+        }
+        ShapeType.SPHERE_3D -> {
+          val cx = rect.centerX()
+          val cy = rect.centerY()
+          val rx = rect.width() / 2f
+          val ry = rect.height() / 2f
+          canvas.drawOval(rect, fillPaint)
+          canvas.drawOval(rect, strokePaint)
+          canvas.drawOval(RectF(cx - rx, cy - ry * 0.34f, cx + rx, cy + ry * 0.34f), strokePaint)
+          canvas.drawOval(RectF(cx - rx * 0.38f, cy - ry, cx + rx * 0.38f, cy + ry), strokePaint)
+        }
       }
       if (s.labelText.isNotBlank()) {
         val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1336,42 +1469,81 @@ object PdfHelper {
         }
       }
       val w = (tb.widthDp * scale).roundToInt().coerceAtLeast(40)
-      val layout = StaticLayout.Builder.obtain(tb.text, 0, tb.text.length, tp, w).build()
-      if ((tb.backgroundColorHex ushr 24) > 0) {
-        val bgPaint = Paint().apply { color = tb.backgroundColorHex.toInt() }
-        canvas.drawRect(
-          tb.x * scale - 4f * scale,
-          tb.y * scale - 4f * scale,
-          tb.x * scale + w + 4f * scale,
-          tb.y * scale + layout.height + 4f * scale,
-          bgPaint,
-        )
-      }
-      if (tb.decorationUnderline) {
-        val ulPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-          color = tb.underlineColorHex.toInt()
-          style = Paint.Style.FILL
+      if (tb.isVerticalText) {
+        val colStep = (tb.fontSizeSp * 1.45f * tb.lineSpacingMultiplier.coerceIn(0.8f, 2.2f) * scale)
+        val charStep = tb.fontSizeSp * 1.15f * scale
+        val lines = tb.text.split('\n').ifEmpty { listOf("") }
+        val maxRows = ((lines.maxOfOrNull { it.length } ?: 1).coerceIn(1, 24))
+        val colCount = lines.size.coerceAtLeast(1)
+        val totalW = maxOf(w.toFloat(), colCount * colStep + 12f * scale)
+        val totalH = maxRows * charStep + 12f * scale
+        if ((tb.backgroundColorHex ushr 24) > 0) {
+          val bgPaint = Paint().apply { color = tb.backgroundColorHex.toInt() }
+          canvas.drawRect(tb.x * scale, tb.y * scale, tb.x * scale + totalW, tb.y * scale + totalH, bgPaint)
         }
-        val baseX = tb.x * scale
-        val baseY = tb.y * scale
-        for (lineIdx in 0 until layout.lineCount) {
-          val lineLeft = baseX + layout.getLineLeft(lineIdx)
-          val lineRight = baseX + layout.getLineRight(lineIdx)
-          val lineBottom = baseY + layout.getLineBottom(lineIdx).toFloat()
-          canvas.drawRoundRect(
-            lineLeft - 2f * scale,
-            lineBottom - 5f * scale,
-            lineRight + 2f * scale,
-            lineBottom + 1f * scale,
-            3f * scale,
-            3f * scale,
-            ulPaint,
+        lines.forEachIndexed { colIdx, colText ->
+          val colX = tb.x * scale + totalW - (colIdx + 0.7f) * colStep
+          colText.forEachIndexed { rowIdx, ch ->
+            val cy = tb.y * scale + (rowIdx + 1f) * charStep
+            val chStr = ch.toString()
+            val needsRotate = ch in listOf('ー', '―', '(', ')', '（', '）', '「', '」', '[', ']', '〜', '~', '-')
+            if (needsRotate) {
+              canvas.withSave {
+                rotate(90f, colX, cy - charStep * 0.3f)
+                canvas.drawText(chStr, colX - tp.measureText(chStr) / 2f, cy, tp)
+              }
+            } else {
+              canvas.drawText(chStr, colX - tp.measureText(chStr) / 2f, cy, tp)
+            }
+          }
+        }
+      } else {
+        val align = when {
+          tb.isRtl -> android.text.Layout.Alignment.ALIGN_OPPOSITE
+          tb.textAlign == 1 -> android.text.Layout.Alignment.ALIGN_CENTER
+          tb.textAlign == 2 -> android.text.Layout.Alignment.ALIGN_OPPOSITE
+          else -> android.text.Layout.Alignment.ALIGN_NORMAL
+        }
+        val layout = StaticLayout.Builder.obtain(tb.text, 0, tb.text.length, tp, w)
+          .setAlignment(align)
+          .setLineSpacing(0f, tb.lineSpacingMultiplier.coerceIn(0.8f, 2.5f))
+          .build()
+        if ((tb.backgroundColorHex ushr 24) > 0) {
+          val bgPaint = Paint().apply { color = tb.backgroundColorHex.toInt() }
+          canvas.drawRect(
+            tb.x * scale - 4f * scale,
+            tb.y * scale - 4f * scale,
+            tb.x * scale + w + 4f * scale,
+            tb.y * scale + layout.height + 4f * scale,
+            bgPaint,
           )
         }
-      }
-      canvas.withSave {
-        translate(tb.x * scale, tb.y * scale)
-        layout.draw(this)
+        if (tb.decorationUnderline) {
+          val ulPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = tb.underlineColorHex.toInt()
+            style = Paint.Style.FILL
+          }
+          val baseX = tb.x * scale
+          val baseY = tb.y * scale
+          for (lineIdx in 0 until layout.lineCount) {
+            val lineLeft = baseX + layout.getLineLeft(lineIdx)
+            val lineRight = baseX + layout.getLineRight(lineIdx)
+            val lineBottom = baseY + layout.getLineBottom(lineIdx).toFloat()
+            canvas.drawRoundRect(
+              lineLeft - 2f * scale,
+              lineBottom - 5f * scale,
+              lineRight + 2f * scale,
+              lineBottom + 1f * scale,
+              3f * scale,
+              3f * scale,
+              ulPaint,
+            )
+          }
+        }
+        canvas.withSave {
+          translate(tb.x * scale, tb.y * scale)
+          layout.draw(this)
+        }
       }
     }
   }

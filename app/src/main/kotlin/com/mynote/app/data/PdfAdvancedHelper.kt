@@ -30,6 +30,7 @@ import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.P
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -412,12 +413,19 @@ object PdfAdvancedHelper {
         )
         tmpFile.writeBytes(bos.toByteArray())
       }
+      val allFolders = runCatching { repository.folders.first() }.getOrDefault(emptyList())
+      val segments = SafFolderSyncManager.buildRelativeFolderSegments(document.meta.folderId, allFolders)
       DriveAuthManager.executeWithAutoRetry(
         context = context,
         cachedToken = cachedToken,
         onTokenUpdated = onTokenUpdated,
         onNeedsConsent = onNeedsConsent,
       ) { activeToken ->
+        val folderId = if (segments.isNotEmpty()) {
+          GoogleDriveClient.ensureFolderPath(activeToken, segments, rootFolderName = "MyNote_PDF").getOrNull()
+        } else {
+          GoogleDriveClient.ensureSyncFolder(activeToken, folderName = "MyNote_PDF").getOrNull()
+        }
         GoogleDriveClient.uploadOrReplaceFile(
           accessToken = activeToken,
           fileName = fileName,
@@ -425,10 +433,274 @@ object PdfAdvancedHelper {
           mimeType = "application/pdf",
           expectedRemoteModifiedTime = expectedRemoteModifiedTime,
           forceOverwrite = forceOverwrite,
+          targetFolderId = folderId,
         )
       }
     } finally {
       tmpFile.delete()
     }
+  }
+
+  /**
+   * Result of importing existing annotations (highlights, sticky/text comments, ink/free text)
+   * from an external PDF page (`G-25`).
+   */
+  data class ImportedPdfAnnotations(
+    val highlights: List<PdfHighlightItem> = emptyList(),
+    val stickyNotes: List<StickyNoteItem> = emptyList(),
+    val textBoxes: List<TextBoxItem> = emptyList(),
+  )
+
+  /**
+   * C-18: Automatically detects unnecessary white margins around PDF content on [pdfPageIndex]
+   * and returns negative [PageMargin] offsets (clamped within [-120f, 0f]) preserving comfortable padding.
+   */
+  suspend fun detectAutoTrimMarginDp(
+    pdfFile: File,
+    pdfPageIndex: Int,
+    pageWidthDp: Float,
+    pageHeightDp: Float,
+    keepPaddingDp: Float = 8f,
+  ): PageMargin = withContext(Dispatchers.IO) {
+    if (!pdfFile.exists() || pageWidthDp <= 0f || pageHeightDp <= 0f) return@withContext PageMargin()
+    runCatching {
+      android.os.ParcelFileDescriptor.open(pdfFile, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+        android.graphics.pdf.PdfRenderer(pfd).use { renderer ->
+          if (pdfPageIndex !in 0 until renderer.pageCount) return@withContext PageMargin()
+          renderer.openPage(pdfPageIndex).use { page ->
+            val sampleW = 240
+            val sampleH = ((page.height.toFloat() / page.width.coerceAtLeast(1)) * sampleW)
+              .toInt().coerceIn(80, 420)
+            val bmp = android.graphics.Bitmap.createBitmap(
+              sampleW,
+              sampleH,
+              android.graphics.Bitmap.Config.ARGB_8888,
+            )
+            try {
+              bmp.eraseColor(android.graphics.Color.WHITE)
+              page.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+              val pixels = IntArray(sampleW * sampleH)
+              bmp.getPixels(pixels, 0, sampleW, 0, 0, sampleW, sampleH)
+              var minX = sampleW
+              var maxX = -1
+              var minY = sampleH
+              var maxY = -1
+              for (y in 0 until sampleH) {
+                val rowOff = y * sampleW
+                for (x in 0 until sampleW) {
+                  val c = pixels[rowOff + x]
+                  val r = (c shr 16) and 0xFF
+                  val g = (c shr 8) and 0xFF
+                  val b = c and 0xFF
+                  if (r < 242 || g < 242 || b < 242) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                  }
+                }
+              }
+              if (maxX <= minX || maxY <= minY) return@withContext PageMargin()
+              val leftWhiteDp = (minX.toFloat() / sampleW) * pageWidthDp
+              val rightWhiteDp = ((sampleW - 1 - maxX).toFloat() / sampleW) * pageWidthDp
+              val topWhiteDp = (minY.toFloat() / sampleH) * pageHeightDp
+              val bottomWhiteDp = ((sampleH - 1 - maxY).toFloat() / sampleH) * pageHeightDp
+              PageMargin(
+                leftDp = -(leftWhiteDp - keepPaddingDp).coerceIn(0f, 120f),
+                topDp = -(topWhiteDp - keepPaddingDp).coerceIn(0f, 120f),
+                rightDp = -(rightWhiteDp - keepPaddingDp).coerceIn(0f, 120f),
+                bottomDp = -(bottomWhiteDp - keepPaddingDp).coerceIn(0f, 120f),
+              )
+            } finally {
+              bmp.recycle()
+            }
+          }
+        }
+      }
+    }.getOrDefault(PageMargin())
+  }
+
+  /**
+   * G-25: Merges multiple PDF files in order into [destFile]. Returns total page count.
+   */
+  suspend fun mergePdfFiles(
+    sourceFiles: List<File>,
+    destFile: File,
+  ): Int = withContext(Dispatchers.IO) {
+    val validFiles = sourceFiles.filter { it.exists() && it.length() > 0L }
+    if (validFiles.isEmpty()) return@withContext 0
+    destFile.parentFile?.mkdirs()
+    val outDoc = PDDocument()
+    val openedDocs = mutableListOf<PDDocument>()
+    var totalPages = 0
+    try {
+      for (file in validFiles) {
+        val src = PDDocument.load(file)
+        openedDocs += src
+        for (i in 0 until src.numberOfPages) {
+          outDoc.importPage(src.getPage(i))
+          totalPages++
+        }
+      }
+      outDoc.save(destFile)
+      totalPages
+    } finally {
+      runCatching { outDoc.close() }
+      openedDocs.forEach { runCatching { it.close() } }
+    }
+  }
+
+  /**
+   * G-25: Extracts the specified 1-based page numbers from [sourcePdf] into [destFile].
+   * Returns number of extracted pages.
+   */
+  suspend fun extractPdfPages(
+    sourcePdf: File,
+    oneBasedPages: List<Int>,
+    destFile: File,
+  ): Int = withContext(Dispatchers.IO) {
+    if (!sourcePdf.exists() || oneBasedPages.isEmpty()) return@withContext 0
+    destFile.parentFile?.mkdirs()
+    val outDoc = PDDocument()
+    var count = 0
+    PDDocument.load(sourcePdf).use { src ->
+      try {
+        val uniqueIndices = oneBasedPages
+          .map { it - 1 }
+          .filter { it in 0 until src.numberOfPages }
+          .distinct()
+          .sorted()
+        for (idx in uniqueIndices) {
+          outDoc.importPage(src.getPage(idx))
+          count++
+        }
+        if (count > 0) outDoc.save(destFile)
+      } finally {
+        runCatching { outDoc.close() }
+      }
+    }
+    count
+  }
+
+  /**
+   * G-25: Imports Highlight, Underline, StrikeOut, Squiggly, Text (sticky note), and FreeText
+   * annotations embedded inside [pdfFile] at [pdfPageIndex].
+   */
+  suspend fun importExternalPdfAnnotations(
+    pdfFile: File,
+    pdfPageIndex: Int,
+    pageWidthDp: Float,
+    pageHeightDp: Float,
+  ): ImportedPdfAnnotations = withContext(Dispatchers.IO) {
+    if (!pdfFile.exists()) return@withContext ImportedPdfAnnotations()
+    runCatching {
+      PDDocument.load(pdfFile).use { doc ->
+        if (pdfPageIndex !in 0 until doc.numberOfPages) return@withContext ImportedPdfAnnotations()
+        val page = doc.getPage(pdfPageIndex)
+        val mediaBox = page.cropBox ?: page.mediaBox ?: PDRectangle(pageWidthDp, pageHeightDp)
+        val pdfW = mediaBox.width.coerceAtLeast(1f)
+        val pdfH = mediaBox.height.coerceAtLeast(1f)
+        val scaleX = pageWidthDp / pdfW
+        val scaleY = pageHeightDp / pdfH
+
+        val highlights = mutableListOf<PdfHighlightItem>()
+        val stickies = mutableListOf<StickyNoteItem>()
+        val textBoxes = mutableListOf<TextBoxItem>()
+
+        for (ann in page.annotations) {
+          val subtype = ann.subtype ?: continue
+          val rect = ann.rectangle ?: continue
+          val leftDp = ((rect.lowerLeftX - mediaBox.lowerLeftX) * scaleX).coerceIn(0f, pageWidthDp)
+          val rightDp = ((rect.upperRightX - mediaBox.lowerLeftX) * scaleX).coerceIn(leftDp + 4f, pageWidthDp)
+          val topDp = ((mediaBox.upperRightY - rect.upperRightY) * scaleY).coerceIn(0f, pageHeightDp)
+          val bottomDp = ((mediaBox.upperRightY - rect.lowerLeftY) * scaleY).coerceIn(topDp + 4f, pageHeightDp)
+          val colorArr = ann.color?.components
+          val colorHex = if (colorArr != null && colorArr.size >= 3) {
+            val r = (colorArr[0] * 255f).toInt().coerceIn(0, 255)
+            val g = (colorArr[1] * 255f).toInt().coerceIn(0, 255)
+            val b = (colorArr[2] * 255f).toInt().coerceIn(0, 255)
+            (0xFFL shl 24) or (r.toLong() shl 16) or (g.toLong() shl 8) or b.toLong()
+          } else {
+            0xFFFDF266L
+          }
+          val contents = ann.contents?.trim().orEmpty()
+          when (subtype) {
+            "Highlight", "Underline", "StrikeOut", "Squiggly" -> {
+              val style = if (subtype == "Underline" || subtype == "StrikeOut") {
+                PdfHighlightStyle.UNDERLINE
+              } else {
+                PdfHighlightStyle.HIGHLIGHT
+              }
+              val quadArray = ann.cosObject.getDictionaryObject(COSName.QUADPOINTS) as? COSArray
+              var hlAdded = false
+              if (quadArray != null && quadArray.size() >= 8) {
+                for (q in 0 until quadArray.size() / 8) {
+                  val xs = listOf(0, 2, 4, 6).mapNotNull { idx ->
+                    (quadArray.getObject(q * 8 + idx) as? com.tom_roush.pdfbox.cos.COSNumber)?.floatValue()
+                  }
+                  val ys = listOf(1, 3, 5, 7).mapNotNull { idx ->
+                    (quadArray.getObject(q * 8 + idx) as? com.tom_roush.pdfbox.cos.COSNumber)?.floatValue()
+                  }
+                  if (xs.size == 4 && ys.size == 4) {
+                    val ql = ((xs.min() - mediaBox.lowerLeftX) * scaleX).coerceIn(0f, pageWidthDp)
+                    val qr = ((xs.max() - mediaBox.lowerLeftX) * scaleX).coerceIn(ql + 4f, pageWidthDp)
+                    val qt = ((mediaBox.upperRightY - ys.max()) * scaleY).coerceIn(0f, pageHeightDp)
+                    val qb = ((mediaBox.upperRightY - ys.min()) * scaleY).coerceIn(qt + 4f, pageHeightDp)
+                    highlights += PdfHighlightItem(
+                      rectLeftDp = ql,
+                      rectTopDp = qt,
+                      rectRightDp = qr,
+                      rectBottomDp = qb,
+                      colorHex = colorHex,
+                      style = style,
+                      extractedText = contents,
+                      dictionaryNote = contents,
+                    )
+                    hlAdded = true
+                  }
+                }
+              }
+              if (!hlAdded) {
+                highlights += PdfHighlightItem(
+                  rectLeftDp = leftDp,
+                  rectTopDp = topDp,
+                  rectRightDp = rightDp,
+                  rectBottomDp = bottomDp,
+                  colorHex = colorHex,
+                  style = style,
+                  extractedText = contents,
+                  dictionaryNote = contents,
+                )
+              }
+            }
+            "Text" -> {
+              if (contents.isNotBlank()) {
+                stickies += StickyNoteItem(
+                  x = leftDp,
+                  y = topDp,
+                  title = "PDF注釈",
+                  body = contents,
+                  colorHex = 0xFFFFF59DL,
+                  widthDp = 180f,
+                  heightDp = 120f,
+                )
+              }
+            }
+            "FreeText" -> {
+              if (contents.isNotBlank()) {
+                textBoxes += TextBoxItem(
+                  x = leftDp,
+                  y = topDp,
+                  widthDp = (rightDp - leftDp).coerceAtLeast(100f),
+                  text = contents,
+                  textColorHex = 0xFF1F242DL,
+                )
+              }
+            }
+          }
+        }
+        ImportedPdfAnnotations(highlights = highlights, stickyNotes = stickies, textBoxes = textBoxes)
+      }
+    }.getOrDefault(ImportedPdfAnnotations())
   }
 }

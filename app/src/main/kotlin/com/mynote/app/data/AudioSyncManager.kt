@@ -4,12 +4,17 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,19 +24,42 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.ByteOrder
+import kotlin.math.sqrt
 
 data class AudioPlaybackState(
   val isRecording: Boolean = false,
   val recordingElapsedMs: Long = 0L,
+  val recordingNotebookId: String? = null,
+  val recordingPageIndex: Int = 0,
   val activeClipId: String? = null,
   val isPlaying: Boolean = false,
   val playbackPositionMs: Long = 0L,
   val playbackDurationMs: Long = 0L,
+  val playbackSpeed: Float = 1.0f,
+  val silenceSkipEnabled: Boolean = false,
+  val noiseSuppressionEnabled: Boolean = true,
+  val recordingBookmarks: List<AudioBookmark> = emptyList(),
 )
 
 /**
- * Manages AAC audio recording (backed by [RecordingForegroundService] and [AudioFocusRequest])
- * and synchronized playback for Audio-to-Ink Sync (Ticket N-05).
+ * Ticket C-06: Global application-scoped audio holder so active recordings & playback
+ * survive multi-notebook tab switches inside the editor.
+ */
+object GlobalAudioSessionHolder {
+  private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+  @Volatile private var instance: AudioSyncManager? = null
+
+  fun get(context: Context): AudioSyncManager =
+    instance ?: synchronized(this) {
+      instance ?: AudioSyncManager(context.applicationContext, appScope).also { instance = it }
+    }
+}
+
+/**
+ * Manages AAC audio recording (backed by [RecordingForegroundService], optional NoiseSuppressor,
+ * timestamp bookmarks, and [AudioFocusRequest]) and synchronized playback with speed control,
+ * ±10s skip, and silence skip (Tickets N-05, C-06, C-33).
  */
 class AudioSyncManager(
   private val context: Context,
@@ -46,7 +74,10 @@ class AudioSyncManager(
   private var playPrepareJob: Job? = null
   private var recordingStartEpochMs: Long = 0L
   private var recordingFile: File? = null
+  private var recordingNotebookId: String? = null
+  private var recordingPageIndex: Int = 0
   private var playbackFocusRequest: AudioFocusRequest? = null
+  private var silentSpansMs: List<LongRange> = emptyList()
 
   private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
     if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
@@ -81,11 +112,58 @@ class AudioSyncManager(
     runCatching { am.abandonAudioFocusRequest(req) }
   }
 
-  fun startRecording(outputFile: File): Long {
+  fun setNoiseSuppressionEnabled(enabled: Boolean) {
+    _state.update { it.copy(noiseSuppressionEnabled = enabled) }
+  }
+
+  fun setSilenceSkipEnabled(enabled: Boolean) {
+    _state.update { it.copy(silenceSkipEnabled = enabled) }
+  }
+
+  fun setPlaybackSpeed(speed: Float) {
+    val clamped = speed.coerceIn(0.75f, 2.0f)
+    _state.update { it.copy(playbackSpeed = clamped) }
+    val mp = player ?: return
+    runCatching {
+      val wasPlaying = mp.isPlaying
+      mp.playbackParams = mp.playbackParams.setSpeed(clamped)
+      if (!wasPlaying && mp.isPlaying) {
+        mp.pause()
+      }
+    }
+  }
+
+  fun skipByMs(deltaMs: Long) {
+    val mp = player ?: return
+    val dur = runCatching { mp.duration.toLong() }.getOrElse { _state.value.playbackDurationMs }
+    val cur = runCatching { mp.currentPosition.toLong() }.getOrElse { _state.value.playbackPositionMs }
+    val target = (cur + deltaMs).coerceIn(0L, dur.coerceAtLeast(0L))
+    mp.seekTo(target.toInt())
+    _state.update { it.copy(playbackPositionMs = target) }
+  }
+
+  fun addRecordingBookmark(label: String = ""): AudioBookmark? {
+    if (!_state.value.isRecording) return null
+    val offset = (System.currentTimeMillis() - recordingStartEpochMs).coerceAtLeast(0L)
+    val cleanLabel = label.trim().ifBlank {
+      val sec = offset / 1000L
+      "重要箇所 (%02d:%02d)".format(sec / 60L, sec % 60L)
+    }
+    val bm = AudioBookmark(offsetMs = offset, label = cleanLabel)
+    _state.update { it.copy(recordingBookmarks = it.recordingBookmarks + bm) }
+    return bm
+  }
+
+  fun startRecording(
+    outputFile: File,
+    notebookId: String? = null,
+    pageIndex: Int = 0,
+  ): Long {
     stopPlayback()
     stopRecorderInternal()
     outputFile.parentFile?.mkdirs()
 
+    val suppressNoise = _state.value.noiseSuppressionEnabled && NoiseSuppressor.isAvailable()
     val mediaRecorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       MediaRecorder(context)
     } else {
@@ -94,7 +172,10 @@ class AudioSyncManager(
     }
     try {
       mediaRecorder.apply {
-        setAudioSource(MediaRecorder.AudioSource.MIC)
+        setAudioSource(
+          if (suppressNoise) MediaRecorder.AudioSource.VOICE_COMMUNICATION
+          else MediaRecorder.AudioSource.MIC,
+        )
         setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
         setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
         setAudioSamplingRate(44100)
@@ -114,8 +195,18 @@ class AudioSyncManager(
     RecordingForegroundService.start(context)
     recorder = mediaRecorder
     recordingFile = outputFile
+    recordingNotebookId = notebookId
+    recordingPageIndex = pageIndex
     recordingStartEpochMs = System.currentTimeMillis()
-    _state.value = AudioPlaybackState(isRecording = true, recordingElapsedMs = 0L)
+    _state.update {
+      it.copy(
+        isRecording = true,
+        recordingElapsedMs = 0L,
+        recordingNotebookId = notebookId,
+        recordingPageIndex = pageIndex,
+        recordingBookmarks = emptyList(),
+      )
+    }
 
     tickerJob?.cancel()
     tickerJob = scope.launch(Dispatchers.Main) {
@@ -133,21 +224,36 @@ class AudioSyncManager(
     val file: File,
     val startedAtMs: Long,
     val durationMs: Long,
+    val notebookId: String? = null,
+    val pageIndex: Int = 0,
+    val bookmarks: List<AudioBookmark> = emptyList(),
   )
 
   fun stopRecording(): FinishedRecording? {
     val file = recordingFile ?: return null
+    val nbId = recordingNotebookId
+    val pIdx = recordingPageIndex
+    val bms = _state.value.recordingBookmarks
     val duration = (System.currentTimeMillis() - recordingStartEpochMs).coerceAtLeast(500L)
     val stoppedCleanly = stopRecorderInternal()
     tickerJob?.cancel()
-    _state.update { AudioPlaybackState() }
+    _state.update {
+      it.copy(
+        isRecording = false,
+        recordingElapsedMs = 0L,
+        recordingNotebookId = null,
+        recordingPageIndex = 0,
+        recordingBookmarks = emptyList(),
+      )
+    }
     recordingFile = null
+    recordingNotebookId = null
     RecordingForegroundService.stop(context)
     if (!stoppedCleanly || !file.exists() || file.length() <= 0L) {
       if (file.exists()) file.delete()
       return null
     }
-    return FinishedRecording(file, recordingStartEpochMs, duration)
+    return FinishedRecording(file, recordingStartEpochMs, duration, nbId, pIdx, bms)
   }
 
   private fun stopRecorderInternal(): Boolean {
@@ -170,6 +276,7 @@ class AudioSyncManager(
 
   fun playClip(clipId: String, file: File, startAtMs: Long = 0L) {
     stopPlayback()
+    silentSpansMs = emptyList()
     playPrepareJob = scope.launch {
       val prepared = withContext(Dispatchers.IO) {
         if (!file.exists()) return@withContext null
@@ -202,17 +309,29 @@ class AudioSyncManager(
         abandonPlaybackFocus()
       }
       requestPlaybackFocus()
+      val speed = _state.value.playbackSpeed
+      if (speed != 1.0f) {
+        runCatching { prepared.playbackParams = prepared.playbackParams.setSpeed(speed) }
+      }
       if (startAtMs > 0L) prepared.seekTo(startAtMs.toInt())
       prepared.start()
 
       player = prepared
       _state.update {
-        AudioPlaybackState(
+        it.copy(
           activeClipId = clipId,
           isPlaying = true,
           playbackPositionMs = startAtMs,
           playbackDurationMs = prepared.duration.toLong(),
         )
+      }
+
+      // Compute silent spans in background for silence-skip mode (C-06)
+      scope.launch(Dispatchers.IO) {
+        val spans = detectSilentSpansFromAudioFile(file)
+        if (player === prepared) {
+          silentSpansMs = spans
+        }
       }
 
       startPlaybackTicker(prepared)
@@ -229,6 +348,15 @@ class AudioSyncManager(
           val pos = runCatching { currentPlayer.currentPosition.toLong() }.getOrNull()
           val dur = runCatching { currentPlayer.duration.toLong() }.getOrNull()
           if (pos != null && dur != null) {
+            if (_state.value.silenceSkipEnabled && silentSpansMs.isNotEmpty()) {
+              val hitSpan = silentSpansMs.firstOrNull { pos in it && (it.last - pos) > 350L }
+              if (hitSpan != null && hitSpan.last < dur - 200L) {
+                runCatching { currentPlayer.seekTo(hitSpan.last.toInt()) }
+                _state.update { it.copy(playbackPositionMs = hitSpan.last, playbackDurationMs = dur) }
+                delay(100L)
+                continue
+              }
+            }
             _state.update { it.copy(playbackPositionMs = pos, playbackDurationMs = dur) }
           }
         }
@@ -246,6 +374,10 @@ class AudioSyncManager(
       abandonPlaybackFocus()
     } else {
       requestPlaybackFocus()
+      val speed = _state.value.playbackSpeed
+      if (speed != 1.0f) {
+        runCatching { mp.playbackParams = mp.playbackParams.setSpeed(speed) }
+      }
       mp.start()
       _state.update { it.copy(isPlaying = true) }
       startPlaybackTicker(mp)
@@ -263,6 +395,7 @@ class AudioSyncManager(
     playPrepareJob?.cancel()
     playPrepareJob = null
     tickerJob?.cancel()
+    silentSpansMs = emptyList()
     try {
       player?.apply {
         if (isPlaying) stop()
@@ -287,5 +420,131 @@ class AudioSyncManager(
     stopRecorderInternal()
     RecordingForegroundService.stop(context)
     stopPlayback()
+  }
+
+  companion object {
+    /**
+     * Pure-Kotlin silence span detector over signed 16-bit PCM mono/interleaved samples.
+     */
+    fun findSilentSpans(
+      pcmSamples: ShortArray,
+      sampleRate: Int,
+      channels: Int = 1,
+      thresholdRms: Double = 420.0,
+      minDurationMs: Long = 1_200L,
+    ): List<LongRange> {
+      if (pcmSamples.isEmpty() || sampleRate <= 0 || channels <= 0) return emptyList()
+      val windowFrames = (sampleRate / 20).coerceAtLeast(1) // 50ms windows
+      val stepSamples = windowFrames * channels
+      val minWindows = ((minDurationMs / 50L).toInt()).coerceAtLeast(2)
+
+      val spans = mutableListOf<LongRange>()
+      var silentRunStartWin = -1
+      var winIdx = 0
+      var offset = 0
+      while (offset < pcmSamples.size) {
+        val end = (offset + stepSamples).coerceAtMost(pcmSamples.size)
+        var sumSq = 0.0
+        var count = 0
+        for (i in offset until end) {
+          val v = pcmSamples[i].toDouble()
+          sumSq += v * v
+          count++
+        }
+        val rms = if (count > 0) sqrt(sumSq / count) else 0.0
+        if (rms < thresholdRms) {
+          if (silentRunStartWin < 0) silentRunStartWin = winIdx
+        } else if (silentRunStartWin >= 0) {
+          if (winIdx - silentRunStartWin >= minWindows) {
+            val startMs = silentRunStartWin * 50L
+            val endMs = winIdx * 50L - 150L
+            if (endMs > startMs + 400L) spans.add(startMs..endMs)
+          }
+          silentRunStartWin = -1
+        }
+        winIdx++
+        offset = end
+      }
+      if (silentRunStartWin >= 0 && winIdx - silentRunStartWin >= minWindows) {
+        val startMs = silentRunStartWin * 50L
+        val endMs = winIdx * 50L
+        if (endMs > startMs + 400L) spans.add(startMs..endMs)
+      }
+      return spans
+    }
+
+    private fun detectSilentSpansFromAudioFile(file: File): List<LongRange> {
+      val extractor = MediaExtractor()
+      var codec: MediaCodec? = null
+      return try {
+        extractor.setDataSource(file.absolutePath)
+        var audioTrack = -1
+        var format: MediaFormat? = null
+        for (i in 0 until extractor.trackCount) {
+          val fmt = extractor.getTrackFormat(i)
+          val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+          if (mime.startsWith("audio/")) {
+            audioTrack = i
+            format = fmt
+            break
+          }
+        }
+        if (audioTrack < 0 || format == null) return emptyList()
+        extractor.selectTrack(audioTrack)
+        val mime = format.getString(MediaFormat.KEY_MIME) ?: return emptyList()
+        val sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        val channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+          format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+        } else 1
+
+        codec = MediaCodec.createDecoderByType(mime).apply {
+          configure(format, null, null, 0)
+          start()
+        }
+        val info = MediaCodec.BufferInfo()
+        val collected = ArrayList<Short>(sampleRate * channels * 10)
+        val maxSamples = sampleRate * channels * 180 // cap pre-scan at first 3 min to stay lightweight
+        var sawInputEos = false
+        var sawOutputEos = false
+        while (!sawOutputEos && collected.size < maxSamples) {
+          if (!sawInputEos) {
+            val inIdx = codec.dequeueInputBuffer(5_000L)
+            if (inIdx >= 0) {
+              val buf = codec.getInputBuffer(inIdx) ?: continue
+              val size = extractor.readSampleData(buf, 0)
+              if (size < 0) {
+                codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                sawInputEos = true
+              } else {
+                codec.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0)
+                extractor.advance()
+              }
+            }
+          }
+          val outIdx = codec.dequeueOutputBuffer(info, 5_000L)
+          if (outIdx >= 0) {
+            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) sawOutputEos = true
+            val outBuf = codec.getOutputBuffer(outIdx)
+            if (outBuf != null && info.size > 0) {
+              outBuf.position(info.offset)
+              outBuf.limit(info.offset + info.size)
+              val shortBuf = outBuf.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+              while (shortBuf.hasRemaining() && collected.size < maxSamples) {
+                collected.add(shortBuf.get())
+              }
+            }
+            codec.releaseOutputBuffer(outIdx, false)
+          }
+        }
+        val arr = ShortArray(collected.size) { collected[it] }
+        findSilentSpans(arr, sampleRate, channels)
+      } catch (_: Exception) {
+        emptyList()
+      } finally {
+        runCatching { codec?.stop() }
+        runCatching { codec?.release() }
+        runCatching { extractor.release() }
+      }
+    }
   }
 }

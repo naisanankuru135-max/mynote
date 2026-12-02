@@ -2,6 +2,8 @@ package com.mynote.app.ui.editor
 
 import android.app.Application
 import android.app.PendingIntent
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -11,10 +13,14 @@ import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.provider.CalendarContract
 import android.provider.OpenableColumns
+import androidx.core.content.FileProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.toArgb
 import androidx.ink.brush.StockBrushes
+import androidx.ink.brush.compose.composeColor
 import androidx.ink.geometry.AffineTransform
 import androidx.ink.geometry.Intersection.intersects
 import androidx.ink.geometry.MutableParallelogram
@@ -26,7 +32,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.mynote.app.data.ActionEntityType
 import com.mynote.app.data.AgentAction
+import com.mynote.app.data.AiWorkspaceTab
+import com.mynote.app.data.AirActionCommand
 import com.mynote.app.data.AmbientSoundEngine
 import com.mynote.app.data.AmbientSoundMode
 import com.mynote.app.data.AppSettings
@@ -38,28 +47,38 @@ import com.mynote.app.data.ClipboardEntry
 import com.mynote.app.data.CsvTableStamp
 import com.mynote.app.data.CustomStamp
 import com.mynote.app.data.CustomTemplateItem
+import com.mynote.app.data.DetectedActionEntity
 import com.mynote.app.data.DocumentBlock
 import com.mynote.app.data.DriveAuthManager
 import com.mynote.app.data.EditorEditLayerMode
+import com.mynote.app.data.EraserFilter
 import com.mynote.app.data.EraserMode
 import com.mynote.app.data.ExcerptBookmark
 import com.mynote.app.data.ExtractedPdfParagraph
 import com.mynote.app.data.FingerTouchMode
 import com.mynote.app.data.FsrsScheduler
 import com.mynote.app.data.GeminiApiClient
+import com.mynote.app.data.GlobalAudioSessionHolder
 import com.mynote.app.data.HandwritingAiEngine
 import com.mynote.app.data.HandwritingRecognizer
+import com.mynote.app.data.HermesMode
 import com.mynote.app.data.ImageItem
+import com.mynote.app.data.ImmersiveReaderManager
+import com.mynote.app.data.ImmersiveReaderState
+import com.mynote.app.data.LassoFilter
 import com.mynote.app.data.LayerMeta
 import com.mynote.app.data.LiveSpeechTranscriber
 import com.mynote.app.data.MindMapNode
 import com.mynote.app.data.MyNoteAiAgent
+import com.mynote.app.data.MyNotePrintHelper
 import com.mynote.app.data.NormalizedPoint
 import com.mynote.app.data.PdfExportOptions
 import com.mynote.app.data.NotebookDocument
 import com.mynote.app.data.NotebookMeta
 import com.mynote.app.data.NotebookMode
 import com.mynote.app.data.NotebookRepository
+import com.mynote.app.data.ObjectAlignMode
+import com.mynote.app.data.ObjectLayoutHelper
 import com.mynote.app.data.PageLayoutMode
 import com.mynote.app.data.PageMargin
 import com.mynote.app.data.PageMeta
@@ -73,26 +92,39 @@ import com.mynote.app.data.PdfDirectEditRecord
 import com.mynote.app.data.PdfDirectTextEditor
 import com.mynote.app.data.PdfEditPreviewCache
 import com.mynote.app.data.PdfHelper
+import com.mynote.app.data.PdfHighlightItem
+import com.mynote.app.data.PdfHighlightStyle
 import com.mynote.app.data.PdfHyperlinkRect
+import com.mynote.app.data.PdfReferenceLink
+import com.mynote.app.data.PdfTranslationOverlayItem
 import com.mynote.app.data.PenCaseProfile
+import com.mynote.app.data.PenFeedbackManager
 import com.mynote.app.data.PenSlot
 import com.mynote.app.data.PenToolType
+import com.mynote.app.data.QuizAttemptRecord
+import com.mynote.app.data.QuizQuestion
 import com.mynote.app.data.ShapeItem
 import com.mynote.app.data.ShapeRecognizer
 import com.mynote.app.data.ShapeType
+import com.mynote.app.data.SmartAccessBundle
 import com.mynote.app.data.SpellIssue
 import com.mynote.app.data.StickyNoteItem
+import com.mynote.app.data.StrokeSerialization
 import com.mynote.app.data.StrokeTransform
 import com.mynote.app.data.StylusButtonAction
 import com.mynote.app.data.SvgRenderer
 import com.mynote.app.data.SvgSanitizer
 import com.mynote.app.data.TableItem
 import com.mynote.app.data.TapeItem
+import com.mynote.app.data.TextBoxDefaultStyle
 import com.mynote.app.data.TextBoxItem
 import com.mynote.app.data.TimedStroke
 import com.mynote.app.data.TimelapseExporter
 import com.mynote.app.data.ToolbarPosition
+import com.mynote.app.data.ToolbarSkin
 import com.mynote.app.data.defaultPenBox
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -246,6 +278,27 @@ data class EditorUiState(
   val isMirroringDrive: Boolean = false,
   val spellCheckBanner: String? = null,
   val spellCheckIssues: List<SpellIssue> = emptyList(),
+  val eraserFilter: EraserFilter = EraserFilter.ALL,
+  val lassoFilter: LassoFilter = LassoFilter.ALL,
+  val hideAllAnnotations: Boolean = false,
+  val showTranslationOverlay: Boolean = true,
+  val isTranslatingPage: Boolean = false,
+  val isFocusMode: Boolean = false,
+  val showAiWorkspacePanel: Boolean = false,
+  val aiWorkspaceTab: AiWorkspaceTab = AiWorkspaceTab.API_CHAT,
+  val showAnnotationsSidebar: Boolean = false,
+  val showCalculatorOverlay: Boolean = false,
+  val showFreeMediaSheet: Boolean = false,
+  val showAlignSheet: Boolean = false,
+  val showQuickAccessDrawer: Boolean = false,
+  val croppingImageId: String? = null,
+  val activePdfHighlightPopup: PdfHighlightItem? = null,
+  val activeReferencePreview: PdfReferenceLink? = null,
+  val activeQuizQuestions: List<QuizQuestion> = emptyList(),
+  val showQuizDialog: Boolean = false,
+  val quizHistory: List<QuizAttemptRecord> = emptyList(),
+  val immersiveReaderState: ImmersiveReaderState = ImmersiveReaderState(),
+  val smartAccessBundle: SmartAccessBundle? = null,
   val statusMessage: String? = null,
   val errorMessage: String? = null,
 ) {
@@ -273,9 +326,11 @@ class EditorViewModel(
   private val _uiState = MutableStateFlow(EditorUiState())
   val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
-  private val audioSyncManager = AudioSyncManager(application.applicationContext, viewModelScope)
+  private val audioSyncManager = GlobalAudioSessionHolder.get(application.applicationContext)
   private val ambientSoundEngine = AmbientSoundEngine(viewModelScope, application.applicationContext)
   private val liveSpeechTranscriber = LiveSpeechTranscriber(application.applicationContext)
+  val penFeedbackManager = PenFeedbackManager()
+  private val immersiveReaderManager = ImmersiveReaderManager(application.applicationContext)
   private val historyManager = EditorHistoryManager(maxHistorySize = 50)
   private var liveMathJob: Job? = null
 
@@ -308,6 +363,11 @@ class EditorViewModel(
     loadNotebook()
     observeAudio()
     observeSpeech()
+    viewModelScope.launch {
+      immersiveReaderManager.state.collect { readerState ->
+        _uiState.update { it.copy(immersiveReaderState = readerState) }
+      }
+    }
     viewModelScope.launch {
       HandwritingAiEngine.ensureDictionaryLoaded(getApplication())
     }
@@ -368,7 +428,8 @@ class EditorViewModel(
       }
       val activeIds = (settings.openNotebookTabIds + notebookId).distinct().filter { id ->
         id == notebookId || allNotebooks.any { it.id == id }
-      }
+      }.takeLast(6)
+      val quizHist = repository.loadQuizHistory()
       val nextSettings = if (activeIds != settings.openNotebookTabIds) {
         settings.copy(openNotebookTabIds = activeIds).also { updated ->
           persistenceQueue.trySend { repository.saveSettings(updated) }
@@ -426,6 +487,7 @@ class EditorViewModel(
           clipboardHistory = clipboard,
           availableFonts = fonts,
           smartInversion = initialInvert,
+          quizHistory = quizHist,
         )
       }
       ambientSoundEngine.setVolume(nextSettings.ambientSoundVolume)
@@ -1232,6 +1294,7 @@ class EditorViewModel(
     screenY: Float,
     density: Float,
     paneCamera: CanvasCamera,
+    pressure: Float = 0.5f,
   ) {
     val state = _uiState.value
     val targetPage = state.pages.getOrNull(targetPageIndex) ?: return
@@ -1261,25 +1324,46 @@ class EditorViewModel(
     val worldToScreen: AndroidMatrix = paneCamera.worldToScreenAndroidMatrix(density)
     val meshToEraser: AffineTransform = createAffineTransform(worldToScreen) ?: AffineTransform.IDENTITY
     val segment = MutableSegment(prev, currentVec)
-    val eraserBox = MutableParallelogram().populateFromSegmentAndPadding(segment, eraserPaddingPx)
+    val effectivePad = if (state.settings.pressureEraseEnabled) {
+      eraserPaddingPx * (0.45f + pressure.coerceIn(0.1f, 1.5f) * 1.15f)
+    } else eraserPaddingPx
+    val eraserBox = MutableParallelogram().populateFromSegmentAndPadding(segment, effectivePad)
 
-    val survivors: List<TimedStroke> = when (state.eraserMode) {
-      EraserMode.STROKE_ALL -> working.filterNot { item ->
-        item.stroke.shape.intersects(eraserBox, meshToEraser)
+    val effFilter = state.eraserFilter
+    val survivors: List<TimedStroke> = if (effFilter == EraserFilter.TAPE_ONLY || effFilter == EraserFilter.SHAPES_ONLY) {
+      val worldPt = paneCamera.screenToWorldPoint(Offset(screenX, screenY), density)
+      mutatePageObjectsForPage(targetPageIndex, persist = false) { objs ->
+        when (effFilter) {
+          EraserFilter.TAPE_ONLY -> objs.copy(tapes = objs.tapes.filterNot { t -> worldPt.x in t.x..(t.x + t.widthDp) && worldPt.y in t.y..(t.y + t.heightDp) })
+          EraserFilter.SHAPES_ONLY -> objs.copy(shapes = objs.shapes.filterNot { s -> worldPt.x in minOf(s.x1, s.x2)..maxOf(s.x1, s.x2) && worldPt.y in minOf(s.y1, s.y2)..maxOf(s.y1, s.y2) })
+          else -> objs
+        }
       }
-      EraserMode.HIGHLIGHTER_ONLY -> working.filterNot { item ->
-        item.stroke.brush.family == StockBrushes.highlighter() &&
-          item.stroke.shape.intersects(eraserBox, meshToEraser)
-      }
-      EraserMode.PARTIAL_SEGMENT -> {
-        val worldPt = paneCamera.screenToWorldPoint(Offset(screenX, screenY), density)
-        val radiusDp = (eraserPaddingPx / (paneCamera.zoom * density)).coerceIn(8f, 48f)
-        working.flatMap { item ->
-          if (item.stroke.shape.intersects(eraserBox, meshToEraser)) {
-            StrokeTransform.erasePartialSegment(item, worldPt.x, worldPt.y, radiusDp)
-          } else {
-            listOf(item)
+      working
+    } else {
+      val onlyHighlighter = state.eraserMode == EraserMode.HIGHLIGHTER_ONLY || effFilter == EraserFilter.HIGHLIGHTER_ONLY
+      val skipHighlighter = effFilter == EraserFilter.INK_ONLY
+      when {
+        onlyHighlighter -> working.filterNot { item ->
+          item.stroke.brush.family == StockBrushes.highlighter() &&
+            item.stroke.shape.intersects(eraserBox, meshToEraser)
+        }
+        state.eraserMode == EraserMode.PARTIAL_SEGMENT -> {
+          val worldPt = paneCamera.screenToWorldPoint(Offset(screenX, screenY), density)
+          val radiusDp = (effectivePad / (paneCamera.zoom * density)).coerceIn(8f, 56f)
+          working.flatMap { item ->
+            if ((!skipHighlighter || item.stroke.brush.family != StockBrushes.highlighter()) &&
+              item.stroke.shape.intersects(eraserBox, meshToEraser)
+            ) {
+              StrokeTransform.erasePartialSegment(item, worldPt.x, worldPt.y, radiusDp)
+            } else {
+              listOf(item)
+            }
           }
+        }
+        else -> working.filterNot { item ->
+          (!skipHighlighter || item.stroke.brush.family != StockBrushes.highlighter()) &&
+            item.stroke.shape.intersects(eraserBox, meshToEraser)
         }
       }
     }
@@ -1626,9 +1710,33 @@ class EditorViewModel(
       }
     }
 
-    val nextStrokes = existing + timed
+    val targetPageIndex = state.currentPageIndex
+    val currentPage = state.pages.getOrNull(targetPageIndex) ?: return
+    val useAutoLayer = state.settings.autoLayerByBrush &&
+      timed.any { it.stroke.brush.family == StockBrushes.highlighter() } &&
+      timed.all { it.stroke.brush.family == StockBrushes.highlighter() }
+    val targetLayerId = if (useAutoLayer) {
+      val existingHl = currentPage.layers.firstOrNull { it.name == "蛍光ペン" }
+      if (existingHl != null) {
+        existingHl.id
+      } else if (currentPage.layers.size < PageMeta.MAX_LAYERS) {
+        val createdHl = LayerMeta(name = "蛍光ペン")
+        val updatedPage = currentPage.copy(layers = currentPage.layers + createdHl)
+        val updatedPages = state.pages.toMutableList().apply { set(targetPageIndex, updatedPage) }
+        _uiState.update { it.copy(pages = updatedPages) }
+        persistDocument()
+        createdHl.id
+      } else {
+        layerId
+      }
+    } else {
+      layerId
+    }
+
+    val targetExisting = _uiState.value.layerStrokes[targetLayerId].orEmpty()
+    val nextStrokes = targetExisting + timed
     _uiState.update { cur ->
-      val nextLayerMap = cur.layerStrokes + (layerId to nextStrokes)
+      val nextLayerMap = cur.layerStrokes + (targetLayerId to nextStrokes)
       cur.copy(
         layerStrokes = nextLayerMap,
         stripLayerStrokes = cur.stripLayerStrokes + (pageId to nextLayerMap),
@@ -1636,7 +1744,7 @@ class EditorViewModel(
       )
     }
     pushCurrentPageSnapshot()
-    persistLayer(pageId, layerId, nextStrokes)
+    persistLayer(pageId, targetLayerId, nextStrokes)
     pendingStudyStrokes += timed.size
 
     // 4. Debounced Live Math Solver when user writes an equation ending in `=` (Item 02)
@@ -1765,7 +1873,7 @@ class EditorViewModel(
     eraseWorkingStrokes = null
   }
 
-  fun eraseDrag(screenX: Float, screenY: Float, density: Float) {
+  fun eraseDrag(screenX: Float, screenY: Float, density: Float, pressure: Float = 0.5f) {
     var state = _uiState.value
     val prev = previousErasePoint
     val currentVec = MutableVec(screenX, screenY)
@@ -1792,26 +1900,49 @@ class EditorViewModel(
     val worldToScreen: AndroidMatrix = pageCam.worldToScreenAndroidMatrix(density)
     val meshToEraser: AffineTransform = createAffineTransform(worldToScreen) ?: AffineTransform.IDENTITY
     val segment = MutableSegment(prev, currentVec)
-    val eraserBox = MutableParallelogram().populateFromSegmentAndPadding(segment, eraserPaddingPx)
+    val effectivePad = if (state.settings.pressureEraseEnabled) {
+      eraserPaddingPx * (0.45f + pressure.coerceIn(0.1f, 1.5f) * 1.15f)
+    } else eraserPaddingPx
+    val eraserBox = MutableParallelogram().populateFromSegmentAndPadding(segment, effectivePad)
 
-    val survivors: List<TimedStroke> = when (state.eraserMode) {
-      EraserMode.STROKE_ALL -> working.filterNot { item ->
-        item.stroke.shape.intersects(eraserBox, meshToEraser)
+    val effFilter = state.eraserFilter
+    if (effFilter == EraserFilter.TAPE_ONLY || effFilter == EraserFilter.SHAPES_ONLY) {
+      val worldPt = pageCam.screenToWorldPoint(Offset(screenX, screenY), density)
+      val nextObjs = when (effFilter) {
+        EraserFilter.TAPE_ONLY -> state.pageObjects.copy(tapes = state.pageObjects.tapes.filterNot { t -> worldPt.x in t.x..(t.x + t.widthDp) && worldPt.y in t.y..(t.y + t.heightDp) })
+        EraserFilter.SHAPES_ONLY -> state.pageObjects.copy(shapes = state.pageObjects.shapes.filterNot { s -> worldPt.x in minOf(s.x1, s.x2)..maxOf(s.x1, s.x2) && worldPt.y in minOf(s.y1, s.y2)..maxOf(s.y1, s.y2) })
+        else -> state.pageObjects
       }
-      EraserMode.HIGHLIGHTER_ONLY -> working.filterNot { item ->
+      if (nextObjs != state.pageObjects) {
+        updateAndPersistObjects(pageId, nextObjs)
+      }
+      previousErasePoint = currentVec
+      return
+    }
+
+    val onlyHighlighter = state.eraserMode == EraserMode.HIGHLIGHTER_ONLY || effFilter == EraserFilter.HIGHLIGHTER_ONLY
+    val skipHighlighter = effFilter == EraserFilter.INK_ONLY
+    val survivors: List<TimedStroke> = when {
+      onlyHighlighter -> working.filterNot { item ->
         item.stroke.brush.family == StockBrushes.highlighter() &&
           item.stroke.shape.intersects(eraserBox, meshToEraser)
       }
-      EraserMode.PARTIAL_SEGMENT -> {
+      state.eraserMode == EraserMode.PARTIAL_SEGMENT -> {
         val worldPt = pageCam.screenToWorldPoint(Offset(screenX, screenY), density)
-        val radiusDp = (eraserPaddingPx / (pageCam.zoom * density)).coerceIn(8f, 48f)
+        val radiusDp = (effectivePad / (pageCam.zoom * density)).coerceIn(8f, 56f)
         working.flatMap { item ->
-          if (item.stroke.shape.intersects(eraserBox, meshToEraser)) {
+          if ((!skipHighlighter || item.stroke.brush.family != StockBrushes.highlighter()) &&
+            item.stroke.shape.intersects(eraserBox, meshToEraser)
+          ) {
             StrokeTransform.erasePartialSegment(item, worldPt.x, worldPt.y, radiusDp)
           } else {
             listOf(item)
           }
         }
+      }
+      else -> working.filterNot { item ->
+        (!skipHighlighter || item.stroke.brush.family != StockBrushes.highlighter()) &&
+          item.stroke.shape.intersects(eraserBox, meshToEraser)
       }
     }
     previousErasePoint = currentVec
@@ -1963,24 +2094,26 @@ class EditorViewModel(
     var bRight = Float.NEGATIVE_INFINITY
     var bBottom = Float.NEGATIVE_INFINITY
 
-    activeStrokes.forEachIndexed { idx, timed ->
-      val box = timed.stroke.shape.computeBoundingBox() ?: return@forEachIndexed
-      val cx = (box.xMin + box.xMax) * 0.5f
-      val cy = (box.yMin + box.yMax) * 0.5f
-      val centerHit = StrokeTransform.isPointInPolygon(cx, cy, polyPairs)
-      val anyCornerHit = centerHit ||
-        StrokeTransform.isPointInPolygon(box.xMin, box.yMin, polyPairs) ||
-        StrokeTransform.isPointInPolygon(box.xMax, box.yMax, polyPairs)
-      if (anyCornerHit) {
-        hitIndices.add(idx)
-        bLeft = minOf(bLeft, box.xMin)
-        bTop = minOf(bTop, box.yMin)
-        bRight = maxOf(bRight, box.xMax)
-        bBottom = maxOf(bBottom, box.yMax)
+    if (state.lassoFilter == LassoFilter.ALL || state.lassoFilter == LassoFilter.INK_ONLY) {
+      activeStrokes.forEachIndexed { idx, timed ->
+        val box = timed.stroke.shape.computeBoundingBox() ?: return@forEachIndexed
+        val cx = (box.xMin + box.xMax) * 0.5f
+        val cy = (box.yMin + box.yMax) * 0.5f
+        val centerHit = StrokeTransform.isPointInPolygon(cx, cy, polyPairs)
+        val anyCornerHit = centerHit ||
+          StrokeTransform.isPointInPolygon(box.xMin, box.yMin, polyPairs) ||
+          StrokeTransform.isPointInPolygon(box.xMax, box.yMax, polyPairs)
+        if (anyCornerHit) {
+          hitIndices.add(idx)
+          bLeft = minOf(bLeft, box.xMin)
+          bTop = minOf(bTop, box.yMin)
+          bRight = maxOf(bRight, box.xMax)
+          bBottom = maxOf(bBottom, box.yMax)
+        }
       }
     }
 
-    // Ray-casting selection across all 6 structured object types (R2-10, R4-02)
+    // Ray-casting selection across all 6 structured object types (R2-10, R4-02, G-06)
     val hitObjIds = mutableSetOf<String>()
     fun checkObjBounds(id: String, b: WorldBounds) {
       val cx = (b.left + b.right) * 0.5f
@@ -1993,12 +2126,18 @@ class EditorViewModel(
         bBottom = maxOf(bBottom, b.bottom)
       }
     }
-    state.pageObjects.shapes.forEach { checkObjBounds(it.id, CanvasObjectHitTester.boundsOf(it)) }
-    state.pageObjects.textBoxes.forEach { checkObjBounds(it.id, CanvasObjectHitTester.boundsOf(it)) }
-    state.pageObjects.images.forEach { checkObjBounds(it.id, CanvasObjectHitTester.boundsOf(it)) }
-    state.pageObjects.tables.forEach { checkObjBounds(it.id, CanvasObjectHitTester.boundsOf(it)) }
-    state.pageObjects.stickyNotes.forEach { checkObjBounds(it.id, CanvasObjectHitTester.boundsOf(it)) }
-    state.pageObjects.tapes.forEach { checkObjBounds(it.id, CanvasObjectHitTester.boundsOf(it)) }
+    if (state.lassoFilter == LassoFilter.ALL || state.lassoFilter == LassoFilter.OBJECTS_ONLY || state.lassoFilter == LassoFilter.SHAPES_ONLY) {
+      state.pageObjects.shapes.forEach { checkObjBounds(it.id, CanvasObjectHitTester.boundsOf(it)) }
+    }
+    if (state.lassoFilter == LassoFilter.ALL || state.lassoFilter == LassoFilter.OBJECTS_ONLY) {
+      state.pageObjects.textBoxes.forEach { checkObjBounds(it.id, CanvasObjectHitTester.boundsOf(it)) }
+      state.pageObjects.tables.forEach { checkObjBounds(it.id, CanvasObjectHitTester.boundsOf(it)) }
+      state.pageObjects.stickyNotes.forEach { checkObjBounds(it.id, CanvasObjectHitTester.boundsOf(it)) }
+      state.pageObjects.tapes.forEach { checkObjBounds(it.id, CanvasObjectHitTester.boundsOf(it)) }
+    }
+    if (state.lassoFilter == LassoFilter.ALL || state.lassoFilter == LassoFilter.OBJECTS_ONLY || state.lassoFilter == LassoFilter.IMAGES_ONLY) {
+      state.pageObjects.images.forEach { checkObjBounds(it.id, CanvasObjectHitTester.boundsOf(it)) }
+    }
 
     val finalBounds = if (hitIndices.isNotEmpty() || hitObjIds.isNotEmpty()) {
       Rect(bLeft, bTop, bRight, bBottom)
@@ -2490,12 +2629,16 @@ class EditorViewModel(
     val indices = state.selectedStrokeIndices
     if (indices.isEmpty()) return
     val selected = indices.sorted().mapNotNull { state.layerStrokes[state.activeLayerId]?.getOrNull(it) }
+    if (selected.isEmpty()) return
     val (svg, w, h) = SvgRenderer.strokesToSvg(selected)
+    val serializedVec = selected.map { StrokeSerialization.serialize(it) }
     val stamp = CustomStamp(
       name = "$name ${state.customStamps.size + 1}",
       svgContent = svg,
       widthDp = w.coerceIn(60f, 360f),
       heightDp = h.coerceIn(60f, 360f),
+      vectorStrokes = serializedVec,
+      lastUsedAtMs = System.currentTimeMillis(),
     )
     val next = state.customStamps + stamp
     _uiState.update {
@@ -2503,7 +2646,7 @@ class EditorViewModel(
         customStamps = next,
         selectedStrokeIndices = emptySet(),
         selectedStrokeBoundsWorld = null,
-        statusMessage = "「${stamp.name}」をマイ図形に登録しました",
+        statusMessage = "「${stamp.name}」を編集可能スタンプとして登録しました",
       )
     }
     persistenceQueue.trySend { repository.saveCustomStamps(next) }
@@ -2935,13 +3078,25 @@ class EditorViewModel(
   // --- TextBoxes, Sticky Notes & Direct-Input Tables ---
 
   fun addTextBox(text: String, centerWorld: Offset) {
-    val pageId = _uiState.value.currentPage?.id ?: return
+    val state = _uiState.value
+    val pageId = state.currentPage?.id ?: return
+    val ds = state.settings.textBoxDefaultStyle
     val item = TextBoxItem(
       x = (centerWorld.x - 100f).coerceAtLeast(20f),
       y = (centerWorld.y - 24f).coerceAtLeast(20f),
       text = text.ifBlank { "テキスト" },
+      fontSizeSp = ds.fontSizeSp,
+      textColorHex = ds.textColorHex,
+      backgroundColorHex = ds.backgroundColorHex,
+      isBold = ds.isBold,
+      textAlign = ds.textAlign,
+      isVerticalText = ds.isVerticalText,
+      isRtl = ds.isRtl,
+      lineSpacingMultiplier = ds.lineSpacingMultiplier,
+      decorationUnderline = ds.decorationUnderline,
+      underlineColorHex = ds.underlineColorHex,
     )
-    updateAndPersistObjects(pageId, _uiState.value.pageObjects.copy(textBoxes = _uiState.value.pageObjects.textBoxes + item), selectObjectId = item.id)
+    updateAndPersistObjects(pageId, state.pageObjects.copy(textBoxes = state.pageObjects.textBoxes + item), selectObjectId = item.id)
   }
 
   fun resizeTextBox(id: String, dwDp: Float) {
@@ -3108,6 +3263,35 @@ class EditorViewModel(
   }
 
   fun insertCustomStamp(stamp: CustomStamp, centerWorld: Offset) {
+    val updatedStamps = _uiState.value.customStamps.map { st ->
+      if (st.id == stamp.id) st.copy(lastUsedAtMs = System.currentTimeMillis()) else st
+    }
+    _uiState.update { it.copy(customStamps = updatedStamps) }
+    persistenceQueue.trySend { repository.saveCustomStamps(updatedStamps) }
+
+    if (stamp.vectorStrokes.isNotEmpty()) {
+      val decoded = stamp.vectorStrokes.mapNotNull { StrokeSerialization.deserialize(it) }
+      if (decoded.isNotEmpty()) {
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        decoded.forEach { ts ->
+          ts.stroke.shape.computeBoundingBox()?.let { b ->
+            minX = minOf(minX, b.xMin)
+            minY = minOf(minY, b.yMin)
+            maxX = maxOf(maxX, b.xMax)
+            maxY = maxOf(maxY, b.yMax)
+          }
+        }
+        val dx = if (minX.isFinite()) centerWorld.x - (minX + maxX) / 2f else 0f
+        val dy = if (minY.isFinite()) centerWorld.y - (minY + maxY) / 2f else 0f
+        val movedStrokes = decoded.map { StrokeTransform.transform(it, dx = dx, dy = dy).stroke }
+        commitLocalizedStrokesOnActivePage(movedStrokes)
+        reportStatus("編集可能ベクタースタンプ「${stamp.name}」を貼付しました")
+        return
+      }
+    }
     insertSvgGraphic(stamp.svgContent, stamp.name, centerWorld, stamp.widthDp, stamp.heightDp)
   }
 
@@ -3145,30 +3329,73 @@ class EditorViewModel(
 
   fun moveImage(id: String, dxDp: Float, dyDp: Float) {
     _uiState.update { st ->
+      val target = st.pageObjects.images.firstOrNull { it.id == id } ?: return@update st
+      val grpId = target.groupId
       val pageW = st.currentPage?.totalWidthDp ?: 794f
       val pageH = st.currentPage?.totalHeightDp ?: 1123f
       var guideX: Float? = null
       var guideY: Float? = null
-      val updated = st.pageObjects.images.map { img ->
-        if (img.id != id) img
-        else {
-          var nx = img.x + dxDp
-          var ny = img.y + dyDp
-          val cx = pageW / 2f
-          if (abs((nx + img.widthDp / 2f) - cx) < 10f) {
-            nx = cx - img.widthDp / 2f
-            guideX = cx
-          }
-          val cy = pageH / 2f
-          if (abs((ny + img.heightDp / 2f) - cy) < 10f) {
-            ny = cy - img.heightDp / 2f
-            guideY = cy
-          }
-          img.copy(x = nx, y = ny)
-        }
+      var actualDx = dxDp
+      var actualDy = dyDp
+      var nx = target.x + dxDp
+      var ny = target.y + dyDp
+      val cx = pageW / 2f
+      if (abs((nx + target.widthDp / 2f) - cx) < 10f) {
+        nx = cx - target.widthDp / 2f
+        actualDx = nx - target.x
+        guideX = cx
       }
+      val cy = pageH / 2f
+      if (abs((ny + target.heightDp / 2f) - cy) < 10f) {
+        ny = cy - target.heightDp / 2f
+        actualDy = ny - target.y
+        guideY = cy
+      }
+      val updatedImages = st.pageObjects.images.map { img ->
+        if (img.id == id || (grpId != null && img.groupId == grpId)) {
+          img.copy(x = img.x + actualDx, y = img.y + actualDy)
+        } else img
+      }
+      val updatedObjs = if (grpId != null) {
+        st.pageObjects.copy(
+          images = updatedImages,
+          shapes = st.pageObjects.shapes.map { s ->
+            if (s.groupId == grpId) s.copy(x1 = s.x1 + actualDx, y1 = s.y1 + actualDy, x2 = s.x2 + actualDx, y2 = s.y2 + actualDy) else s
+          },
+          textBoxes = st.pageObjects.textBoxes.map { tb ->
+            if (tb.groupId == grpId) tb.copy(x = tb.x + actualDx, y = tb.y + actualDy) else tb
+          },
+          stickyNotes = st.pageObjects.stickyNotes.map { sn ->
+            if (sn.groupId == grpId) sn.copy(x = sn.x + actualDx, y = sn.y + actualDy) else sn
+          },
+          tables = st.pageObjects.tables.map { tbl ->
+            if (tbl.groupId == grpId) tbl.copy(x = tbl.x + actualDx, y = tbl.y + actualDy) else tbl
+          },
+          tapes = st.pageObjects.tapes.map { tp ->
+            if (tp.groupId == grpId) tp.copy(x = tp.x + actualDx, y = tp.y + actualDy) else tp
+          },
+        )
+      } else {
+        st.pageObjects.copy(images = updatedImages)
+      }
+      // Also translate ink strokes anchored to this image (`C-07`) or sharing its groupId
+      val curLayerId = st.activeLayerId
+      val curStrokes = st.layerStrokes[curLayerId].orEmpty()
+      val hasAnchored = curStrokes.any { it.anchorImageId == id || (grpId != null && it.groupId == grpId) }
+      val nextLayerStrokes = if (hasAnchored && (actualDx != 0f || actualDy != 0f)) {
+        val shifted = curStrokes.map { ts ->
+          if (ts.anchorImageId == id || (grpId != null && ts.groupId == grpId)) {
+            StrokeTransform.transform(ts, dx = actualDx, dy = actualDy)
+          } else ts
+        }
+        st.layerStrokes + (curLayerId to shifted)
+      } else st.layerStrokes
+      val pageId = st.currentPage?.id
       st.copy(
-        pageObjects = st.pageObjects.copy(images = updated),
+        pageObjects = updatedObjs,
+        layerStrokes = nextLayerStrokes,
+        stripLayerStrokes = if (pageId != null && hasAnchored) st.stripLayerStrokes + (pageId to nextLayerStrokes) else st.stripLayerStrokes,
+        strokeRenderGeneration = if (hasAnchored) st.strokeRenderGeneration + 1L else st.strokeRenderGeneration,
         snapGuideXWorld = guideX,
         snapGuideYWorld = guideY,
       )
@@ -3343,6 +3570,11 @@ class EditorViewModel(
     }
     pushCurrentPageSnapshot()
     persistObjects(pageId, state.pageObjects)
+    state.layerStrokes[state.activeLayerId]?.let { strokes ->
+      if (strokes.any { it.anchorImageId != null || it.groupId != null }) {
+        persistLayer(pageId, state.activeLayerId, strokes)
+      }
+    }
   }
 
   fun updateTableCell(tableId: String, row: Int, col: Int, value: String) {
@@ -4161,12 +4393,38 @@ class EditorViewModel(
         _uiState.update { it.copy(statusMessage = "録音が短すぎるか保存できませんでした") }
         return
       }
+      val ownerNbId = finished.notebookId ?: notebookId
+      if (ownerNbId != notebookId) {
+        viewModelScope.launch(Dispatchers.IO) {
+          val targetDoc = repository.loadNotebookDocument(ownerNbId)
+          if (targetDoc != null) {
+            val clip = AudioClipMeta(
+              title = "録音 ${targetDoc.audioClips.size + 1} (P.${finished.pageIndex + 1})",
+              fileName = finished.file.name,
+              pageIndex = finished.pageIndex,
+              startedAtMs = finished.startedAtMs,
+              durationMs = finished.durationMs,
+              bookmarks = finished.bookmarks,
+            )
+            repository.saveNotebookDocument(
+              targetDoc.copy(audioClips = targetDoc.audioClips + clip),
+            )
+          }
+          val recMins = (finished.durationMs / 60_000L).toInt().coerceAtLeast(1)
+          repository.recordStudyActivity(recordingMinutesDelta = recMins)
+        }
+        _uiState.update {
+          it.copy(statusMessage = "別タブで開始した録音を元のノートへ保存しました")
+        }
+        return
+      }
       val clip = AudioClipMeta(
         title = "録音 ${state.audioClips.size + 1} (P.${state.currentPageIndex + 1})",
         fileName = finished.file.name,
         pageIndex = state.currentPageIndex,
         startedAtMs = finished.startedAtMs,
         durationMs = finished.durationMs,
+        bookmarks = finished.bookmarks,
       )
       _uiState.update {
         it.copy(
@@ -4181,10 +4439,40 @@ class EditorViewModel(
       val fileName = "rec_${System.currentTimeMillis()}.m4a"
       val file = repository.getAudioFile(notebookId, fileName)
       try {
-        audioSyncManager.startRecording(file)
+        audioSyncManager.startRecording(file, notebookId = notebookId, pageIndex = state.currentPageIndex)
       } catch (e: Exception) {
         _uiState.update { it.copy(statusMessage = "録音開始エラー: ${e.message}") }
       }
+    }
+  }
+
+  fun setAudioPlaybackSpeed(speed: Float) {
+    audioSyncManager.setPlaybackSpeed(speed)
+  }
+
+  fun skipAudioByMs(deltaMs: Long) {
+    audioSyncManager.skipByMs(deltaMs)
+  }
+
+  fun toggleAudioSilenceSkip() {
+    audioSyncManager.setSilenceSkipEnabled(!_uiState.value.audioState.silenceSkipEnabled)
+  }
+
+  fun toggleAudioNoiseSuppression() {
+    audioSyncManager.setNoiseSuppressionEnabled(!_uiState.value.audioState.noiseSuppressionEnabled)
+  }
+
+  fun addAudioRecordingBookmark(label: String = "") {
+    val bm = audioSyncManager.addRecordingBookmark(label) ?: return
+    _uiState.update { it.copy(statusMessage = "録音栞を追加: ${bm.label}") }
+  }
+
+  fun exportAllAudioZip(outputStream: OutputStream) {
+    viewModelScope.launch {
+      withContext(Dispatchers.IO) {
+        repository.exportAllAudioToZip(notebookId, outputStream)
+      }
+      _uiState.update { it.copy(statusMessage = "録音データを ZIP で書き出しました") }
     }
   }
 
@@ -6391,6 +6679,1084 @@ class EditorViewModel(
     _uiState.update { it.copy(pendingAgentDeletePageConfirm = false) }
   }
 
+  // ============================================================================================
+  // MyNote v3.4 Feature Controllers (Waves 2–4)
+  // ============================================================================================
+
+  fun printCurrentNotebook(context: Context, pageIndices: Set<Int>? = null) {
+    val doc = snapshotCurrentDocument() ?: return
+    MyNotePrintHelper.printNotebook(
+      context = context,
+      repository = repository,
+      document = doc,
+      exportOptions = PdfExportOptions(),
+      selectedPageIndices = pageIndices,
+    ) { ok, err ->
+      if (!ok && !err.isNullOrBlank()) {
+        reportStatus("印刷エラー: $err")
+      }
+    }
+  }
+
+  fun setCurrentPagePdfOpacity(opacity: Float) {
+    val st = _uiState.value
+    val idx = st.currentPageIndex
+    val page = st.pages.getOrNull(idx) ?: return
+    val clamped = opacity.coerceIn(0.1f, 1f)
+    val nextPages = st.pages.toMutableList().apply { set(idx, page.copy(pdfOpacity = clamped)) }
+    _uiState.update { it.copy(pages = nextPages, statusMessage = "PDF透明度 ${(clamped * 100).toInt()}%") }
+    persistDocument()
+  }
+
+  fun autoTrimCurrentPdfPage(allPages: Boolean = false) {
+    val st = _uiState.value
+    val meta = st.meta ?: return
+    viewModelScope.launch {
+      val indices = if (allPages) st.pages.indices.toList() else listOf(st.currentPageIndex)
+      var trimmedCount = 0
+      val nextPages = st.pages.toMutableList()
+      for (idx in indices) {
+        val page = nextPages.getOrNull(idx) ?: continue
+        val objs = if (idx == st.currentPageIndex) st.pageObjects else repository.loadPageObjects(notebookId, page.id)
+        val resolved = PdfHelper.resolvePagePdfSource(null, repository, notebookId, page, objs) ?: continue
+        val trimmedMargin = PdfAdvancedHelper.detectAutoTrimMarginDp(
+          pdfFile = resolved.first,
+          pdfPageIndex = resolved.second,
+          pageWidthDp = page.effectiveWidthDp,
+          pageHeightDp = page.effectiveHeightDp,
+        )
+        if (idx == st.currentPageIndex) {
+          updatePageMargin(trimmedMargin)
+          nextPages[idx] = _uiState.value.pages[idx]
+        } else {
+          nextPages[idx] = page.copy(margin = trimmedMargin)
+        }
+        trimmedCount++
+      }
+      if (allPages && trimmedCount > 0) {
+        _uiState.update { it.copy(pages = nextPages) }
+        persistDocument()
+      }
+      reportStatus(if (trimmedCount > 0) "${trimmedCount}ページの余白を自動トリミングしました" else "トリミング対象のPDFがありません")
+    }
+  }
+
+  fun expandSelectedPageSideMargin(extraRightDp: Float = 220f) {
+    val page = _uiState.value.currentPage ?: return
+    val curM = page.margin
+    val nextRight = (curM.rightDp + extraRightDp).coerceIn(0f, 400f)
+    updatePageMargin(curM.copy(rightDp = nextRight))
+    reportStatus("このページの右余白を拡張しました")
+  }
+
+  fun toggleHideAllAnnotations() {
+    _uiState.update {
+      val next = !it.hideAllAnnotations
+      it.copy(
+        hideAllAnnotations = next,
+        statusMessage = if (next) "PDF注釈を一時非表示にしました（元PDF確認中）" else "注釈表示を戻しました",
+      )
+    }
+  }
+
+  fun importExternalAnnotationsOnCurrentPage() {
+    val st = _uiState.value
+    val meta = st.meta ?: return
+    val page = st.currentPage ?: return
+    viewModelScope.launch {
+      val resolved = PdfHelper.resolvePagePdfSource(null, repository, notebookId, page, st.pageObjects)
+      if (resolved == null) {
+        reportStatus("PDFページが見つかりません")
+        return@launch
+      }
+      val imported = PdfAdvancedHelper.importExternalPdfAnnotations(
+        pdfFile = resolved.first,
+        pdfPageIndex = resolved.second,
+        pageWidthDp = page.effectiveWidthDp,
+        pageHeightDp = page.effectiveHeightDp,
+      )
+      val total = imported.highlights.size + imported.stickyNotes.size + imported.textBoxes.size
+      if (total == 0) {
+        reportStatus("取り込み可能な既存PDF注釈が見つかりませんでした")
+        return@launch
+      }
+      val curObjs = _uiState.value.pageObjects
+      val ox = page.margin.leftDp
+      val oy = page.margin.topDp
+      val nextObjs = curObjs.copy(
+        pdfHighlights = curObjs.pdfHighlights + imported.highlights.map { h ->
+          h.copy(rectLeftDp = h.rectLeftDp + ox, rectTopDp = h.rectTopDp + oy, rectRightDp = h.rectRightDp + ox, rectBottomDp = h.rectBottomDp + oy)
+        },
+        stickyNotes = curObjs.stickyNotes + imported.stickyNotes.map { sn -> sn.copy(x = sn.x + ox, y = sn.y + oy) },
+        textBoxes = curObjs.textBoxes + imported.textBoxes.map { tb -> tb.copy(x = tb.x + ox, y = tb.y + oy) },
+      )
+      updateAndPersistObjects(page.id, nextObjs)
+      reportStatus("PDF注釈 ${total}件（ハイライト/付箋/テキスト）を取り込みました")
+    }
+  }
+
+  fun mergeExternalPdfIntoNotebook(context: Context, uri: Uri) {
+    val st = _uiState.value
+    val meta = st.meta ?: return
+    viewModelScope.launch {
+      val extPdfName = "merge_src_${System.currentTimeMillis()}.pdf"
+      val extFile = repository.getPdfSourceFile(notebookId, extPdfName)
+      withContext(Dispatchers.IO) {
+        context.contentResolver.openInputStream(uri)?.use { inp ->
+          extFile.outputStream().use { out -> inp.copyTo(out) }
+        }
+      }
+      if (!extFile.exists() || extFile.length() == 0L) {
+        reportStatus("結合するPDFを読み込めませんでした")
+        return@launch
+      }
+      val basePdf = repository.getPdfFile(notebookId)
+      val addedPages = withContext(Dispatchers.IO) {
+        val count = ParcelFileDescriptor.open(extFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+          PdfRenderer(pfd).use { r -> r.pageCount }
+        }
+        val outList = mutableListOf<PageMeta>()
+        for (i in 0 until count) {
+          outList += PageMeta(
+            pdfPageIndex = i,
+            pdfSourceFileName = extPdfName,
+            widthDp = PageMeta.DEFAULT_PAGE_WIDTH_DP,
+            heightDp = PageMeta.DEFAULT_PAGE_HEIGHT_DP,
+          )
+        }
+        if (basePdf.exists() && basePdf.length() > 0L) {
+          val mergedTmp = File(extFile.parentFile, "merged_tmp_${System.currentTimeMillis()}.pdf")
+          PdfAdvancedHelper.mergePdfFiles(listOf(basePdf, extFile), mergedTmp)
+          if (mergedTmp.exists() && mergedTmp.length() > 0L) {
+            mergedTmp.copyTo(basePdf, overwrite = true)
+            mergedTmp.delete()
+          }
+        }
+        outList
+      }
+      if (addedPages.isEmpty()) {
+        reportStatus("結合PDFにページがありませんでした")
+        return@launch
+      }
+      val nextPages = st.pages + addedPages
+      _uiState.update { it.copy(pages = nextPages, statusMessage = "PDF ${addedPages.size}ページを結合追加しました") }
+      persistDocument()
+    }
+  }
+
+  fun extractPagesToPdf(
+    context: Context,
+    oneBasedPages: List<Int>,
+    outputStream: OutputStream,
+    onDone: (Boolean) -> Unit = {},
+  ) {
+    val st = _uiState.value
+    val meta = st.meta ?: return onDone(false)
+    val curPage = st.currentPage ?: return onDone(false)
+    viewModelScope.launch {
+      val resolved = PdfHelper.resolvePagePdfSource(context, repository, notebookId, curPage, st.pageObjects)
+      if (resolved == null) {
+        reportStatus("元PDFが見つからないため通常PDF書き出しをご利用ください")
+        onDone(false)
+        return@launch
+      }
+      val tmpOut = File(context.cacheDir, "extract_${System.currentTimeMillis()}.pdf")
+      val extracted = try {
+        val n = PdfAdvancedHelper.extractPdfPages(resolved.first, oneBasedPages, tmpOut)
+        if (n > 0 && tmpOut.exists()) {
+          withContext(Dispatchers.IO) { tmpOut.inputStream().use { it.copyTo(outputStream) } }
+        }
+        n
+      } finally {
+        tmpOut.delete()
+      }
+      if (extracted > 0) {
+        reportStatus("${extracted}ページを抽出PDFとして保存しました")
+        onDone(true)
+      } else {
+        reportStatus("指定ページの抽出に失敗しました")
+        onDone(false)
+      }
+    }
+  }
+
+  fun addPdfHighlight(
+    leftDp: Float,
+    topDp: Float,
+    rightDp: Float,
+    bottomDp: Float,
+    style: PdfHighlightStyle = PdfHighlightStyle.HIGHLIGHT,
+    colorHex: Long = 0x80FFF176L,
+    extractedText: String = "",
+  ) {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    val hl = PdfHighlightItem(
+      rectLeftDp = leftDp,
+      rectTopDp = topDp,
+      rectRightDp = rightDp,
+      rectBottomDp = bottomDp,
+      colorHex = colorHex,
+      style = style,
+      extractedText = extractedText,
+    )
+    updateAndPersistObjects(page.id, st.pageObjects.copy(pdfHighlights = st.pageObjects.pdfHighlights + hl))
+  }
+
+  fun openPdfHighlightPopup(item: PdfHighlightItem) {
+    _uiState.update { it.copy(activePdfHighlightPopup = item) }
+  }
+
+  fun dismissPdfHighlightPopup() {
+    _uiState.update { it.copy(activePdfHighlightPopup = null) }
+  }
+
+  fun deletePdfHighlight(id: String) {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    val next = st.pageObjects.copy(pdfHighlights = st.pageObjects.pdfHighlights.filterNot { it.id == id })
+    _uiState.update { it.copy(activePdfHighlightPopup = null) }
+    updateAndPersistObjects(page.id, next)
+  }
+
+  fun lookupOrTranslateHighlight(item: PdfHighlightItem, mode: String) {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    val src = item.extractedText.ifBlank { "選択箇所 (${item.rectLeftDp.toInt()}, ${item.rectTopDp.toInt()})" }
+    if (mode == "MINDMAP") {
+      addMindMapNode(
+        title = src.take(28),
+        excerpt = src,
+        pageIndex = st.currentPageIndex,
+        parentId = null,
+        sourceWorldY = item.rectTopDp,
+      )
+      _uiState.update { it.copy(activePdfHighlightPopup = null, showMindMapPanel = true, statusMessage = "マインドマップへ抜粋しました") }
+      return
+    }
+    viewModelScope.launch {
+      _uiState.update { it.copy(aiBusy = true) }
+      val prompt = when (mode) {
+        "DICT" -> "次の英単語・表現を学習辞書形式で解説（品詞・発音ヒント・意味・例文1つ）してください:\n$src"
+        "ASK" -> "次の学術記述を初学者にもわかるように要点解説してください:\n$src"
+        else -> "次の文を自然な日本語に翻訳してください:\n$src"
+      }
+      GeminiApiClient.generateText(st.settings.geminiApiKey, st.settings.geminiModel, prompt)
+        .onSuccess { reply ->
+          val updatedHl = item.copy(
+            translatedText = if (mode == "TRANSLATE") reply else item.translatedText,
+            dictionaryNote = if (mode != "TRANSLATE") reply else item.dictionaryNote,
+          )
+          val curObjs = _uiState.value.pageObjects
+          val nextObjs = curObjs.copy(pdfHighlights = curObjs.pdfHighlights.map { if (it.id == item.id) updatedHl else it })
+          _uiState.update { it.copy(aiBusy = false, activePdfHighlightPopup = updatedHl) }
+          updateAndPersistObjects(page.id, nextObjs)
+        }.onFailure { err ->
+          _uiState.update { it.copy(aiBusy = false, statusMessage = err.message) }
+        }
+    }
+  }
+
+  fun createReferenceLinkFromHighlightOrSelection(label: String, excerpt: String) {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    val worldY = st.activePdfHighlightPopup?.rectTopDp
+      ?: st.selectedStrokeBoundsWorld?.top
+      ?: 120f
+    val link = PdfReferenceLink(
+      label = label.ifBlank { excerpt.take(20).ifBlank { "PDF参照" } },
+      sourcePageIndex = st.currentPageIndex,
+      sourceWorldY = worldY,
+      excerptText = excerpt,
+    )
+    updateAndPersistObjects(page.id, st.pageObjects.copy(referenceLinks = st.pageObjects.referenceLinks + link))
+    _uiState.update {
+      it.copy(
+        activePdfHighlightPopup = null,
+        showPopupMiniNote = true,
+        popupMiniNoteText = buildString {
+          appendLine("[参照: p.${st.currentPageIndex + 1} ${link.label}]")
+          if (excerpt.isNotBlank()) appendLine(excerpt)
+        },
+        statusMessage = "参照リンク付きポップアップメモを作成しました",
+      )
+    }
+  }
+
+  fun openReferencePreview(link: PdfReferenceLink) {
+    _uiState.update { it.copy(activeReferencePreview = link) }
+  }
+
+  fun dismissReferencePreview() {
+    _uiState.update { it.copy(activeReferencePreview = null) }
+  }
+
+  fun jumpToReferenceLink(link: PdfReferenceLink) {
+    _uiState.update { it.copy(activeReferencePreview = null) }
+    selectPage(link.sourcePageIndex, forceReload = false)
+    reportStatus("参照元 p.${link.sourcePageIndex + 1} へジャンプしました")
+  }
+
+  fun handleActionEntityTap(context: Context, entity: DetectedActionEntity) {
+    val intent = when (entity.type) {
+      ActionEntityType.URL -> Intent(Intent.ACTION_VIEW, Uri.parse(entity.normalizedValue))
+      ActionEntityType.EMAIL -> Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${entity.normalizedValue}"))
+      ActionEntityType.PHONE -> Intent(Intent.ACTION_DIAL, Uri.parse("tel:${entity.normalizedValue}"))
+      ActionEntityType.CALENDAR_EVENT -> Intent(Intent.ACTION_INSERT).apply {
+        data = CalendarContract.Events.CONTENT_URI
+        putExtra(CalendarContract.Events.TITLE, entity.matchedText)
+        entity.eventStartMillis?.let { start ->
+          putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, start)
+          putExtra(CalendarContract.EXTRA_EVENT_END_TIME, start + 3_600_000L)
+        }
+      }
+      ActionEntityType.MAP_ADDRESS -> Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=${Uri.encode(entity.normalizedValue)}"))
+    }.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+    runCatching { context.startActivity(intent) }
+      .onFailure { reportStatus("対応アプリを起動できませんでした: ${entity.matchedText}") }
+  }
+
+  fun toggleTranslationOverlayVisible() {
+    _uiState.update {
+      val next = !it.showTranslationOverlay
+      it.copy(
+        showTranslationOverlay = next,
+        statusMessage = if (next) "日本語翻訳オーバーレイを表示中" else "原文表示へ切り替えました",
+      )
+    }
+  }
+
+  fun translateCurrentPdfPageOverlay() = translatePdfPagesInternal(allPages = false)
+  fun translateAllPdfPagesOverlay() = translatePdfPagesInternal(allPages = true)
+
+  private fun translatePdfPagesInternal(allPages: Boolean) {
+    val st = _uiState.value
+    val meta = st.meta ?: return
+    val indices = if (allPages) st.pages.indices.toList() else listOf(st.currentPageIndex)
+    viewModelScope.launch {
+      _uiState.update { it.copy(isTranslatingPage = true, statusMessage = "PDFテキストを抽出・翻訳中...") }
+      var translatedPages = 0
+      for (idx in indices) {
+        val page = st.pages.getOrNull(idx) ?: continue
+        val pageObjs = if (idx == st.currentPageIndex) st.pageObjects else repository.loadPageObjects(notebookId, page.id)
+        val resolved = PdfHelper.resolvePagePdfSource(null, repository, notebookId, page, pageObjs) ?: continue
+        val paragraphs = PdfDirectTextEditor.extractParagraphs(resolved.first, resolved.second)
+        if (paragraphs.isEmpty()) continue
+        val combined = paragraphs.take(12).mapIndexed { i, p -> "[#${i + 1}] ${p.text.trim()}" }.joinToString("\n")
+        val aiRes = GeminiApiClient.generateText(
+          apiKey = st.settings.geminiApiKey,
+          model = st.settings.geminiModel,
+          prompt = "以下のPDF段落 [#1], [#2]... をそれぞれ簡潔な日本語に翻訳し、必ず同じ `[#番号] 訳文` 形式で返してください:\n$combined",
+        )
+        val rawReply = aiRes.getOrNull() ?: continue
+        val map = mutableMapOf<Int, String>()
+        Regex("""\[#(\d+)]\s*(.+)""").findAll(rawReply).forEach { m ->
+          val num = m.groupValues[1].toIntOrNull() ?: return@forEach
+          map[num] = m.groupValues[2].trim()
+        }
+        val overlays = paragraphs.take(12).mapIndexedNotNull { i, p ->
+          val ja = map[i + 1] ?: return@mapIndexedNotNull null
+          val sx = page.effectiveWidthDp / p.pageWidthPt.coerceAtLeast(1f)
+          val sy = page.effectiveHeightDp / p.pageHeightPt.coerceAtLeast(1f)
+          PdfTranslationOverlayItem(
+            leftDp = page.margin.leftDp + p.leftPt * sx,
+            topDp = page.margin.topDp + p.topPt * sy,
+            widthDp = ((p.rightPt - p.leftPt) * sx).coerceIn(100f, page.effectiveWidthDp * 0.9f),
+            heightDp = ((p.bottomPt - p.topPt) * sy).coerceAtLeast(28f),
+            originalText = p.text,
+            translatedText = ja,
+          )
+        }
+        if (overlays.isNotEmpty()) {
+          mutatePageObjectsForPage(idx, persist = true) { objs -> objs.copy(pageTranslations = overlays) }
+          translatedPages++
+        }
+      }
+      _uiState.update {
+        it.copy(
+          isTranslatingPage = false,
+          showTranslationOverlay = true,
+          statusMessage = if (translatedPages > 0) "${translatedPages}ページのPDF訳文オーバーレイを生成しました" else "翻訳対象のテキストPDF段落が見つかりませんでした",
+        )
+      }
+    }
+  }
+
+  fun openImageCrop(imageId: String) {
+    _uiState.update { it.copy(croppingImageId = imageId) }
+  }
+
+  fun dismissImageCrop() {
+    _uiState.update { it.copy(croppingImageId = null) }
+  }
+
+  fun applyImageCrop(imageId: String, polygon: List<NormalizedPoint>) {
+    val pageId = _uiState.value.currentPage?.id ?: return
+    val next = _uiState.value.pageObjects.copy(
+      images = _uiState.value.pageObjects.images.map { img ->
+        if (img.id == imageId) img.copy(cropPolygon = polygon) else img
+      },
+    )
+    _uiState.update { it.copy(croppingImageId = null) }
+    updateAndPersistObjects(pageId, next)
+    reportStatus("画像を切り抜きました")
+  }
+
+  fun resetImageCrop(imageId: String) = applyImageCrop(imageId, emptyList())
+
+  fun ocrImageToTextBoxOrClipboard(context: Context, imageId: String) {
+    val st = _uiState.value
+    val img = st.pageObjects.images.firstOrNull { it.id == imageId } ?: return
+    val file = repository.resolveMediaFile(notebookId, img.fileName)
+    if (!file.exists()) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(aiBusy = true) }
+      val bmp = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(file.absolutePath) }
+      if (bmp == null) {
+        _uiState.update { it.copy(aiBusy = false, statusMessage = "画像のデコードに失敗しました") }
+        return@launch
+      }
+      val res = try {
+        GeminiApiClient.analyzePageImage(
+          apiKey = st.settings.geminiApiKey,
+          model = st.settings.geminiModel,
+          bitmap = bmp,
+          instruction = "画像内の文字を正確に文字起こししてテキストのみ出力してください。",
+        )
+      } finally {
+        bmp.recycle()
+      }
+      res.onSuccess { extracted ->
+        val clean = extracted.trim()
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("MyNote Image OCR", clean))
+        addTextBox(clean, Offset(img.x + 20f, img.y + img.heightDp + 24f))
+        _uiState.update { it.copy(aiBusy = false, statusMessage = "画像内テキストをOCRコピー＆テキスト貼付しました") }
+      }.onFailure { err ->
+        _uiState.update { it.copy(aiBusy = false, statusMessage = err.message) }
+      }
+    }
+  }
+
+  fun snipPdfRegionToClipboard(context: Context) = copyLassoAsPngToClipboard(context)
+
+  fun copyLassoAsPngToClipboard(context: Context) {
+    val st = _uiState.value
+    val meta = st.meta ?: return
+    val page = st.currentPage ?: return
+    val bounds = st.selectedStrokeBoundsWorld ?: return
+    viewModelScope.launch {
+      val bmp = PdfHelper.renderRegionToBitmap(repository, notebookId, meta, page, bounds)
+      val uri = withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "clip_png").apply { mkdirs() }
+        val outFile = File(dir, "snip_${System.currentTimeMillis()}.png")
+        outFile.outputStream().use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 96, out) }
+        bmp.recycle()
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+      }
+      val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+      cm?.setPrimaryClip(ClipData.newUri(context.contentResolver, "MyNote Clip", uri))
+      reportStatus("選択範囲のPNG画像をクリップボードへコピーしました")
+    }
+  }
+
+  fun toggleFreeMediaSheet() {
+    _uiState.update { it.copy(showFreeMediaSheet = !it.showFreeMediaSheet) }
+  }
+
+  fun insertImageBytesToCurrentPage(bytes: ByteArray, caption: String = "") {
+    val st = _uiState.value
+    val pageId = st.currentPage?.id ?: return
+    viewModelScope.launch {
+      val fileName = "media_${System.currentTimeMillis()}.png"
+      val file = repository.getMediaFile(notebookId, fileName)
+      val dims = withContext(Dispatchers.IO) {
+        file.outputStream().use { it.write(bytes) }
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+        if (opts.outWidth > 0 && opts.outHeight > 0) {
+          val w = 280f
+          val h = (w * opts.outHeight / opts.outWidth).coerceIn(100f, 520f)
+          w to h
+        } else 260f to 180f
+      }
+      val img = ImageItem(
+        fileName = fileName,
+        x = 120f,
+        y = 140f,
+        widthDp = dims.first,
+        heightDp = dims.second,
+        caption = caption,
+      )
+      _uiState.update { it.copy(showFreeMediaSheet = false) }
+      updateAndPersistObjects(_uiState.value.currentPage?.id ?: pageId, _uiState.value.pageObjects.copy(images = _uiState.value.pageObjects.images + img), selectObjectId = img.id)
+      reportStatus("フリー素材をページへ挿入しました")
+    }
+  }
+
+  fun saveMediaApiKey(provider: String, key: String) {
+    val clean = key.trim()
+    updateSettingsInline {
+      when (provider.uppercase(Locale.ROOT)) {
+        "GIPHY" -> it.copy(mediaSearchGiphyKey = clean)
+        "UNSPLASH" -> it.copy(mediaSearchUnsplashKey = clean)
+        "PIXABAY" -> it.copy(mediaSearchPixabayKey = clean)
+        "PEXELS" -> it.copy(mediaSearchPexelsKey = clean)
+        else -> it
+      }
+    }
+    reportStatus("$provider APIキーを保存しました")
+  }
+
+  fun openImmersiveReader() {
+    val st = _uiState.value
+    val meta = st.meta ?: return
+    val page = st.currentPage ?: return
+    viewModelScope.launch {
+      val lines = mutableListOf<String>()
+      st.pageObjects.pageTranslations.forEach { if (it.translatedText.isNotBlank()) lines += it.translatedText }
+      st.pageObjects.textBoxes.forEach { if (it.text.isNotBlank()) lines += it.text }
+      st.pageObjects.stickyNotes.forEach { if (it.body.isNotBlank()) lines += "${it.title}: ${it.body}" }
+      val resolved = PdfHelper.resolvePagePdfSource(null, repository, notebookId, page, st.pageObjects)
+      if (resolved != null) {
+        PdfDirectTextEditor.extractParagraphs(resolved.first, resolved.second).forEach { p ->
+          if (p.text.isNotBlank()) lines += p.text.trim()
+        }
+      }
+      if (lines.isEmpty()) {
+        val strokes = st.layerStrokes.values.flatten()
+        if (strokes.isNotEmpty()) {
+          val ocr = HandwritingRecognizer.recognizeStrokes(strokes, "ja").getOrNull().orEmpty().trim()
+          if (ocr.isNotBlank()) lines += ocr
+        }
+      }
+      if (lines.isEmpty()) {
+        lines += "このページには読み上げ可能なテキストがありません。"
+      }
+      immersiveReaderManager.openWithLines(lines)
+    }
+  }
+
+  fun immersivePlayPause() = immersiveReaderManager.playPause()
+  fun immersivePrev() = immersiveReaderManager.prevLine()
+  fun immersiveNext() = immersiveReaderManager.nextLine()
+  fun immersiveSelectLine(index: Int) = immersiveReaderManager.speakLine(index)
+  fun immersiveSetRate(rate: Float) = immersiveReaderManager.setSpeechRate(rate)
+  fun closeImmersiveReader() = immersiveReaderManager.close()
+
+  fun setEraserFilter(filter: EraserFilter) {
+    _uiState.update { it.copy(eraserFilter = filter, activeTool = EditorTool.ERASER) }
+  }
+
+  fun setLassoFilter(filter: LassoFilter) {
+    _uiState.update { it.copy(lassoFilter = filter, activeTool = EditorTool.LASSO) }
+  }
+
+  fun toggleEraserPressureSensitive() {
+    val next = !_uiState.value.settings.pressureEraseEnabled
+    updateSettingsInline { it.copy(pressureEraseEnabled = next) }
+    reportStatus(if (next) "筆圧連動消しゴムを有効にしました" else "固定サイズ消しゴムにしました")
+  }
+
+  fun recolorLassoSelectionWithActivePen() {
+    val st = _uiState.value
+    val activeColor = st.currentSlot.colorHex
+    restyleSelectedStrokesToActivePen()
+    if (st.selectedObjectIds.isNotEmpty()) {
+      val pageId = st.currentPage?.id ?: return
+      val nextShapes = st.pageObjects.shapes.map { s ->
+        if (s.id in st.selectedObjectIds) s.copy(strokeColorHex = activeColor) else s
+      }
+      val nextText = st.pageObjects.textBoxes.map { tb ->
+        if (tb.id in st.selectedObjectIds) tb.copy(textColorHex = activeColor) else tb
+      }
+      updateAndPersistObjects(pageId, st.pageObjects.copy(shapes = nextShapes, textBoxes = nextText))
+    }
+  }
+
+  fun eyedropperPickFromStrokeAt(worldPos: Offset): Boolean {
+    val st = _uiState.value
+    val pt = MutableVec(worldPos.x, worldPos.y)
+    val hit = st.layerStrokes[st.activeLayerId].orEmpty().asReversed().firstOrNull { ts ->
+      ts.stroke.shape.intersects(pt, AffineTransform.IDENTITY)
+    } ?: return false
+    val b = hit.stroke.brush
+    val familyTool = when (b.family) {
+      StockBrushes.pressurePen() -> PenToolType.FOUNTAIN_PEN
+      StockBrushes.highlighter() -> PenToolType.HIGHLIGHTER
+      StockBrushes.dashedLine() -> PenToolType.DASHED_PEN
+      else -> PenToolType.BALLPOINT
+    }
+    val argbLong = b.composeColor.toArgb().toLong() and 0xFFFFFFFFL
+    updateSelectedPenSlot(
+      toolType = familyTool,
+      colorHex = (0xFFL shl 24) or (argbLong and 0xFFFFFFL),
+      sizeDp = b.size,
+      alpha = b.composeColor.alpha.coerceIn(0.05f, 1f),
+    )
+    reportStatus("ブラシ設定（${familyTool.displayName} / 太さ${b.size.toInt()}dp）をスポイト抽出しました")
+    return true
+  }
+
+  fun groupLassoSelection() {
+    val st = _uiState.value
+    val pageId = st.currentPage?.id ?: return
+    if (st.selectedStrokeIndices.isEmpty() && st.selectedObjectIds.isEmpty()) return
+    val newGroupId = "grp_${UUID.randomUUID()}"
+    val strokes = st.layerStrokes[st.activeLayerId].orEmpty()
+    val updatedStrokes = strokes.mapIndexed { idx, ts ->
+      if (idx in st.selectedStrokeIndices) ts.copy(groupId = newGroupId) else ts
+    }
+    val objs = st.pageObjects
+    val updatedObjs = objs.copy(
+      shapes = objs.shapes.map { if (it.id in st.selectedObjectIds) it.copy(groupId = newGroupId) else it },
+      images = objs.images.map { if (it.id in st.selectedObjectIds) it.copy(groupId = newGroupId) else it },
+      textBoxes = objs.textBoxes.map { if (it.id in st.selectedObjectIds) it.copy(groupId = newGroupId) else it },
+      stickyNotes = objs.stickyNotes.map { if (it.id in st.selectedObjectIds) it.copy(groupId = newGroupId) else it },
+      tables = objs.tables.map { if (it.id in st.selectedObjectIds) it.copy(groupId = newGroupId) else it },
+      tapes = objs.tapes.map { if (it.id in st.selectedObjectIds) it.copy(groupId = newGroupId) else it },
+    )
+    _uiState.update { cur ->
+      val nextMap = cur.layerStrokes + (st.activeLayerId to updatedStrokes)
+      cur.copy(layerStrokes = nextMap, stripLayerStrokes = cur.stripLayerStrokes + (pageId to nextMap))
+    }
+    persistLayer(pageId, st.activeLayerId, updatedStrokes)
+    updateAndPersistObjects(pageId, updatedObjs)
+    reportStatus("選択要素をグループ化しました")
+  }
+
+  fun groupSingleObjectWithNearby(kind: CanvasObjectKind, id: String) {
+    val st = _uiState.value
+    val pageId = st.currentPage?.id ?: return
+    val objs = st.pageObjects
+    val grpId = "grp_${UUID.randomUUID()}"
+    val next = when (kind) {
+      CanvasObjectKind.IMAGE -> objs.copy(images = objs.images.map { if (it.id == id) it.copy(groupId = grpId) else it })
+      CanvasObjectKind.SHAPE -> objs.copy(shapes = objs.shapes.map { if (it.id == id) it.copy(groupId = grpId) else it })
+      CanvasObjectKind.TEXT_BOX -> objs.copy(textBoxes = objs.textBoxes.map { if (it.id == id) it.copy(groupId = grpId) else it })
+      CanvasObjectKind.STICKY_NOTE -> objs.copy(stickyNotes = objs.stickyNotes.map { if (it.id == id) it.copy(groupId = grpId) else it })
+      CanvasObjectKind.TABLE -> objs.copy(tables = objs.tables.map { if (it.id == id) it.copy(groupId = grpId) else it })
+      CanvasObjectKind.TAPE -> objs.copy(tapes = objs.tapes.map { if (it.id == id) it.copy(groupId = grpId) else it })
+    }
+    updateAndPersistObjects(pageId, next)
+    reportStatus("グループ属性を付与しました")
+  }
+
+  fun toggleAnchorInkToImage(imageId: String) {
+    val st = _uiState.value
+    val pageId = st.currentPage?.id ?: return
+    val img = st.pageObjects.images.firstOrNull { it.id == imageId } ?: return
+    val strokes = st.layerStrokes[st.activeLayerId].orEmpty()
+    val hasExisting = strokes.any { it.anchorImageId == imageId }
+    var count = 0
+    val nextStrokes = strokes.map { ts ->
+      if (hasExisting) {
+        if (ts.anchorImageId == imageId) {
+          count++
+          ts.copy(anchorImageId = null)
+        } else ts
+      } else {
+        val box = ts.stroke.shape.computeBoundingBox()
+        val overlaps = box != null &&
+          box.xMax >= img.x && box.xMin <= img.x + img.widthDp &&
+          box.yMax >= img.y && box.yMin <= img.y + img.heightDp
+        if (overlaps) {
+          count++
+          ts.copy(anchorImageId = imageId)
+        } else ts
+      }
+    }
+    if (count == 0) {
+      reportStatus("画像上に重なる手書きが見つかりませんでした")
+      return
+    }
+    _uiState.update { cur ->
+      val nextMap = cur.layerStrokes + (st.activeLayerId to nextStrokes)
+      cur.copy(layerStrokes = nextMap, stripLayerStrokes = cur.stripLayerStrokes + (pageId to nextMap))
+    }
+    persistLayer(pageId, st.activeLayerId, nextStrokes)
+    pushCurrentPageSnapshot()
+    reportStatus(if (hasExisting) "画像との手書き連動を解除しました" else "画像上の手書き${count}画を紐付けました")
+  }
+
+  fun openAlignSheet() {
+    _uiState.update { it.copy(showAlignSheet = true) }
+  }
+
+  fun dismissAlignSheet() {
+    _uiState.update { it.copy(showAlignSheet = false) }
+  }
+
+  fun alignPageObjects(mode: ObjectAlignMode) {
+    val st = _uiState.value
+    val pageId = st.currentPage?.id ?: return
+    val bounds = ObjectLayoutHelper.collectBounds(st.pageObjects, targetIds = st.selectedObjectIds)
+    val deltas = ObjectLayoutHelper.computeAlignDeltas(bounds, mode)
+    if (deltas.isEmpty()) {
+      reportStatus("整列には2つ以上（均等配置は3つ以上）のオブジェクトが必要です")
+      return
+    }
+    val next = ObjectLayoutHelper.applyDeltas(st.pageObjects, deltas)
+    _uiState.update { it.copy(showAlignSheet = false) }
+    updateAndPersistObjects(pageId, next)
+    reportStatus("オブジェクトを${mode.label}しました")
+  }
+
+  fun flipObject(kind: CanvasObjectKind, id: String, horizontal: Boolean) {
+    val st = _uiState.value
+    val pageId = st.currentPage?.id ?: return
+    if (kind == CanvasObjectKind.SHAPE) {
+      val next = st.pageObjects.copy(
+        shapes = st.pageObjects.shapes.map { s ->
+          if (s.id == id) ObjectLayoutHelper.flipShape(s, horizontal) else s
+        },
+      )
+      updateAndPersistObjects(pageId, next)
+      reportStatus(if (horizontal) "図形を左右反転しました" else "図形を上下反転しました")
+    }
+  }
+
+  fun saveTextBoxAsDefaultStyle(tb: TextBoxItem) {
+    val style = TextBoxDefaultStyle(
+      fontSizeSp = tb.fontSizeSp,
+      textColorHex = tb.textColorHex,
+      backgroundColorHex = tb.backgroundColorHex,
+      isBold = tb.isBold,
+      textAlign = tb.textAlign,
+      isVerticalText = tb.isVerticalText,
+      isRtl = tb.isRtl,
+      lineSpacingMultiplier = tb.lineSpacingMultiplier,
+      decorationUnderline = tb.decorationUnderline,
+      underlineColorHex = tb.underlineColorHex,
+    )
+    updateSettingsInline { it.copy(textBoxDefaultStyle = style) }
+    reportStatus("現在のテキスト書式を既定スタイルとして保存しました")
+  }
+
+  fun toggleCurrentPageOrientation() {
+    val st = _uiState.value
+    val idx = st.currentPageIndex
+    val page = st.pages.getOrNull(idx) ?: return
+    val swapped = page.copy(widthDp = page.heightDp, heightDp = page.widthDp)
+    val nextPages = st.pages.toMutableList().apply { set(idx, swapped) }
+    _uiState.update { it.copy(pages = nextPages, statusMessage = "ページの縦横向きを切り替えました") }
+    persistDocument()
+  }
+
+  fun insertMultipleBlankPages(count: Int, template: PaperTemplate? = null) {
+    val safeCount = count.coerceIn(1, 50)
+    val st = _uiState.value
+    val refPage = st.currentPage
+    val newPages = List(safeCount) {
+      PageMeta(
+        widthDp = refPage?.widthDp ?: PageMeta.DEFAULT_PAGE_WIDTH_DP,
+        heightDp = refPage?.heightDp ?: PageMeta.DEFAULT_PAGE_HEIGHT_DP,
+        templateOverride = template,
+        layers = listOf(LayerMeta(name = "基本レイヤー")),
+      )
+    }
+    val insertPos = (st.currentPageIndex + 1).coerceIn(0, st.pages.size)
+    val nextPages = st.pages.toMutableList().apply { addAll(insertPos, newPages) }
+    _uiState.update { it.copy(pages = nextPages, statusMessage = "${safeCount}ページの空白ページを追加しました") }
+    persistDocument()
+  }
+
+  fun copyCurrentPageToNotebook(targetNotebookId: String) {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    viewModelScope.launch {
+      val ok = repository.copyPageToNotebook(notebookId, page.id, targetNotebookId)
+      reportStatus(if (ok) "別ノートへ現在ページをコピーしました" else "ページコピーに失敗しました")
+    }
+  }
+
+  fun transferObjectAcrossStripPages(
+    kind: CanvasObjectKind,
+    id: String,
+    targetPageIndex: Int,
+    newLocalYDp: Float,
+  ) {
+    val st = _uiState.value
+    val srcIdx = st.currentPageIndex
+    if (targetPageIndex !in st.pages.indices || targetPageIndex == srcIdx) return
+    val srcObjs = st.pageObjects
+    when (kind) {
+      CanvasObjectKind.IMAGE -> {
+        val item = srcObjs.images.firstOrNull { it.id == id } ?: return
+        mutatePageObjectsForPage(srcIdx, persist = true) { it.copy(images = it.images.filterNot { x -> x.id == id }) }
+        mutatePageObjectsForPage(targetPageIndex, persist = true) { it.copy(images = it.images + item.copy(y = newLocalYDp.coerceAtLeast(10f))) }
+      }
+      CanvasObjectKind.TEXT_BOX -> {
+        val item = srcObjs.textBoxes.firstOrNull { it.id == id } ?: return
+        mutatePageObjectsForPage(srcIdx, persist = true) { it.copy(textBoxes = it.textBoxes.filterNot { x -> x.id == id }) }
+        mutatePageObjectsForPage(targetPageIndex, persist = true) { it.copy(textBoxes = it.textBoxes + item.copy(y = newLocalYDp.coerceAtLeast(10f))) }
+      }
+      CanvasObjectKind.STICKY_NOTE -> {
+        val item = srcObjs.stickyNotes.firstOrNull { it.id == id } ?: return
+        mutatePageObjectsForPage(srcIdx, persist = true) { it.copy(stickyNotes = it.stickyNotes.filterNot { x -> x.id == id }) }
+        mutatePageObjectsForPage(targetPageIndex, persist = true) { it.copy(stickyNotes = it.stickyNotes + item.copy(y = newLocalYDp.coerceAtLeast(10f))) }
+      }
+      else -> Unit
+    }
+    reportStatus("p.${targetPageIndex + 1}へオブジェクトを移動しました")
+  }
+
+  fun generateInteractiveQuizFromCurrentPage(fromLasso: Boolean = false) {
+    val st = _uiState.value
+    val meta = st.meta ?: return
+    val page = st.currentPage ?: return
+    viewModelScope.launch {
+      _uiState.update { it.copy(aiBusy = true) }
+      val bmp = if (fromLasso && st.selectedStrokeBoundsWorld != null) {
+        PdfHelper.renderRegionToBitmap(repository, notebookId, meta, page, st.selectedStrokeBoundsWorld)
+      } else {
+        PdfHelper.renderPageToBitmap(repository, notebookId, meta, page, scalePxPerDp = 1.2f, includeTapes = false)
+      }
+      val prompt = """
+        この学習ページの内容から4択または穴埋めクイズを5問作成してください。必ずJSON配列のみで出力してください:
+        [{"question":"質問","options":["A","B","C","D"],"correctAnswer":"A","explanation":"短い解説","isFillInBlank":false}]
+      """.trimIndent()
+      val aiText = try {
+        GeminiApiClient.analyzePageImage(st.settings.geminiApiKey, st.settings.geminiModel, bmp, prompt).getOrNull()
+      } finally {
+        bmp.recycle()
+      }
+      val parsed = mutableListOf<QuizQuestion>()
+      if (!aiText.isNullOrBlank()) {
+        runCatching {
+          val clean = aiText.substringAfter("[").substringBeforeLast("]")
+          val arr = JSONArray("[$clean]")
+          for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val opts = mutableListOf<String>()
+            val optArr = o.optJSONArray("options")
+            if (optArr != null) {
+              for (j in 0 until optArr.length()) opts += optArr.optString(j)
+            }
+            parsed += QuizQuestion(
+              question = o.optString("question"),
+              options = opts,
+              correctAnswer = o.optString("correctAnswer"),
+              explanation = o.optString("explanation"),
+              isFillInBlank = o.optBoolean("isFillInBlank", opts.isEmpty()),
+            )
+          }
+        }
+      }
+      if (parsed.isEmpty()) {
+        // Offline / fallback quiz from page tapes and text boxes so interactive quiz ALWAYS works!
+        st.pageObjects.tapes.filter { it.label.isNotBlank() }.take(5).forEach { tp ->
+          parsed += QuizQuestion(
+            question = "暗記テープの位置 (${tp.x.toInt()}, ${tp.y.toInt()}) に隠されたキーワードは？",
+            options = emptyList(),
+            correctAnswer = tp.label.trim(),
+            explanation = "ページ内の暗記テープ登録項目から出題しました。",
+            isFillInBlank = true,
+          )
+        }
+        if (parsed.isEmpty()) {
+          val texts = st.pageObjects.textBoxes.mapNotNull { it.text.trim().takeIf(String::isNotEmpty) }.take(3)
+          texts.forEachIndexed { idx, txt ->
+            val words = txt.split(Regex("""\s+|、|。""")).filter { it.length >= 2 }
+            val key = words.firstOrNull() ?: "重要語句"
+            parsed += QuizQuestion(
+              question = "メモ ${idx + 1} の内容確認：「${txt.take(40)}…」のキーワードは？",
+              options = listOf(key, "該当なし", "別項目", "要復習"),
+              correctAnswer = key,
+              explanation = txt.take(80),
+              isFillInBlank = false,
+            )
+          }
+        }
+      }
+      _uiState.update {
+        it.copy(
+          aiBusy = false,
+          activeQuizQuestions = parsed,
+          showQuizDialog = true,
+        )
+      }
+    }
+  }
+
+  fun recordQuizAttempt(correctCount: Int, totalCount: Int) {
+    val st = _uiState.value
+    val rec = QuizAttemptRecord(
+      notebookId = notebookId,
+      pageIndex = st.currentPageIndex,
+      score = correctCount,
+      total = totalCount,
+    )
+    val nextHist = st.quizHistory + rec
+    _uiState.update { it.copy(quizHistory = nextHist) }
+    persistenceQueue.trySend { repository.saveQuizAttempt(rec) }
+  }
+
+  fun dismissQuizDialog() {
+    _uiState.update { it.copy(showQuizDialog = false) }
+  }
+
+  fun handleAirActionKey(keyCode: Int): Boolean {
+    val cmd = PenFeedbackManager.mapAirActionKey(keyCode) ?: return false
+    when (cmd) {
+      AirActionCommand.TOGGLE_PEN_ERASER -> {
+        val next = if (_uiState.value.activeTool == EditorTool.ERASER) EditorTool.PEN else EditorTool.ERASER
+        selectTool(next)
+      }
+      AirActionCommand.NEXT_PAGE -> {
+        val cur = _uiState.value.currentPageIndex
+        if (cur + 1 < _uiState.value.pages.size) selectPage(cur + 1)
+      }
+      AirActionCommand.PREV_PAGE -> {
+        val cur = _uiState.value.currentPageIndex
+        if (cur > 0) selectPage(cur - 1)
+      }
+      AirActionCommand.UNDO -> undo()
+      AirActionCommand.TOGGLE_LASER -> {
+        val next = if (_uiState.value.activeTool == EditorTool.LASER) EditorTool.PEN else EditorTool.LASER
+        selectTool(next)
+      }
+    }
+    return true
+  }
+
+  fun toggleFocusMode() {
+    _uiState.update {
+      val next = !it.isFocusMode
+      it.copy(
+        isFocusMode = next,
+        statusMessage = if (next) "集中フォーカスモードON（4本指タップで復帰）" else "集中フォーカスモード解除",
+      )
+    }
+  }
+
+  fun setToolbarSkin(skin: ToolbarSkin) {
+    updateSettingsInline { it.copy(toolbarSkin = skin) }
+    reportStatus("ツールバースキンを「${skin.displayName}」に変更しました")
+  }
+
+  fun toggleAutoLayerByBrush() {
+    val next = !_uiState.value.settings.autoLayerByBrush
+    updateSettingsInline { it.copy(autoLayerByBrush = next) }
+    reportStatus(if (next) "ブラシ別自動レイヤー振り分けを有効にしました" else "自動レイヤー振り分けをOFFにしました")
+  }
+
+  fun togglePenSound() {
+    val next = !_uiState.value.settings.penSoundEnabled
+    updateSettingsInline { it.copy(penSoundEnabled = next) }
+  }
+
+  fun togglePenHaptic() {
+    val next = !_uiState.value.settings.penHapticsEnabled
+    updateSettingsInline { it.copy(penHapticsEnabled = next) }
+  }
+
+  fun toggleAiWorkspacePanel(tab: AiWorkspaceTab? = null) {
+    _uiState.update { cur ->
+      val opening = if (tab != null) true else !cur.showAiWorkspacePanel
+      cur.copy(
+        showAiWorkspacePanel = opening,
+        aiWorkspaceTab = tab ?: cur.aiWorkspaceTab,
+      )
+    }
+  }
+
+  fun setAiWorkspaceTab(tab: AiWorkspaceTab) {
+    _uiState.update { it.copy(aiWorkspaceTab = tab, showAiWorkspacePanel = true) }
+  }
+
+  fun setHermesMode(mode: HermesMode) {
+    updateSettingsInline { it.copy(hermesMode = mode) }
+  }
+
+  fun toggleHermesHideSidebar() {
+    val next = !_uiState.value.settings.hermesHideDiscordSidebar
+    updateSettingsInline { it.copy(hermesHideDiscordSidebar = next) }
+  }
+
+  fun insertAiTextToCanvas(text: String, asSticky: Boolean) {
+    if (asSticky) {
+      addStickyNote("AIメモ", text, Offset(240f, 220f))
+    } else {
+      addTextBox(text, Offset(240f, 220f))
+    }
+    reportStatus(if (asSticky) "付箋として貼付しました" else "テキストボックスとして貼付しました")
+  }
+
+  fun sendSelectionToExternalAi(context: Context, providerName: String) {
+    val st = _uiState.value
+    val url = when (providerName) {
+      "ChatGPT" -> "https://chatgpt.com/"
+      "Claude" -> "https://claude.ai/"
+      "Perplexity" -> "https://www.perplexity.ai/"
+      "NotebookLM" -> "https://notebooklm.google.com/"
+      else -> "https://gemini.google.com/"
+    }
+    if (st.selectedStrokeBoundsWorld != null) {
+      copyLassoAsPngToClipboard(context)
+    }
+    runCatching {
+      context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+    }.onFailure { reportStatus("$providerName を開けませんでした") }
+  }
+
+  fun toggleAnnotationsSidebar() {
+    _uiState.update { it.copy(showAnnotationsSidebar = !it.showAnnotationsSidebar) }
+  }
+
+  fun summarizeAllHighlightsWithAi() {
+    val st = _uiState.value
+    val lines = buildList {
+      st.pages.forEachIndexed { idx, p ->
+        val objs = if (idx == st.currentPageIndex) st.pageObjects else st.stripPageObjects[p.id] ?: PageObjects()
+        objs.pdfHighlights.forEach { hl ->
+          val t = hl.extractedText.ifBlank { hl.translatedText }
+          if (t.isNotBlank()) add("p.${idx + 1} [ハイライト]: $t")
+        }
+        objs.stickyNotes.forEach { sn -> add("p.${idx + 1} [付箋]: ${sn.title} ${sn.body}") }
+        objs.tapes.filter { it.label.isNotBlank() }.forEach { tp -> add("p.${idx + 1} [テープ]: ${tp.label}") }
+      }
+    }
+    if (lines.isEmpty()) {
+      reportStatus("要約対象のハイライト・付箋がありません")
+      return
+    }
+    viewModelScope.launch {
+      _uiState.update { it.copy(aiBusy = true, showAiWorkspacePanel = true, aiWorkspaceTab = AiWorkspaceTab.API_CHAT) }
+      GeminiApiClient.generateText(
+        apiKey = st.settings.geminiApiKey,
+        model = st.settings.geminiModel,
+        prompt = "以下はこのノートの全ハイライト・付箋・暗記項目の抜粋です。全体構成と重要結論を分かりやすくまとめてください:\n${lines.take(40).joinToString("\n")}",
+      ).onSuccess { summary ->
+        _uiState.update { it.copy(aiBusy = false, aiResponseText = summary, statusMessage = "全注釈のAI要約を生成しました") }
+      }.onFailure { err ->
+        _uiState.update { it.copy(aiBusy = false, statusMessage = err.message) }
+      }
+    }
+  }
+
+  fun toggleCalculatorOverlay() {
+    _uiState.update { it.copy(showCalculatorOverlay = !it.showCalculatorOverlay) }
+  }
+
+  fun insertCalculatorResultAsTextBox(expression: String, formattedResult: String) {
+    addTextBox("$expression = $formattedResult", Offset(280f, 260f))
+    reportStatus("計算結果 ($formattedResult) を貼付しました")
+  }
+
+  fun toggleQuickAccessDrawer() {
+    val opening = !_uiState.value.showQuickAccessDrawer
+    _uiState.update { it.copy(showQuickAccessDrawer = opening) }
+    if (opening) refreshSmartAccessBundle()
+  }
+
+  fun refreshSmartAccessBundle() {
+    viewModelScope.launch {
+      val bundle = repository.collectSmartAccessBundle()
+      _uiState.update { it.copy(smartAccessBundle = bundle) }
+    }
+  }
+
   override fun onCleared() {
     deferredMetaFlushJob?.cancel()
     val docSnap = snapshotCurrentDocument()
@@ -6413,7 +7779,8 @@ class EditorViewModel(
     persistenceQueue.close()
     ambientSoundEngine.stop()
     liveSpeechTranscriber.stop()
-    audioSyncManager.release()
+    immersiveReaderManager.shutdown()
+    // audioSyncManager is shared via GlobalAudioSessionHolder so recordings continue across tab switches (C-06).
     liveMathJob?.cancel()
     pageLoadJob?.cancel()
     stripLoadJob?.cancel()

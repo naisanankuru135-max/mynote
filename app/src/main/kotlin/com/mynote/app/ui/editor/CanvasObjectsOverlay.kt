@@ -78,11 +78,15 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.mynote.app.data.ActionEntityDetector
 import com.mynote.app.data.BackgroundDecorItem
+import com.mynote.app.data.DetectedActionEntity
 import com.mynote.app.data.EditorEditLayerMode
 import com.mynote.app.data.PageMargin
 import com.mynote.app.data.PageObjects
+import com.mynote.app.data.PdfHighlightItem
 import com.mynote.app.data.PdfHyperlinkRect
+import com.mynote.app.data.PdfReferenceLink
 import com.mynote.app.data.ShapeItem
 import com.mynote.app.data.ShapeType
 import com.mynote.app.data.StickyNoteItem
@@ -225,6 +229,17 @@ fun CanvasObjectsOverlay(
   onScaleRotateLassoSelection: (Float, Float) -> Unit = { _, _ -> },
   onCopyLassoSelection: (Boolean) -> Unit = {},
   onPasteLassoSelection: () -> Unit = {},
+  hideAllAnnotations: Boolean = false,
+  onTapPdfHighlight: (PdfHighlightItem) -> Unit = {},
+  onTapReferenceLink: (PdfReferenceLink) -> Unit = {},
+  onTapActionEntity: (DetectedActionEntity) -> Unit = {},
+  onCropImage: (String) -> Unit = {},
+  onOcrImage: (String) -> Unit = {},
+  onToggleAnchorInkToImage: (String) -> Unit = {},
+  onFlipObject: (CanvasObjectKind, String, Boolean) -> Unit = { _, _, _ -> },
+  onOpenAlignSheet: () -> Unit = {},
+  onGroupObject: (CanvasObjectKind, String) -> Unit = { _, _ -> },
+  onGenerateLassoQuiz: () -> Unit = {},
 ) {
   @Suppress("UNUSED_EXPRESSION")
   resolveMediaFile
@@ -532,36 +547,106 @@ fun CanvasObjectsOverlay(
       }
     }
 
-    val allowObjectEdit = !isReadingMode && activeTool != EditorTool.PEN && activeTool != EditorTool.ERASER
-    val allowStickyExpand = activeTool != EditorTool.PEN && activeTool != EditorTool.ERASER
+    val allowObjectEdit = !isReadingMode && activeTool != EditorTool.PEN && activeTool != EditorTool.ERASER && !hideAllAnnotations
+    val allowStickyExpand = activeTool != EditorTool.PEN && activeTool != EditorTool.ERASER && !hideAllAnnotations
 
     // 3. Over-Ink Collapsible Sticky Notes (rendered above ink)
-    objects.stickyNotes.forEach { sn ->
-      StickyNoteOverlayItem(
-        item = sn,
-        camera = camera,
-        density = density,
-        canDragAndEdit = allowObjectEdit,
-        canToggleExpand = allowStickyExpand,
-        onMove = { dxDp, dyDp -> onMoveStickyNote(sn.id, dxDp, dyDp) },
-        onMoveEnd = onMoveStickyNoteEnd,
-        onToggleExpand = { onToggleStickyExpand(sn.id) },
-        onEdit = { onEditStickyNote(sn) },
-      )
-    }
+    if (!hideAllAnnotations) {
+      objects.stickyNotes.forEach { sn ->
+        StickyNoteOverlayItem(
+          item = sn,
+          camera = camera,
+          density = density,
+          canDragAndEdit = allowObjectEdit,
+          canToggleExpand = allowStickyExpand,
+          onMove = { dxDp, dyDp -> onMoveStickyNote(sn.id, dxDp, dyDp) },
+          onMoveEnd = onMoveStickyNoteEnd,
+          onToggleExpand = { onToggleStickyExpand(sn.id) },
+          onEdit = { onEditStickyNote(sn) },
+        )
+      }
 
-    // 4. Over-Ink Memorization Tapes (rendered above ink so they mask handwritten answers)
-    objects.tapes.forEach { tape ->
-      TapeOverlayItem(
-        tape = tape,
-        camera = camera,
-        density = density,
-        isEraser = activeTool == EditorTool.ERASER,
-        onTap = {
-          if (activeTool == EditorTool.ERASER) onDeleteTape(tape.id) else onToggleTapeReveal(tape.id)
-        },
-        onGrade = { remembered -> onGradeTape(tape.id, remembered) },
-      )
+      // 4. Over-Ink Memorization Tapes (rendered above ink so they mask handwritten answers)
+      objects.tapes.forEach { tape ->
+        TapeOverlayItem(
+          tape = tape,
+          camera = camera,
+          density = density,
+          isEraser = activeTool == EditorTool.ERASER,
+          onTap = {
+            if (activeTool == EditorTool.ERASER) onDeleteTape(tape.id) else onToggleTapeReveal(tape.id)
+          },
+          onGrade = { remembered -> onGradeTape(tape.id, remembered) },
+        )
+      }
+
+      // 4b. Tappable PDF Text Highlights -> dictionary/translation/quiz popover (`R4-05`)
+      if (objects.pdfHighlights.isNotEmpty() && activeTool != EditorTool.LASSO && !isReadingMode) {
+        objects.pdfHighlights.forEach { hl ->
+          val tl = camera.worldToScreenPoint(Offset(hl.rectLeftDp, hl.rectTopDp), density)
+          val wDp = ((hl.rectRightDp - hl.rectLeftDp) * camera.zoom).coerceAtLeast(18f).dp
+          val hDp = ((hl.rectBottomDp - hl.rectTopDp) * camera.zoom).coerceAtLeast(14f).dp
+          Box(
+            modifier = Modifier
+              .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
+              .size(width = wDp, height = hDp)
+              .clickable { onTapPdfHighlight(hl) },
+          )
+        }
+      }
+
+      // 4c. Tappable TextBox Action Entities (`G-11`: Dates/URLs/Phones) & Reference Links (`G-21`)
+      if (allowObjectEdit && objects.textBoxes.isNotEmpty()) {
+        objects.textBoxes.forEach { tb ->
+          val entities = ActionEntityDetector.detectAll(tb.text).take(2)
+          if (entities.isNotEmpty()) {
+            val tl = camera.worldToScreenPoint(Offset(tb.x, tb.y), density)
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+              modifier = Modifier.offset { IntOffset(tl.x.roundToInt(), (tl.y - 24f * density).roundToInt().coerceAtLeast(8)) },
+            ) {
+              entities.forEach { ent ->
+                Surface(
+                  onClick = { onTapActionEntity(ent) },
+                  shape = RoundedCornerShape(10.dp),
+                  color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
+                  shadowElevation = 2.dp,
+                ) {
+                  Text(
+                    text = "${ent.type.displayLabel}: ${ent.matchedText.take(16)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (objects.referenceLinks.isNotEmpty() && !isReadingMode) {
+        Column(
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+          modifier = Modifier.align(Alignment.TopEnd).padding(top = 72.dp, end = 10.dp),
+        ) {
+          objects.referenceLinks.take(4).forEach { refLink ->
+            Surface(
+              onClick = { onTapReferenceLink(refLink) },
+              shape = RoundedCornerShape(12.dp),
+              color = Color(0xFF1E3A8A).copy(alpha = 0.88f),
+              shadowElevation = 3.dp,
+            ) {
+              Text(
+                text = "参照: p.${refLink.sourcePageIndex + 1} ${refLink.label.take(14)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+              )
+            }
+          }
+        }
+      }
     }
 
     // 5. PDF Hyperlinks (clickable even in PEN mode via finger tap, margin-compensated for R1-20 & C-02)
@@ -680,6 +765,13 @@ fun CanvasObjectsOverlay(
           onRemoveTableCol = onRemoveTableCol,
           onDismiss = { onSelectObject(null) },
           onCreateConnector = onCreateConnector,
+          onCropImage = onCropImage,
+          onOcrImage = onOcrImage,
+          onToggleAnchorInkToImage = onToggleAnchorInkToImage,
+          onFlipHorizontal = { k, id -> onFlipObject(k, id, true) },
+          onFlipVertical = { k, id -> onFlipObject(k, id, false) },
+          onOpenAlignSheet = onOpenAlignSheet,
+          onGroupObject = onGroupObject,
         )
       }
     }
@@ -816,6 +908,9 @@ fun CanvasObjectsOverlay(
           }
           IconButton(onClick = onSaveLassoAsStamp, modifier = Modifier.size(32.dp)) {
             Icon(Icons.Default.Star, contentDescription = "マイ図形登録", modifier = Modifier.size(18.dp))
+          }
+          TextButton(onClick = onGenerateLassoQuiz) {
+            Text("クイズ", style = MaterialTheme.typography.labelSmall)
           }
           IconButton(onClick = { onCopyLassoSelection(false) }, modifier = Modifier.size(32.dp)) {
             Icon(Icons.Default.ContentCopy, contentDescription = "コピー", modifier = Modifier.size(18.dp))
