@@ -498,7 +498,7 @@ fun DrawingSurface(
             var firstTouchScreenPos: Offset? = null
 
             while (true) {
-              val event = awaitPointerEvent(PointerEventPass.Main)
+              val event = awaitPointerEvent(PointerEventPass.Initial)
               val pressedChanges = event.changes.filter { it.pressed }
               val pressedCount = pressedChanges.size
 
