@@ -237,6 +237,8 @@ fun CanvasObjectsOverlay(
   val scale = camera.zoom * density
   val haptic = LocalHapticFeedback.current
 
+  val currentDensity by rememberUpdatedState(density)
+  val currentHaptic by rememberUpdatedState(haptic)
   val currentScale by rememberUpdatedState(scale)
   val currentCamera by rememberUpdatedState(camera)
   val currentObjects by rememberUpdatedState(objects)
@@ -305,7 +307,96 @@ fun CanvasObjectsOverlay(
 
   val currentDispatchMove by rememberUpdatedState(dispatchMove)
 
-  Box(modifier = modifier.fillMaxSize().clipToBounds()) {
+  Box(
+    modifier = modifier
+      .fillMaxSize()
+      .clipToBounds()
+      .pointerInputWithSiblingFallthrough(key1 = Unit) {
+        val touchSlop = viewConfiguration.touchSlop
+        awaitEachGesture {
+          val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+          if (currentIsReadingMode ||
+            currentEditLayerMode != EditorEditLayerMode.CONTENT ||
+            currentActiveTool == EditorTool.ERASER ||
+            currentSelectedId != null ||
+            down.type == PointerType.Stylus ||
+            down.type == PointerType.Eraser
+          ) {
+            return@awaitEachGesture
+          }
+
+          val worldDown = currentCamera.screenToWorldPoint(down.position, currentDensity)
+          val hit = CanvasObjectHitTester.hitTest(currentObjects, worldDown.x, worldDown.y)
+            ?: return@awaitEachGesture
+
+          val tool = currentActiveTool
+          val isDirectSelectTool = tool == EditorTool.PAN ||
+            tool == EditorTool.LASSO ||
+            tool == EditorTool.SHAPE ||
+            tool == EditorTool.TAPE
+          var movedDist = 0f
+          var longPressed = false
+          var dragging = false
+
+          val timedOut = withTimeoutOrNull(250L) {
+            while (true) {
+              val ev = awaitPointerEvent(PointerEventPass.Initial)
+              val pressed = ev.changes.filter { it.pressed }
+              if (pressed.size >= 2 || pressed.any { it.type != PointerType.Touch }) {
+                return@withTimeoutOrNull true
+              }
+              val main = ev.changes.firstOrNull { it.id == down.id } ?: ev.changes.firstOrNull()
+              if (main == null || !main.pressed) {
+                // Quick tap released before 250ms
+                if (isDirectSelectTool && movedDist < touchSlop &&
+                  hit.kind != CanvasObjectKind.TAPE &&
+                  hit.kind != CanvasObjectKind.STICKY_NOTE
+                ) {
+                  main?.consume()
+                  currentOnSelectObject(hit.id)
+                }
+                return@withTimeoutOrNull true
+              }
+              val d = main.positionChange()
+              movedDist += hypot(d.x, d.y)
+              if (movedDist >= touchSlop) {
+                // Moved before 250ms -> let DrawingSurface pan/draw cleanly
+                return@withTimeoutOrNull true
+              }
+            }
+          }
+
+          if (timedOut == null) {
+            val stillSingleTouch = currentEvent.changes.any {
+              it.id == down.id && it.pressed && it.type == PointerType.Touch
+            } && currentEvent.changes.count { it.pressed } == 1
+            if (stillSingleTouch) {
+              longPressed = true
+              currentHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+              currentOnLongPressSelect(hit.id)
+            }
+          }
+
+          if (longPressed) {
+            while (true) {
+              val ev = awaitPointerEvent(PointerEventPass.Initial)
+              val main = ev.changes.firstOrNull { it.id == down.id } ?: ev.changes.firstOrNull()
+              if (main == null || !main.pressed || ev.changes.count { it.pressed } >= 2) {
+                if (dragging) currentOnCommitMove()
+                break
+              }
+              val d = main.positionChange()
+              if (d != Offset.Zero) {
+                dragging = true
+                val s = currentScale.coerceAtLeast(0.1f)
+                currentDispatchMove(hit.kind, hit.id, d.x / s, d.y / s)
+              }
+              main.consume()
+            }
+          }
+        }
+      },
+  ) {
     // 0. Background Decor interactive manipulation frames (ONLY rendered when BACKGROUND mode is ON; completely locked in CONTENT mode)
     if (!isReadingMode && editLayerMode == EditorEditLayerMode.BACKGROUND) {
       objects.backgroundDecors.forEach { decor ->
@@ -443,97 +534,6 @@ fun CanvasObjectsOverlay(
 
     val allowObjectEdit = !isReadingMode && activeTool != EditorTool.PEN && activeTool != EditorTool.ERASER
     val allowStickyExpand = activeTool != EditorTool.PEN && activeTool != EditorTool.ERASER
-
-    // 2. Unified 250ms Long-Press (any tool incl. PEN) & Quick-Tap Direct Selection (PAN/LASSO/SHAPE/TAPE)
-    Box(
-      modifier = Modifier
-        .fillMaxSize()
-        .pointerInputWithSiblingFallthrough {
-          val touchSlop = viewConfiguration.touchSlop
-          awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            if (currentIsReadingMode ||
-              currentEditLayerMode != EditorEditLayerMode.CONTENT ||
-              currentActiveTool == EditorTool.ERASER ||
-              currentSelectedId != null ||
-              down.type == PointerType.Stylus ||
-              down.type == PointerType.Eraser
-            ) {
-              return@awaitEachGesture
-            }
-
-            val worldDown = currentCamera.screenToWorldPoint(down.position, density)
-            val hit = CanvasObjectHitTester.hitTest(currentObjects, worldDown.x, worldDown.y)
-              ?: return@awaitEachGesture
-
-            val tool = currentActiveTool
-            val isDirectSelectTool = tool == EditorTool.PAN ||
-              tool == EditorTool.LASSO ||
-              tool == EditorTool.SHAPE ||
-              tool == EditorTool.TAPE
-            var movedDist = 0f
-            var longPressed = false
-            var dragging = false
-
-            val timedOut = withTimeoutOrNull(250L) {
-              while (true) {
-                val ev = awaitPointerEvent(PointerEventPass.Initial)
-                val pressed = ev.changes.filter { it.pressed }
-                if (pressed.size >= 2 || pressed.any { it.type != PointerType.Touch }) {
-                  return@withTimeoutOrNull true
-                }
-                val main = ev.changes.firstOrNull { it.id == down.id } ?: ev.changes.firstOrNull()
-                if (main == null || !main.pressed) {
-                  // Quick tap released before 250ms
-                  if (isDirectSelectTool && movedDist < touchSlop &&
-                    hit.kind != CanvasObjectKind.TAPE &&
-                    hit.kind != CanvasObjectKind.STICKY_NOTE
-                  ) {
-                    main?.consume()
-                    currentOnSelectObject(hit.id)
-                  }
-                  return@withTimeoutOrNull true
-                }
-                val d = main.positionChange()
-                movedDist += hypot(d.x, d.y)
-                if (movedDist >= touchSlop) {
-                  // Moved before 250ms -> let DrawingSurface pan/draw cleanly
-                  return@withTimeoutOrNull true
-                }
-              }
-            }
-
-            if (timedOut == null) {
-              val stillSingleTouch = currentEvent.changes.any {
-                it.id == down.id && it.pressed && it.type == PointerType.Touch
-              } && currentEvent.changes.count { it.pressed } == 1
-              if (stillSingleTouch) {
-                longPressed = true
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                currentOnLongPressSelect(hit.id)
-              }
-            }
-
-            if (longPressed) {
-              while (true) {
-                val ev = awaitPointerEvent(PointerEventPass.Initial)
-                val main = ev.changes.firstOrNull { it.id == down.id } ?: ev.changes.firstOrNull()
-                if (main == null || !main.pressed || ev.changes.count { it.pressed } >= 2) {
-                  if (dragging) currentOnCommitMove()
-                  break
-                }
-                val d = main.positionChange()
-                if (d != Offset.Zero) {
-                  dragging = true
-                  val s = currentScale.coerceAtLeast(0.1f)
-                  currentDispatchMove(hit.kind, hit.id, d.x / s, d.y / s)
-                }
-                main.consume()
-              }
-            }
-          }
-        },
-    )
 
     // 3. Over-Ink Collapsible Sticky Notes (rendered above ink)
     objects.stickyNotes.forEach { sn ->

@@ -1,6 +1,8 @@
 package com.mynote.app
 
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerInputEventHandler
 import com.mynote.app.data.FileNotebookRepository
 import com.mynote.app.data.HandwritingAiEngine
 import com.mynote.app.data.ImageItem
@@ -19,12 +21,14 @@ import com.mynote.app.data.SvgRenderer
 import com.mynote.app.data.TextBoxItem
 import com.mynote.app.ui.editor.CanvasObjectHitTester
 import com.mynote.app.ui.editor.CanvasObjectKind
+import com.mynote.app.ui.editor.pointerInputWithSiblingFallthrough
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.common.PDStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -298,5 +302,20 @@ class V33FeaturesTest {
     secB.saveApiKey("drv-token-456")
     assertEquals("gem-key-123", secA.loadApiKey())
     assertEquals("drv-token-456", secB.loadApiKey())
+  }
+
+  @Test
+  fun pointerInputWithSiblingFallthroughUsesKeyOnlyForEquality() {
+    val c1 = 1
+    val c2 = 2
+    val h1 = PointerInputEventHandler { if (c1 > 0) Unit }
+    val h2 = PointerInputEventHandler { if (c2 > 0) Unit }
+    val modA = Modifier.pointerInputWithSiblingFallthrough(key1 = Unit, pointerInputEventHandler = h1)
+    val modB = Modifier.pointerInputWithSiblingFallthrough(key1 = Unit, pointerInputEventHandler = h2)
+    val modDifferentKey = Modifier.pointerInputWithSiblingFallthrough(key1 = "other", pointerInputEventHandler = h1)
+
+    assertEquals(modA, modB)
+    assertEquals(modA.hashCode(), modB.hashCode())
+    assertNotEquals(modA, modDifferentKey)
   }
 }
