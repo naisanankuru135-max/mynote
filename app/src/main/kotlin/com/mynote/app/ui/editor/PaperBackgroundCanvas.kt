@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.util.fastForEach
 import com.mynote.app.data.BackgroundDecorItem
 import com.mynote.app.data.BackgroundDecorRenderer
+import com.mynote.app.data.NormalizedPoint
 import com.mynote.app.data.NotebookMode
 import com.mynote.app.data.PageMargin
 import com.mynote.app.data.PaperGradientMath
@@ -55,6 +56,7 @@ data class StripSheetRenderItem(
   val customSectionTitles: List<String> = emptyList(),
   val backgroundDecors: List<BackgroundDecorItem> = emptyList(),
   val pdfOpacity: Float = 1f,
+  val vanishingPoints: List<NormalizedPoint> = emptyList(),
 )
 
 private val SHARED_SMART_INVERT_FILTER = ColorFilter.colorMatrix(
@@ -120,6 +122,7 @@ fun VerticalStripPaperCanvas(
         backgroundDecors = sheet.backgroundDecors,
         resolveMediaFile = resolveMediaFile,
         pdfOpacity = sheet.pdfOpacity,
+        vanishingPoints = sheet.vanishingPoints,
       )
     }
   }
@@ -154,6 +157,7 @@ fun PaperBackgroundCanvas(
   backgroundDecors: List<BackgroundDecorItem> = emptyList(),
   resolveMediaFile: ((String) -> File)? = null,
   pdfOpacity: Float = 1f,
+  vanishingPoints: List<NormalizedPoint> = emptyList(),
 ) {
   val pdfImageBitmap = remember(pdfBitmap) { pdfBitmap?.asImageBitmap() }
 
@@ -230,6 +234,7 @@ fun PaperBackgroundCanvas(
         backgroundDecors = backgroundDecors,
         resolveMediaFile = resolveMediaFile,
         pdfOpacity = pdfOpacity,
+        vanishingPoints = vanishingPoints,
       )
     }
   }
@@ -258,6 +263,7 @@ private fun DrawScope.drawSingleSheet(
   backgroundDecors: List<BackgroundDecorItem> = emptyList(),
   resolveMediaFile: ((String) -> File)? = null,
   pdfOpacity: Float = 1f,
+  vanishingPoints: List<NormalizedPoint> = emptyList(),
 ) {
   val effectiveDark = if (smartInversion) {
     !(template.isDark || paperTexture == PaperTexture.CHALKBOARD)
@@ -377,6 +383,7 @@ private fun DrawScope.drawSingleSheet(
         accentLineColor = accentLineColor,
         spacingOverrideDp = gridLineSpacingDp,
         customSectionTitles = customSectionTitles,
+        vanishingPoints = vanishingPoints,
       )
     }
   }
@@ -444,6 +451,57 @@ private fun DrawScope.drawInfinitePattern(
         }
       }
     }
+    PaperTemplate.PERSPECTIVE_1PT,
+    PaperTemplate.PERSPECTIVE_2PT,
+    PaperTemplate.PERSPECTIVE_3PT -> {
+      val vps = when (template) {
+        PaperTemplate.PERSPECTIVE_1PT -> listOf(Offset(size.width * 0.5f, size.height * 0.45f))
+        PaperTemplate.PERSPECTIVE_2PT -> listOf(
+          Offset(size.width * 0.14f, size.height * 0.46f),
+          Offset(size.width * 0.86f, size.height * 0.46f),
+        )
+        else -> listOf(
+          Offset(size.width * 0.14f, size.height * 0.42f),
+          Offset(size.width * 0.86f, size.height * 0.42f),
+          Offset(size.width * 0.5f, size.height * 0.96f),
+        )
+      }
+      drawLine(accentLineColor, Offset(0f, vps.first().y), Offset(size.width, vps.first().y), strokeWidth = strokeWidth * 1.4f)
+      val diag = kotlin.math.hypot(size.width, size.height)
+      vps.forEach { vp ->
+        drawCircle(accentLineColor, radius = 5f, center = vp)
+        for (deg in 0 until 360 step 15) {
+          val rad = Math.toRadians(deg.toDouble())
+          drawLine(
+            color = lineColor,
+            start = vp,
+            end = Offset(vp.x + diag * kotlin.math.cos(rad).toFloat(), vp.y + diag * kotlin.math.sin(rad).toFloat()),
+            strokeWidth = strokeWidth,
+          )
+        }
+      }
+    }
+    PaperTemplate.ISOMETRIC, PaperTemplate.TRIANGULAR -> {
+      val stepPx = (spacingDp * scale).coerceAtLeast(16f)
+      val dx = stepPx
+      val dy = stepPx * 0.57735f
+      var y = -size.height
+      while (y < size.height * 2f) {
+        drawLine(lineColor, Offset(0f, y), Offset(size.width, y + size.width * 0.57735f), strokeWidth = strokeWidth)
+        drawLine(lineColor, Offset(0f, y), Offset(size.width, y - size.width * 0.57735f), strokeWidth = strokeWidth)
+        if (template == PaperTemplate.TRIANGULAR) {
+          drawLine(lineColor, Offset(0f, y), Offset(size.width, y), strokeWidth = strokeWidth)
+        }
+        y += dy * 2f
+      }
+      if (template == PaperTemplate.ISOMETRIC) {
+        var x = 0f
+        while (x < size.width) {
+          drawLine(lineColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = strokeWidth)
+          x += dx * 0.866f
+        }
+      }
+    }
     PaperTemplate.BLANK -> Unit
   }
 }
@@ -458,6 +516,7 @@ private fun DrawScope.drawPagedPattern(
   accentLineColor: Color,
   spacingOverrideDp: Float = 28f,
   customSectionTitles: List<String> = emptyList(),
+  vanishingPoints: List<NormalizedPoint> = emptyList(),
 ) {
   if (template == PaperTemplate.BLANK) return
   val strokeWidth = (1f * (scale / density).coerceIn(0.6f, 1.5f))
@@ -555,6 +614,61 @@ private fun DrawScope.drawPagedPattern(
         y += step.coerceAtLeast(24f)
       }
       drawSectionLabels(customSectionTitles.ifEmpty { listOf("ToDo / タスク", "スケジュール・メモ") }, listOf(Offset(origin.x + 24f * scale, headerY + 20f * scale), Offset(splitX + 16f * scale, headerY + 20f * scale)), accentLineColor, scale)
+    }
+    PaperTemplate.PERSPECTIVE_1PT,
+    PaperTemplate.PERSPECTIVE_2PT,
+    PaperTemplate.PERSPECTIVE_3PT -> {
+      val pw = pageWidthDp * scale
+      val ph = pageHeightDp * scale
+      val defaultNormVps = when (template) {
+        PaperTemplate.PERSPECTIVE_1PT -> listOf(NormalizedPoint(0.5f, 0.44f))
+        PaperTemplate.PERSPECTIVE_2PT -> listOf(NormalizedPoint(0.14f, 0.45f), NormalizedPoint(0.86f, 0.45f))
+        else -> listOf(NormalizedPoint(0.14f, 0.40f), NormalizedPoint(0.86f, 0.40f), NormalizedPoint(0.5f, 0.94f))
+      }
+      val vps = defaultNormVps.mapIndexed { idx, defPt ->
+        val n = vanishingPoints.getOrNull(idx) ?: defPt
+        Offset(origin.x + n.x * pw, origin.y + n.y * ph)
+      }
+      clipRect(origin.x, origin.y, right, bottom) {
+        drawLine(accentLineColor, Offset(origin.x, vps.first().y), Offset(right, vps.first().y), strokeWidth = strokeWidth * 1.4f)
+        val diag = kotlin.math.hypot(pw, ph) * 1.3f
+        vps.forEach { vp ->
+          drawCircle(accentLineColor, radius = (5f * (scale / density).coerceIn(0.6f, 1.8f)), center = vp)
+          for (deg in 0 until 360 step 15) {
+            val rad = Math.toRadians(deg.toDouble())
+            drawLine(
+              color = lineColor,
+              start = vp,
+              end = Offset(vp.x + diag * kotlin.math.cos(rad).toFloat(), vp.y + diag * kotlin.math.sin(rad).toFloat()),
+              strokeWidth = strokeWidth,
+            )
+          }
+        }
+      }
+    }
+    PaperTemplate.ISOMETRIC, PaperTemplate.TRIANGULAR -> {
+      val stepPx = (step * scale).coerceAtLeast(16f)
+      val pw = pageWidthDp * scale
+      val ph = pageHeightDp * scale
+      val dy = stepPx * 0.57735f
+      clipRect(origin.x, origin.y, right, bottom) {
+        var y = origin.y - ph
+        while (y < origin.y + ph * 2f) {
+          drawLine(lineColor, Offset(origin.x, y), Offset(right, y + pw * 0.57735f), strokeWidth = strokeWidth)
+          drawLine(lineColor, Offset(origin.x, y), Offset(right, y - pw * 0.57735f), strokeWidth = strokeWidth)
+          if (template == PaperTemplate.TRIANGULAR) {
+            drawLine(lineColor, Offset(origin.x, y), Offset(right, y), strokeWidth = strokeWidth)
+          }
+          y += dy * 2f
+        }
+        if (template == PaperTemplate.ISOMETRIC) {
+          var x = origin.x
+          while (x < right) {
+            drawLine(lineColor, Offset(x, origin.y), Offset(x, bottom), strokeWidth = strokeWidth)
+            x += stepPx * 0.866f
+          }
+        }
+      }
     }
     PaperTemplate.BLANK -> Unit
   }

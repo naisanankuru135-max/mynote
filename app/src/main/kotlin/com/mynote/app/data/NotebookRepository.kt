@@ -230,6 +230,25 @@ interface NotebookRepository {
   ): NotebookMeta? = null
   suspend fun copyPageToNotebook(sourceNotebookId: String, sourcePageId: String, targetNotebookId: String): Boolean = false
   suspend fun collectSmartAccessBundle(): SmartAccessBundle = SmartAccessBundle()
+  fun getNotebookDir(notebookId: String): File = File(File(""), notebookId)
+  suspend fun listNotebooks(): List<NotebookMeta> = emptyList()
+  suspend fun loadDocument(notebookId: String): NotebookDocument? = loadNotebookDocument(notebookId)
+  suspend fun saveDocument(document: NotebookDocument) = saveNotebookDocument(document)
+  suspend fun gradeTapeReviewWithRating(notebookId: String, pageId: String, tapeId: String, rating: FsrsRating) {
+    gradeTapeReview(notebookId, pageId, tapeId, rating != FsrsRating.AGAIN)
+  }
+  suspend fun duplicateNotebook(notebookId: String, stripInternalLinks: Boolean = false): NotebookMeta? = null
+  suspend fun importCustomFont(context: Context, uri: Uri, displayNameHint: String = ""): String? = null
+  suspend fun importOfficeOrEpubAsNotebook(
+    context: Context,
+    uri: Uri,
+    title: String,
+    extensionLower: String,
+    folderId: String? = null,
+  ): NotebookMeta? = null
+  suspend fun createNotebookFromWebClip(urlString: String, folderId: String? = null): Result<NotebookMeta> =
+    Result.failure(UnsupportedOperationException())
+  suspend fun createNotebookFromMarkdown(title: String, blocks: List<DocumentBlock>, folderId: String? = null): NotebookMeta? = null
 }
 
 class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
@@ -1158,6 +1177,20 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     tapeId: String,
     remembered: Boolean,
   ) {
+    gradeTapeReviewWithRating(
+      notebookId = notebookId,
+      pageId = pageId,
+      tapeId = tapeId,
+      rating = if (remembered) FsrsRating.GOOD else FsrsRating.AGAIN,
+    )
+  }
+
+  override suspend fun gradeTapeReviewWithRating(
+    notebookId: String,
+    pageId: String,
+    tapeId: String,
+    rating: FsrsRating,
+  ) {
     withContext(Dispatchers.IO) {
       ioMutex.withLock {
         ensureRoot()
@@ -1165,7 +1198,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         if (!f.exists()) return@withLock
         val objs = runCatching { json.decodeFromString<PageObjects>(f.readText()) }.getOrNull() ?: return@withLock
         val nextTapes = objs.tapes.map { t ->
-          if (t.id == tapeId) FsrsScheduler.scheduleReview(t, remembered) else t
+          if (t.id == tapeId) FsrsScheduler.scheduleReview(t, rating) else t
         }
         atomicWrite(f, json.encodeToString(objs.copy(tapes = nextTapes)))
       }
@@ -2060,6 +2093,168 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     }
     publishIndex(createdMeta.second)
     createdMeta.first
+  }
+
+  override fun getNotebookDir(notebookId: String): File = File(notebooksDir, notebookId)
+
+  override suspend fun listNotebooks(): List<NotebookMeta> = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      ensureRoot()
+      readIndexLocked().filter { it.deletedAtMs == null }
+    }
+  }
+
+  override suspend fun duplicateNotebook(notebookId: String, stripInternalLinks: Boolean): NotebookMeta? {
+    val res = withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        val srcDir = File(notebooksDir, notebookId)
+        val srcDoc = readDocumentLocked(notebookId) ?: return@withLock null
+        val newId = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val dstDir = File(notebooksDir, newId)
+        srcDir.copyRecursively(dstDir, overwrite = true)
+
+        val cleanedBookmarks = if (stripInternalLinks) {
+          srcDoc.bookmarks.filter { it.targetNotebookId.isNullOrBlank() && it.webUrl.isNullOrBlank() }
+        } else {
+          srcDoc.bookmarks
+        }
+        val dstMeta = srcDoc.meta.copy(
+          id = newId,
+          title = if (stripInternalLinks) "${srcDoc.meta.title} (複製・リンク除去)" else "${srcDoc.meta.title} (複製)",
+          createdAtMs = now,
+          updatedAtMs = now,
+          deletedAtMs = null,
+          isLocked = false,
+        )
+        val dstDoc = srcDoc.copy(meta = dstMeta, bookmarks = cleanedBookmarks)
+        writeDocumentLocked(dstDoc)
+
+        if (stripInternalLinks) {
+          dstDoc.pages.forEach { page ->
+            val objFile = objectsFile(newId, page.id)
+            if (objFile.exists()) {
+              val objs = runCatching { json.decodeFromString<PageObjects>(objFile.readText()) }.getOrNull()
+              if (objs != null) {
+                val stripped = objs.copy(
+                  internalLinks = emptyList(),
+                  referenceLinks = emptyList(),
+                  textBoxes = objs.textBoxes.map { it.copy(linkedNotebookId = null, linkedPageIndex = null) },
+                  images = objs.images.map { it.copy(linkedNotebookId = null, linkedPageIndex = null) },
+                )
+                atomicWrite(objFile, json.encodeToString(stripped))
+              }
+            }
+          }
+        }
+        val nextIndex = readIndexLocked() + dstMeta
+        writeIndexLocked(nextIndex)
+        dstMeta to nextIndex
+      }
+    } ?: return null
+    publishIndex(res.second)
+    return res.first
+  }
+
+  override suspend fun importCustomFont(context: Context, uri: Uri, displayNameHint: String): String? = withContext(Dispatchers.IO) {
+    runCatching {
+      val dir = getFontDir()
+      val baseName = displayNameHint.ifBlank { "custom_font_${System.currentTimeMillis()}.ttf" }
+        .replace(Regex("[^A-Za-z0-9._\\-]"), "_")
+      val target = File(dir, baseName)
+      context.contentResolver.openInputStream(uri)?.use { inp ->
+        target.outputStream().use { out -> inp.copyTo(out) }
+      }
+      require(target.exists() && target.length() > 128L) { "フォントファイルが空です" }
+      val curSettings = loadSettings()
+      val updated = (curSettings.customFontPaths + target.name).distinct()
+      saveSettings(curSettings.copy(customFontPaths = updated, defaultHandwritingFontFileName = target.name))
+      target.name
+    }.getOrNull()
+  }
+
+  override suspend fun importOfficeOrEpubAsNotebook(
+    context: Context,
+    uri: Uri,
+    title: String,
+    extensionLower: String,
+    folderId: String?,
+  ): NotebookMeta? = withContext(Dispatchers.IO) {
+    val sections = context.contentResolver.openInputStream(uri)?.use { inp ->
+      OfficeAndEpubConverter.extractSectionsFromArchive(inp, extensionLower)
+    }.orEmpty()
+    if (sections.isEmpty()) return@withContext null
+    val tmpPdf = File(context.cacheDir, "office_import_${System.currentTimeMillis()}.pdf")
+    try {
+      val pages = OfficeAndEpubConverter.convertSectionsToPdf(
+        sections = sections,
+        outPdfFile = tmpPdf,
+        landscapeSlides = extensionLower.equals("pptx", ignoreCase = true),
+      )
+      if (pages <= 0 || !tmpPdf.exists()) return@withContext null
+      importPdfFileNotebook(
+        pdfFile = tmpPdf,
+        title = title.ifBlank { "インポート (${extensionLower.uppercase()})" },
+        coverColorHex = COVER_COLOR_PRESETS[4],
+        folderId = folderId,
+      )
+    } finally {
+      tmpPdf.delete()
+    }
+  }
+
+  override suspend fun createNotebookFromWebClip(urlString: String, folderId: String?): Result<NotebookMeta> {
+    val ctx = appContext ?: return Result.failure(IllegalStateException("Context 未初期化"))
+    val tmpPdf = File(ctx.cacheDir, "webclip_${System.currentTimeMillis()}.pdf")
+    return try {
+      val (article, pages) = WebClipperManager.fetchAndClipToPdf(urlString, tmpPdf).getOrElse {
+        return Result.failure(it)
+      }
+      if (pages <= 0 || !tmpPdf.exists()) return Result.failure(IllegalStateException("PDF生成に失敗しました"))
+      val meta = importPdfFileNotebook(
+        pdfFile = tmpPdf,
+        title = article.title.take(64),
+        coverColorHex = COVER_COLOR_PRESETS[5],
+        folderId = folderId,
+      ) ?: return Result.failure(IllegalStateException("ノート作成に失敗しました"))
+      val doc = loadNotebookDocument(meta.id)
+      if (doc != null) {
+        saveNotebookDocument(
+          doc.copy(
+            bookmarks = doc.bookmarks + ExcerptBookmark(
+              label = "🌐 ${article.title.take(30)}",
+              pageIndex = 0,
+              worldX = 60f,
+              worldY = 60f,
+              webUrl = article.url,
+            ),
+          ),
+        )
+      }
+      Result.success(meta)
+    } finally {
+      tmpPdf.delete()
+    }
+  }
+
+  override suspend fun createNotebookFromMarkdown(
+    title: String,
+    blocks: List<DocumentBlock>,
+    folderId: String?,
+  ): NotebookMeta {
+    val meta = createNotebook(
+      title = title.ifBlank { "Markdown インポート" },
+      mode = NotebookMode.DOCUMENT,
+      template = PaperTemplate.BLANK,
+      coverColorHex = COVER_COLOR_PRESETS[1],
+      folderId = folderId,
+    )
+    val doc = loadNotebookDocument(meta.id)
+    if (doc != null) {
+      saveNotebookDocument(doc.copy(documentBlocks = blocks))
+    }
+    return meta
   }
 
   override suspend fun copyPageToNotebook(

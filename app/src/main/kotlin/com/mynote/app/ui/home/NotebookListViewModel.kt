@@ -11,17 +11,21 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.mynote.app.data.AppSettings
+import com.mynote.app.data.AskNotesCitationResult
+import com.mynote.app.data.AudioOverviewManager
 import com.mynote.app.data.COVER_COLOR_PRESETS
 import com.mynote.app.data.CoverStyle
 import com.mynote.app.data.CsvTableStamp
 import com.mynote.app.data.CustomStamp
 import com.mynote.app.data.DailyStudyMetric
 import com.mynote.app.data.DigitalDiaryGenerator
+import com.mynote.app.data.DocumentMarkdownHelper
 import com.mynote.app.data.DriveAuthManager
 import com.mynote.app.data.DriveAuthOutcome
 import com.mynote.app.data.DriveBackupFile
 import com.mynote.app.data.DueTapeItem
 import com.mynote.app.data.FileNotebookRepository
+import com.mynote.app.data.FsrsRating
 import com.mynote.app.data.GalleryCoverPreset
 import com.mynote.app.data.GalleryPaperPreset
 import com.mynote.app.data.GalleryStickerPreset
@@ -48,6 +52,9 @@ import com.mynote.app.data.PdfExportOptions
 import com.mynote.app.data.PdfHelper
 import com.mynote.app.data.SafFolderSyncManager
 import com.mynote.app.data.SmartAccessBundle
+import com.mynote.app.data.TextBoxItem
+import com.mynote.app.data.V35AiWorkflows
+import com.mynote.app.data.WearVoiceSyncManager
 import com.mynote.app.data.WebDavConfig
 import com.mynote.app.data.WebDavSyncClient
 import com.mynote.app.widget.MyNoteHomeWidgetProvider
@@ -109,6 +116,10 @@ data class NotebookListUiState(
   val crossAiError: String? = null,
   val smartAccessBundle: SmartAccessBundle? = null,
   val isWebDavBusy: Boolean = false,
+  val isV35Busy: Boolean = false,
+  val audioOverviewScript: String = "",
+  val audioOverviewWavFile: File? = null,
+  val citationAnswer: AskNotesCitationResult? = null,
   val isLoading: Boolean = true,
   val statusMessage: String? = null,
 ) {
@@ -147,6 +158,10 @@ private data class HomeRemoteState(
   val crossAiError: String? = null,
   val smartAccessBundle: SmartAccessBundle? = null,
   val isWebDavBusy: Boolean = false,
+  val isV35Busy: Boolean = false,
+  val audioOverviewScript: String = "",
+  val audioOverviewWavFile: File? = null,
+  val citationAnswer: AskNotesCitationResult? = null,
   val isReady: Boolean = false,
   val statusMessage: String? = null,
 )
@@ -249,6 +264,10 @@ class NotebookListViewModel(
       crossAiError = rs.crossAiError,
       smartAccessBundle = rs.smartAccessBundle,
       isWebDavBusy = rs.isWebDavBusy,
+      isV35Busy = rs.isV35Busy,
+      audioOverviewScript = rs.audioOverviewScript,
+      audioOverviewWavFile = rs.audioOverviewWavFile,
+      citationAnswer = rs.citationAnswer,
       isLoading = !rs.isReady,
       statusMessage = rs.statusMessage,
     ).let { st ->
@@ -1479,6 +1498,220 @@ class NotebookListViewModel(
       }
     }
     return uri.lastPathSegment ?: "Document"
+  }
+
+  // --- v3.5 Home Actions ---
+
+  fun gradeFsrsTapeWithRating(item: DueTapeItem, rating: FsrsRating) {
+    viewModelScope.launch {
+      repository.gradeTapeReviewWithRating(item.notebookId, item.pageId, item.tape.id, rating)
+      val remaining = repository.loadDueFsrsTapes()
+      remoteState.update { it.copy(dueFsrsTapes = remaining) }
+      reportStatus("FSRS 復習評価: ${rating.label} (${rating.stabilityFactorHint})")
+    }
+  }
+
+  fun duplicateNotebook(meta: NotebookMeta, stripInternalLinks: Boolean = false) {
+    viewModelScope.launch {
+      val created = repository.duplicateNotebook(meta.id, stripInternalLinks = stripInternalLinks)
+      if (created != null) {
+        reportStatus(
+          if (stripInternalLinks) "内部リンクを除去して「${created.title}」へ複製しました"
+          else "「${created.title}」へ複製しました",
+        )
+      } else {
+        reportStatus("ノートの複製に失敗しました")
+      }
+    }
+  }
+
+  fun importOfficeOrEpub(context: Context, uri: Uri, onOpenNotebook: (String) -> Unit) {
+    val fileName = resolveFileName(context, uri)
+    val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
+    val baseTitle = fileName.substringBeforeLast('.').ifBlank { "変換インポート" }
+    val folderId = uiState.value.selectedFolderId
+    viewModelScope.launch {
+      remoteState.update { it.copy(isV35Busy = true) }
+      val meta = repository.importOfficeOrEpubAsNotebook(
+        context = context,
+        uri = uri,
+        title = baseTitle,
+        extensionLower = ext,
+        folderId = folderId,
+      )
+      remoteState.update { it.copy(isV35Busy = false) }
+      if (meta != null) {
+        reportStatus("「${meta.title}」を取り込みました")
+        onOpenNotebook(meta.id)
+      } else {
+        reportStatus("未対応または空のファイルです (.docx / .pptx / .epub 対応)")
+      }
+    }
+  }
+
+  fun importMarkdownAsNotebook(context: Context, uri: Uri, onOpenNotebook: (String) -> Unit) {
+    val fileName = resolveFileName(context, uri)
+    val fallbackTitle = fileName.substringBeforeLast('.').ifBlank { "Markdownノート" }
+    val folderId = uiState.value.selectedFolderId
+    viewModelScope.launch {
+      val raw = withContext(Dispatchers.IO) {
+        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+      }
+      val (parsedTitle, blocks) = DocumentMarkdownHelper.fromMarkdown(raw)
+      val meta = repository.createNotebookFromMarkdown(
+        title = parsedTitle?.takeIf { it.isNotBlank() } ?: fallbackTitle,
+        blocks = blocks,
+        folderId = folderId,
+      )
+      if (meta != null) {
+        reportStatus("Markdown「${meta.title}」を取り込みました")
+        onOpenNotebook(meta.id)
+      } else {
+        reportStatus("Markdown の読み込みに失敗しました")
+      }
+    }
+  }
+
+  fun clipWebUrlAsNotebook(urlString: String, onOpenNotebook: (String) -> Unit) {
+    val folderId = uiState.value.selectedFolderId
+    viewModelScope.launch {
+      remoteState.update { it.copy(isV35Busy = true) }
+      repository.createNotebookFromWebClip(urlString.trim(), folderId = folderId)
+        .onSuccess { meta ->
+          remoteState.update { it.copy(isV35Busy = false) }
+          reportStatus("Web記事「${meta.title}」をクリーンPDF化しました")
+          onOpenNotebook(meta.id)
+        }
+        .onFailure { err ->
+          remoteState.update { it.copy(isV35Busy = false) }
+          reportStatus(err.message ?: "Web記事の取得に失敗しました")
+        }
+    }
+  }
+
+  fun generateAudioOverview(context: Context, selectedNotebookIds: Set<String>) {
+    if (selectedNotebookIds.isEmpty()) {
+      reportStatus("音声化するノートを1冊以上選択してください")
+      return
+    }
+    val settings = uiState.value.settings
+    viewModelScope.launch {
+      remoteState.update { it.copy(isV35Busy = true) }
+      val pairs = withContext(Dispatchers.IO) {
+        selectedNotebookIds.mapNotNull { nbId ->
+          val doc = repository.loadNotebookDocument(nbId) ?: return@mapNotNull null
+          val body = buildString {
+            doc.pages.take(8).forEachIndexed { idx, p ->
+              val objs = repository.loadPageObjects(nbId, p.id)
+              if (p.recognizedHandwritingText.isNotBlank()) appendLine("P${idx + 1}: ${p.recognizedHandwritingText}")
+              objs.textBoxes.forEach { appendLine(it.text) }
+              objs.stickyNotes.forEach { appendLine("${it.title} ${it.body}") }
+            }
+            doc.documentBlocks.forEach { if (it.text.isNotBlank()) appendLine(it.text) }
+          }.trim()
+          doc.meta.title to body
+        }
+      }
+      val scriptRes = AudioOverviewManager.generatePodcastScript(
+        apiKey = settings.geminiApiKey,
+        model = settings.geminiModel,
+        notebookTitlesAndTexts = pairs,
+      )
+      val outWav = File(context.cacheDir, "audio_overview_${System.currentTimeMillis()}.wav")
+      val wavRes = AudioOverviewManager.synthesizeScriptToWav(
+        context = context,
+        script = scriptRes.script,
+        outWavFile = outWav,
+      )
+      remoteState.update {
+        it.copy(
+          isV35Busy = false,
+          audioOverviewScript = scriptRes.script,
+          audioOverviewWavFile = wavRes.getOrNull(),
+        )
+      }
+      reportStatus(
+        if (wavRes.isSuccess) "オーディオ概要 (${scriptRes.title}) を生成しました"
+        else "台本を生成しました（端末TTS音声生成はスキップされました）",
+      )
+    }
+  }
+
+  fun askCrossNotebooksWithCitations(question: String) {
+    val settings = uiState.value.settings
+    viewModelScope.launch {
+      remoteState.update { it.copy(isAskingCrossAi = true) }
+      V35AiWorkflows.askCrossNotebooksWithCitations(
+        apiKey = settings.geminiApiKey,
+        model = settings.geminiModel,
+        question = question,
+        repository = repository,
+      ).onSuccess { res ->
+        remoteState.update { it.copy(isAskingCrossAi = false, citationAnswer = res, crossAiAnswer = res.answer) }
+      }.onFailure { err ->
+        remoteState.update { it.copy(isAskingCrossAi = false, crossAiError = err.message) }
+      }
+    }
+  }
+
+  fun toggleWearVoiceAutoSync(enabled: Boolean) {
+    viewModelScope.launch {
+      repository.saveSettings(uiState.value.settings.copy(wearSyncAutoCreateNotebook = enabled))
+    }
+  }
+
+  fun saveFloatingMiniMemoOpacity(opacity: Float) {
+    val clamped = opacity.coerceIn(0.3f, 0.98f)
+    viewModelScope.launch {
+      repository.saveSettings(uiState.value.settings.copy(floatingMemoOpacity = clamped))
+      reportStatus("フローティングメモの透明度を ${(clamped * 100).toInt()}% に保存しました")
+    }
+  }
+
+  fun importWearVoiceAudioFile(context: Context, uri: Uri) {
+    val settings = uiState.value.settings
+    val title = resolveFileName(context, uri).substringBeforeLast('.')
+    viewModelScope.launch {
+      remoteState.update { it.copy(isV35Busy = true) }
+      WearVoiceSyncManager.ingestAudioUriFromWatch(
+        context = context,
+        repository = repository,
+        audioUri = uri,
+        title = title,
+        apiKey = settings.geminiApiKey,
+        geminiModel = settings.geminiModel,
+      ).onSuccess {
+        remoteState.update { it.copy(isV35Busy = false) }
+        reportStatus("ウォッチ音声メモを「Wear 音声メモ」ノートへ取り込みました")
+      }.onFailure { err ->
+        remoteState.update { it.copy(isV35Busy = false) }
+        reportStatus(err.message ?: "音声取込に失敗しました")
+      }
+    }
+  }
+
+  fun simulateQuickWearVoiceMemo(context: Context, title: String, transcript: String) {
+    val settings = uiState.value.settings
+    viewModelScope.launch {
+      remoteState.update { it.copy(isV35Busy = true) }
+      WearVoiceSyncManager.ingestWearMemoIntoNotebook(
+        context = context,
+        repository = repository,
+        payload = WearVoiceSyncManager.WearMemoPayload(
+          recordedAtMs = System.currentTimeMillis(),
+          title = title,
+          transcript = transcript,
+        ),
+        apiKey = settings.geminiApiKey,
+        geminiModel = settings.geminiModel,
+      ).onSuccess {
+        remoteState.update { it.copy(isV35Busy = false) }
+        reportStatus("「Wear 音声メモ」へ日時見出し付きで追記しました")
+      }.onFailure { err ->
+        remoteState.update { it.copy(isV35Busy = false) }
+        reportStatus(err.message ?: "メモ追記に失敗しました")
+      }
+    }
   }
 
   class Factory(private val repository: NotebookRepository) : ViewModelProvider.Factory {

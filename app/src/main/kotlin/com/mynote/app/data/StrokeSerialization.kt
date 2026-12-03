@@ -30,7 +30,9 @@ object StrokeSerialization {
       stroke.inputs.encode(out)
       out.toByteArray()
     }
-    val toolType = familyToToolType[stroke.brush.family] ?: PenToolType.BALLPOINT
+    val toolType = timedStroke.toolTypeOverride
+      ?: familyToToolType[stroke.brush.family]
+      ?: PenToolType.BALLPOINT
     return SerializedStroke(
       inputsBase64 = Base64.getEncoder().encodeToString(bytes),
       brushSize = stroke.brush.size,
@@ -49,7 +51,7 @@ object StrokeSerialization {
       val inputs = ByteArrayInputStream(bytes).use { input ->
         StrokeInputBatch.decode(input)
       }
-      val safeSize = record.brushSize.coerceAtLeast(0.5f)
+      val safeSize = record.brushSize.coerceAtLeast(0.1f)
       val safeEpsilon = record.epsilon.coerceIn(0.01f, safeSize)
       val brush = Brush.createWithColorLong(
         family = record.toolType.toBrushFamily(),
@@ -62,6 +64,7 @@ object StrokeSerialization {
         timestampMs = record.timestampMs,
         groupId = record.groupId,
         anchorImageId = record.anchorImageId,
+        toolTypeOverride = record.toolType,
       )
     } catch (_: Exception) {
       null

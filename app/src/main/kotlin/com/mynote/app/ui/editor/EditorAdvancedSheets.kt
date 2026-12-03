@@ -886,6 +886,7 @@ fun EditorMoreMenuSheet(
   onOpenAlignSheet: () -> Unit = {},
   onOpenQuickAccessDrawer: () -> Unit = {},
   onExtractPdfPages: () -> Unit = {},
+  onOpenV35ProHub: (String) -> Unit = {},
 ) {
   var titleEdit by remember(uiState.meta?.title) { mutableStateOf(uiState.meta?.title.orEmpty()) }
   var tagsEdit by remember(uiState.meta?.tags) { mutableStateOf(uiState.meta?.tags?.joinToString(", ").orEmpty()) }
@@ -927,6 +928,22 @@ fun EditorMoreMenuSheet(
           Text(if (isPresentationActive) "発表ミラー終了" else "外部発表ミラー")
         }
         OutlinedButton(onClick = { onDismiss(); onAddPolygonTriangle() }) { Text("自由多角形挿入") }
+      }
+
+      HorizontalDivider()
+      Text("v3.5 Pro ツール＆連携", style = MaterialTheme.typography.labelLarge)
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("graph") }) { Text("関数グラフ") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("form_sig") }) { Text("PDFフォーム・署名") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("snapshots") }) { Text("バージョン履歴") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("ask_latex") }) { Text("全ノート検索・LaTeX") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("links") }) { Text("内部リンク") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("video") }) { Text("動画講義学習") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("ink_replay") }) {
+          Text(if (uiState.inkReplayActive) "インク再生停止" else "筆順インク再生")
+        }
+        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("calendar") }) { Text("カレンダー連携") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("pro_studio") }) { Text("AIスタジオ・プロ書出し") }
       }
 
       HorizontalDivider()

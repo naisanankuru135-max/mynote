@@ -1,7 +1,9 @@
 package com.mynote.app.ui.home
 
 import android.app.Activity
+import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -53,6 +55,7 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
@@ -150,7 +153,10 @@ import com.mynote.app.data.PaperTemplate
 import com.mynote.app.data.PaperTexture
 import com.mynote.app.data.RECOMMENDED_GEMINI_MODELS
 import com.mynote.app.data.RECOMMENDED_IMAGE_GEN_MODELS
+import com.mynote.app.ui.editor.AskNotesAndLatexDialog
 import com.mynote.app.ui.editor.CrossNotebookAiSheet
+import com.mynote.app.ui.overlay.FloatingMiniMemoService
+import com.mynote.app.ui.overlay.ScreenOffMemoActivity
 import java.io.File
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -204,6 +210,11 @@ fun NotebookListScreen(
   var showCloudSyncDialog by remember { mutableStateOf(false) }
   var showAssetGallery by remember { mutableStateOf(false) }
   var showCrossAiDialog by remember { mutableStateOf(false) }
+  var showCitationAskDialog by remember { mutableStateOf(false) }
+  var showWebClipperDialog by remember { mutableStateOf(false) }
+  var showAudioOverviewDialog by remember { mutableStateOf(false) }
+  var showWearVoiceDialog by remember { mutableStateOf(false) }
+  var showScreenOffOverlayDialog by remember { mutableStateOf(false) }
   var showFsrsDialog by remember { mutableStateOf(false) }
   var showCreateFolderDialog by remember { mutableStateOf(false) }
   var showSettingsDialog by remember { mutableStateOf(false) }
@@ -328,6 +339,24 @@ fun NotebookListScreen(
     if (uri != null) {
       viewModel.importBackupZip(context, uri)
     }
+  }
+
+  val officeEpubPickerLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) viewModel.importOfficeOrEpub(context, uri, onOpenNotebook)
+  }
+
+  val markdownPickerLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) viewModel.importMarkdownAsNotebook(context, uri, onOpenNotebook)
+  }
+
+  val wearAudioPickerLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) viewModel.importWearVoiceAudioFile(context, uri)
   }
 
   val allBundleSaveLauncher = rememberLauncherForActivityResult(
@@ -882,6 +911,8 @@ fun NotebookListScreen(
                   },
                   onRestore = { viewModel.restoreFromTrash(meta.id) },
                   onDeletePermanently = { pendingPermanentDeleteTarget = meta },
+                  onDuplicateKeepLinks = { viewModel.duplicateNotebook(meta, stripInternalLinks = false) },
+                  onDuplicateStripLinks = { viewModel.duplicateNotebook(meta, stripInternalLinks = true) },
                 )
               }
             }
@@ -1039,6 +1070,22 @@ fun NotebookListScreen(
         viewModel.loadSmartAccessBundle()
         showSmartAccessSheet = true
       },
+      onImportOfficeEpub = {
+        officeEpubPickerLauncher.launch(
+          arrayOf(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "application/epub+zip",
+            "*/*",
+          ),
+        )
+      },
+      onImportMarkdown = { markdownPickerLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*")) },
+      onOpenWebClipper = { showWebClipperDialog = true },
+      onOpenAudioOverview = { showAudioOverviewDialog = true },
+      onOpenWearVoiceSync = { showWearVoiceDialog = true },
+      onOpenScreenOffOverlay = { showScreenOffOverlayDialog = true },
+      onOpenCitationAsk = { showCitationAskDialog = true },
     )
   }
 
@@ -1138,6 +1185,92 @@ fun NotebookListScreen(
       onGrade = { item, remembered -> viewModel.gradeFsrsTape(item, remembered) },
       onJumpToPage = { notebookId, pageIndex -> onOpenNotebookAtPage(notebookId, pageIndex) },
       onDismiss = { showFsrsDialog = false },
+      onGradeRating = { item, rating -> viewModel.gradeFsrsTapeWithRating(item, rating) },
+    )
+  }
+
+  if (showWebClipperDialog) {
+    WebClipperDialog(
+      isBusy = uiState.isV35Busy,
+      onClipUrl = { url ->
+        showWebClipperDialog = false
+        viewModel.clipWebUrlAsNotebook(url, onOpenNotebook)
+      },
+      onDismiss = { showWebClipperDialog = false },
+    )
+  }
+
+  if (showAudioOverviewDialog) {
+    AudioOverviewDialog(
+      notebooks = uiState.allActiveNotebooks,
+      isBusy = uiState.isV35Busy,
+      generatedScript = uiState.audioOverviewScript,
+      generatedWavFile = uiState.audioOverviewWavFile,
+      onGenerateOverview = { ids -> viewModel.generateAudioOverview(context, ids) },
+      onDismiss = { showAudioOverviewDialog = false },
+    )
+  }
+
+  if (showWearVoiceDialog) {
+    WearVoiceSyncDialog(
+      autoSyncEnabled = uiState.settings.wearSyncAutoCreateNotebook,
+      onToggleAutoSync = viewModel::toggleWearVoiceAutoSync,
+      onImportWatchAudioFile = { wearAudioPickerLauncher.launch(arrayOf("audio/*")) },
+      onSimulateQuickVoiceMemo = { title, text ->
+        showWearVoiceDialog = false
+        viewModel.simulateQuickWearVoiceMemo(context, title, text)
+      },
+      onDismiss = { showWearVoiceDialog = false },
+    )
+  }
+
+  if (showScreenOffOverlayDialog) {
+    ScreenOffAndOverlayControlDialog(
+      hasOverlayPermission = Settings.canDrawOverlays(context),
+      initialOpacity = uiState.settings.floatingMemoOpacity,
+      onSaveOpacity = viewModel::saveFloatingMiniMemoOpacity,
+      onLaunchScreenOffMemo = {
+        showScreenOffOverlayDialog = false
+        context.startActivity(
+          Intent(context, ScreenOffMemoActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          },
+        )
+      },
+      onRequestOverlayPermission = {
+        context.startActivity(
+          Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${context.packageName}"),
+          ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
+        )
+      },
+      onStartFloatingMiniMemo = {
+        showScreenOffOverlayDialog = false
+        context.startService(
+          Intent(context, FloatingMiniMemoService::class.java).apply {
+            putExtra("opacity", uiState.settings.floatingMemoOpacity)
+          },
+        )
+      },
+      onStopFloatingMiniMemo = {
+        context.stopService(Intent(context, FloatingMiniMemoService::class.java))
+      },
+      onDismiss = { showScreenOffOverlayDialog = false },
+    )
+  }
+
+  if (showCitationAskDialog) {
+    AskNotesAndLatexDialog(
+      initialLatex = "",
+      isBusy = uiState.isAskingCrossAi,
+      citationResult = uiState.citationAnswer,
+      onAskCrossNotebooks = viewModel::askCrossNotebooksWithCitations,
+      onJumpToCitation = { targetNbId, pageIdx ->
+        showCitationAskDialog = false
+        onOpenNotebookAtPage(targetNbId, pageIdx)
+      },
+      onDismiss = { showCitationAskDialog = false },
     )
   }
 
@@ -1559,6 +1692,8 @@ private fun NotebookCard(
   onMoveToTrash: () -> Unit,
   onRestore: () -> Unit,
   onDeletePermanently: () -> Unit,
+  onDuplicateKeepLinks: () -> Unit = {},
+  onDuplicateStripLinks: () -> Unit = {},
 ) {
   var menuExpanded by remember { mutableStateOf(false) }
   val dateLabel = remember(meta.updatedAtMs) {
@@ -1756,6 +1891,22 @@ private fun NotebookCard(
                     onClick = {
                       menuExpanded = false
                       onRename()
+                    },
+                  )
+                  DropdownMenuItem(
+                    text = { Text("複製（リンク保持）") },
+                    leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                    onClick = {
+                      menuExpanded = false
+                      onDuplicateKeepLinks()
+                    },
+                  )
+                  DropdownMenuItem(
+                    text = { Text("複製（リンク除去）") },
+                    leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                    onClick = {
+                      menuExpanded = false
+                      onDuplicateStripLinks()
                     },
                   )
                   DropdownMenuItem(

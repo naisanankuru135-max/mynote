@@ -1,0 +1,551 @@
+package com.mynote.app.ui.editor
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.mynote.app.data.AskNotesCitationResult
+import com.mynote.app.data.CalendarAgendaEvent
+import com.mynote.app.data.DeviceCalendarInfo
+import com.mynote.app.data.InternalLinkItem
+import com.mynote.app.data.MathGraphHelper
+import com.mynote.app.data.NormalizedPoint
+import com.mynote.app.data.NotebookMeta
+import com.mynote.app.data.NotebookSnapshotMeta
+import com.mynote.app.data.PdfFormFieldEntry
+import com.mynote.app.data.PdfFormFieldKind
+import com.mynote.app.data.PdfFormAndSignatureHelper
+import com.mynote.app.data.SignatureStamp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * C-31: 2D Mathematical Function Graph Plotter (`y = f(x)`) inserting crisp graph onto canvas.
+ */
+@Composable
+fun FunctionGraphPlotterDialog(
+  initialEquation: String = "sin(x)",
+  onInsertGraphBitmap: (Bitmap, String) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var exprInput by remember(initialEquation) { mutableStateOf(initialEquation) }
+  var xRangeText by remember { mutableStateOf("-6..6") }
+  var previewError by remember { mutableStateOf<String?>(null) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("📈 2D 関数グラフ作図 (y = f(x))", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+        Text("複数グラフはセミコロン ( ; ) で区切れます。例: x^2 - 2; sin(x) * 3", style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(
+          value = exprInput,
+          onValueChange = { exprInput = it; previewError = null },
+          label = { Text("数式 y =") },
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+          listOf("x^2", "sin(x)", "cos(x)", "2*x + 1", "sqrt(x)", "exp(-x^2)").forEach { preset ->
+            FilterChip(selected = false, onClick = { exprInput = preset }, label = { Text(preset) })
+          }
+        }
+        OutlinedTextField(
+          value = xRangeText,
+          onValueChange = { xRangeText = it },
+          label = { Text("X範囲 (最小..最大)") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        previewError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+      }
+    },
+    confirmButton = {
+      Button(onClick = {
+        val eqs = exprInput.split(";").map { it.trim() }.filter { it.isNotEmpty() }
+        if (eqs.isEmpty()) {
+          previewError = "数式を入力してください"
+          return@Button
+        }
+        val parts = xRangeText.split("..")
+        val xMin = parts.getOrNull(0)?.trim()?.toDoubleOrNull() ?: -8.0
+        val xMax = parts.getOrNull(1)?.trim()?.toDoubleOrNull()?.coerceAtLeast(xMin + 1.0) ?: 8.0
+        val bmp = MathGraphHelper.renderGraphBitmap(eqs, xMin = xMin, xMax = xMax, yMin = -6.0, yMax = 6.0)
+        onInsertGraphBitmap(bmp, eqs.joinToString("; "))
+        onDismiss()
+      }) { Text("キャンバスへ挿入") }
+    },
+    dismissButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
+  )
+}
+
+/**
+ * C-30: PDF AcroForm Interactive Editor + Reusable Transparent Vector Handwritten Signature Stamp.
+ */
+@Composable
+fun PdfFormAndSignatureDialog(
+  formFields: List<PdfFormFieldEntry>,
+  savedSignatures: List<SignatureStamp>,
+  onSaveFormValues: (Map<String, String>) -> Unit,
+  onSaveSignature: (name: String, svgContent: String) -> Unit,
+  onInsertSignatureSvg: (svgContent: String) -> Unit,
+  onDeleteSignature: (String) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val fieldDrafts = remember(formFields) {
+    mutableStateMapOf<String, String>().apply {
+      formFields.forEach { put(it.fullyQualifiedName, it.currentValue) }
+    }
+  }
+  val sigPaths = remember { mutableStateListOf<List<NormalizedPoint>>() }
+  val activeSigPts = remember { mutableStateListOf<NormalizedPoint>() }
+  var sigName by remember { mutableStateOf("マイ署名") }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("✍ PDFフォーム入力 ＆ 電子署名", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+        Text("① 保存済み透過サインスタンプ（1タップ貼付）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        if (savedSignatures.isEmpty()) {
+          Text("まだ署名スタンプがありません。下のパッドに手書きして保存できます。", style = MaterialTheme.typography.bodySmall)
+        } else {
+          savedSignatures.forEach { sig ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+              FilledTonalButton(onClick = { onInsertSignatureSvg(sig.svgContent); onDismiss() }, modifier = Modifier.weight(1f)) {
+                Text("✍ ${sig.name} を貼付")
+              }
+              TextButton(onClick = { onDeleteSignature(sig.id) }) { Text("削除") }
+            }
+          }
+        }
+
+        Surface(shape = RoundedCornerShape(10.dp), color = Color.White, modifier = Modifier.fillMaxWidth().height(120.dp).border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))) {
+          Canvas(
+            modifier = Modifier.fillMaxSize().pointerInput(Unit) {
+              detectDragGestures(
+                onDragStart = { p ->
+                  activeSigPts.clear()
+                  activeSigPts += NormalizedPoint((p.x / size.width).coerceIn(0f, 1f), (p.y / size.height).coerceIn(0f, 1f))
+                },
+                onDrag = { ch, _ ->
+                  ch.consume()
+                  activeSigPts += NormalizedPoint((ch.position.x / size.width).coerceIn(0f, 1f), (ch.position.y / size.height).coerceIn(0f, 1f))
+                },
+                onDragEnd = {
+                  if (activeSigPts.size >= 2) sigPaths += activeSigPts.toList()
+                  activeSigPts.clear()
+                },
+              )
+            },
+          ) {
+            fun drawNorm(pts: List<NormalizedPoint>) {
+              if (pts.size < 2) return
+              val path = Path().apply {
+                moveTo(pts[0].x * size.width, pts[0].y * size.height)
+                for (i in 1 until pts.size) lineTo(pts[i].x * size.width, pts[i].y * size.height)
+              }
+              drawPath(path, Color(0xFF0F172A), style = ComposeStroke(width = 4f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+            sigPaths.forEach(::drawNorm)
+            drawNorm(activeSigPts)
+          }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+          OutlinedTextField(value = sigName, onValueChange = { sigName = it }, label = { Text("署名名") }, singleLine = true, modifier = Modifier.weight(1f))
+          OutlinedButton(onClick = { sigPaths.clear() }) { Text("消去") }
+          Button(
+            enabled = sigPaths.isNotEmpty(),
+            onClick = {
+              val svg = PdfFormAndSignatureHelper.buildTransparentSignatureSvg(sigPaths.toList())
+              onSaveSignature(sigName.ifBlank { "署名" }, svg)
+              sigPaths.clear()
+            },
+          ) { Text("登録") }
+        }
+
+        HorizontalDivider()
+        Text("② PDF フォーム欄 (${formFields.size}項目)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        if (formFields.isEmpty()) {
+          Text("このページには編集可能な AcroForm 項目がありません（通常ページまたは平坦化済みPDF）。", style = MaterialTheme.typography.bodySmall)
+        } else {
+          formFields.forEach { field ->
+            val cur = fieldDrafts[field.fullyQualifiedName].orEmpty()
+            if (field.kind == PdfFormFieldKind.CHECKBOX) {
+              val checked = cur.equals("true", ignoreCase = true) || cur == "1"
+              Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable {
+                fieldDrafts[field.fullyQualifiedName] = if (checked) "false" else "true"
+              }) {
+                Checkbox(checked = checked, onCheckedChange = { c -> fieldDrafts[field.fullyQualifiedName] = if (c) "true" else "false" })
+                Text(field.label, style = MaterialTheme.typography.bodySmall)
+              }
+            } else {
+              OutlinedTextField(
+                value = cur,
+                onValueChange = { fieldDrafts[field.fullyQualifiedName] = it },
+                label = { Text(field.label) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+              )
+            }
+          }
+          Button(onClick = { onSaveFormValues(fieldDrafts.toMap()); onDismiss() }, modifier = Modifier.fillMaxWidth()) {
+            Text("PDFフォーム内容を書き込み保存")
+          }
+        }
+      }
+    },
+    confirmButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
+  )
+}
+
+/**
+ * C-32: Notebook Version History & Time-Machine Snapshot Restore dialog.
+ */
+@Composable
+fun VersionHistoryDialog(
+  snapshots: List<NotebookSnapshotMeta>,
+  onCreateManualSnapshot: () -> Unit,
+  onRestoreSnapshot: (String) -> Unit,
+  onDeleteSnapshot: (String) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()) }
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("🕰 バージョン履歴（タイムマシン復元）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+        Button(onClick = onCreateManualSnapshot, modifier = Modifier.fillMaxWidth()) {
+          Text("現在の状態を今すぐスナップショット保存")
+        }
+        HorizontalDivider()
+        if (snapshots.isEmpty()) {
+          Text("まだスナップショットがありません。編集前や重大変更前に保存しておけます。", style = MaterialTheme.typography.bodySmall)
+        } else {
+          snapshots.forEach { snap ->
+            Surface(shape = RoundedCornerShape(8.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+              Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(10.dp)) {
+                Text(snap.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Text("${dateFmt.format(Date(snap.createdAtMs))}  •  ${snap.pageCount}P / ストローク ${snap.strokeCount}本", style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  FilledTonalButton(onClick = { onRestoreSnapshot(snap.id); onDismiss() }) { Text("この時点へ復元") }
+                  TextButton(onClick = { onDeleteSnapshot(snap.id) }) { Text("削除") }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    confirmButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
+  )
+}
+
+/**
+ * C-34: Citation-Jump "Ask Your Notes" Cross-Notebook AI QA & 1-Tap LaTeX Copy Studio.
+ */
+@Composable
+fun AskNotesAndLatexDialog(
+  initialLatex: String,
+  isBusy: Boolean,
+  citationResult: AskNotesCitationResult?,
+  onAskCrossNotebooks: (question: String) -> Unit,
+  onJumpToCitation: (notebookId: String, pageIndex: Int) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var question by remember { mutableStateOf("") }
+  var latexDraft by remember(initialLatex) { mutableStateOf(initialLatex) }
+  val clipboard = LocalClipboardManager.current
+  var copiedToast by remember { mutableStateOf(false) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("🔎 Ask Your Notes ＆ 数式 LaTeX コピー", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+        Text("① 全ノート横断 AI 質問（根拠ノート＆ページへ 1 タップジャンプ）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        OutlinedTextField(
+          value = question,
+          onValueChange = { question = it },
+          label = { Text("全ノートから質問（例: 線形代数の固有値の定義は？）") },
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Button(enabled = question.isNotBlank() && !isBusy, onClick = { onAskCrossNotebooks(question) }, modifier = Modifier.fillMaxWidth()) {
+          Text(if (isBusy) "全ノート検索＆回答生成中..." else "全ノート横断で AI に質問")
+        }
+        citationResult?.let { res ->
+          Surface(shape = RoundedCornerShape(8.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(10.dp)) {
+              Text(res.answer, style = MaterialTheme.typography.bodySmall)
+              if (res.citations.isNotEmpty()) {
+                Text("引用元ジャンプ:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                res.citations.forEach { cite ->
+                  OutlinedButton(
+                    onClick = { onJumpToCitation(cite.notebookId, cite.pageIndex); onDismiss() },
+                    modifier = Modifier.fillMaxWidth(),
+                  ) {
+                    Text("↗ ${cite.notebookTitle} (P.${cite.pageIndex + 1})", style = MaterialTheme.typography.labelSmall)
+                  }
+                }
+              }
+            }
+          }
+        }
+        HorizontalDivider()
+        Text("② 抽出された LaTeX 数式コード", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        OutlinedTextField(
+          value = latexDraft,
+          onValueChange = { latexDraft = it },
+          label = { Text("LaTeX コード") },
+          minLines = 2,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        FilledTonalButton(
+          enabled = latexDraft.isNotBlank(),
+          onClick = {
+            clipboard.setText(AnnotatedString(latexDraft))
+            copiedToast = true
+          },
+          modifier = Modifier.fillMaxWidth(),
+        ) { Text(if (copiedToast) "コピーしました！" else "LaTeX をワンタップコピー") }
+      }
+    },
+    confirmButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
+  )
+}
+
+/**
+ * C-25: Bidirectional Internal Link creator & backlinks navigator.
+ */
+@Composable
+fun InternalLinkPickerDialog(
+  currentNotebookId: String,
+  currentPageCount: Int,
+  allNotebooks: List<NotebookMeta>,
+  currentPageLinks: List<InternalLinkItem>,
+  onCreateLink: (label: String, targetNotebookId: String?, targetPageIndex: Int, targetTitle: String) -> Unit,
+  onJumpLink: (InternalLinkItem) -> Unit,
+  onDeleteLink: (String) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var targetNbId by remember { mutableStateOf<String?>(null) }
+  var pageNumText by remember { mutableStateOf("1") }
+  var labelText by remember { mutableStateOf("") }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("🔗 双方向内部リンク", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+        Text("遷移先ノート（未選択時は同一ノート内ジャンプ）", style = MaterialTheme.typography.labelSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+          FilterChip(selected = targetNbId == null, onClick = { targetNbId = null }, label = { Text("このノート内") })
+          allNotebooks.filter { it.id != currentNotebookId }.take(10).forEach { nb ->
+            FilterChip(selected = targetNbId == nb.id, onClick = { targetNbId = nb.id }, label = { Text(nb.title.take(14)) })
+          }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(value = pageNumText, onValueChange = { pageNumText = it }, label = { Text("ページ番号") }, singleLine = true, modifier = Modifier.width(110.dp))
+          OutlinedTextField(value = labelText, onValueChange = { labelText = it }, label = { Text("リンク表示名") }, singleLine = true, modifier = Modifier.weight(1f))
+        }
+        Button(
+          onClick = {
+            val idx = ((pageNumText.toIntOrNull() ?: 1) - 1).coerceAtLeast(0)
+            val maxIdx = if (targetNbId == null) (currentPageCount - 1).coerceAtLeast(0) else idx
+            val finalIdx = idx.coerceAtMost(maxIdx)
+            val nbTitle = allNotebooks.firstOrNull { it.id == targetNbId }?.title ?: "このノート"
+            val lbl = labelText.ifBlank { if (targetNbId == null) "P.${finalIdx + 1}へ" else "$nbTitle P.${finalIdx + 1}" }
+            onCreateLink(lbl, targetNbId, finalIdx, nbTitle)
+            labelText = ""
+          },
+          modifier = Modifier.fillMaxWidth(),
+        ) { Text("このページに双方向リンクを貼付") }
+
+        if (currentPageLinks.isNotEmpty()) {
+          HorizontalDivider()
+          Text("このページのリンク (${currentPageLinks.size}件)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+          currentPageLinks.forEach { link ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+              FilledTonalButton(onClick = { onJumpLink(link); onDismiss() }, modifier = Modifier.weight(1f)) {
+                Text("↗ ${link.label}")
+              }
+              TextButton(onClick = { onDeleteLink(link.id) }) { Text("削除") }
+            }
+          }
+        }
+      }
+    },
+    confirmButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
+  )
+}
+
+/**
+ * G-40: Google Calendar & Outlook Bidirectional Planner Integration dialog.
+ */
+@Composable
+fun CalendarSyncDialog(
+  hasPermission: Boolean,
+  calendars: List<DeviceCalendarInfo>,
+  todayEvents: List<CalendarAgendaEvent>,
+  onRequestPermission: () -> Unit,
+  onRefreshEvents: () -> Unit,
+  onInsertAgendaIntoPage: (List<CalendarAgendaEvent>) -> Unit,
+  onPushTaskToCalendar: (calendarId: Long, title: String) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var selectedCalId by remember(calendars) { mutableStateOf(calendars.firstOrNull()?.id ?: 0L) }
+  var taskTitle by remember { mutableStateOf("") }
+
+  LaunchedEffect(hasPermission) {
+    if (hasPermission) onRefreshEvents()
+  }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("📆 Google カレンダー / Outlook 双方向連携", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+        if (!hasPermission) {
+          Text("Google カレンダー・Outlook 予定表を読み書きするためにカレンダー権限を許可してください。", style = MaterialTheme.typography.bodySmall)
+          Button(onClick = onRequestPermission, modifier = Modifier.fillMaxWidth()) { Text("カレンダー権限を許可する") }
+        } else {
+          if (calendars.isEmpty()) {
+            Text("端末に同期済みカレンダーが見つかりません。", style = MaterialTheme.typography.bodySmall)
+          } else {
+            Text("連携カレンダー:", style = MaterialTheme.typography.labelSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+              calendars.forEach { cal ->
+                FilterChip(
+                  selected = selectedCalId == cal.id,
+                  onClick = { selectedCalId = cal.id },
+                  label = { Text("${cal.displayName.take(14)} (${cal.providerLabel})") },
+                )
+              }
+            }
+          }
+          Text("本日の予定 (${todayEvents.size}件)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+          Button(
+            enabled = todayEvents.isNotEmpty(),
+            onClick = { onInsertAgendaIntoPage(todayEvents); onDismiss() },
+            modifier = Modifier.fillMaxWidth(),
+          ) { Text("今日の予定・議事録枠をページへ挿入") }
+          HorizontalDivider()
+          Text("ノートのタスクをカレンダー予定へ登録", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+          OutlinedTextField(value = taskTitle, onValueChange = { taskTitle = it }, label = { Text("予定/締切タイトル") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+          FilledTonalButton(
+            enabled = selectedCalId > 0L && taskTitle.isNotBlank(),
+            onClick = { onPushTaskToCalendar(selectedCalId, taskTitle); taskTitle = "" },
+            modifier = Modifier.fillMaxWidth(),
+          ) { Text("1時間後にカレンダー登録") }
+        }
+      }
+    },
+    confirmButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
+  )
+}
+
+/**
+ * G-30 / G-31 / G-34 / G-37 / G-43: Pro Creative AI Studio & Document/CAD Exporter Hub.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ProExportAndAiStudioDialog(
+  isAiBusy: Boolean,
+  onSketchToImage: (prompt: String) -> Unit,
+  onGenerateEditableDiagram: (topic: String) -> Unit,
+  onInsertAiHandwritingSummary: () -> Unit,
+  onGenerateAiCoverArt: () -> Unit,
+  onExportDocx: () -> Unit,
+  onExportPptx: () -> Unit,
+  onExportDxf: () -> Unit,
+  onExportPsd: () -> Unit,
+  onExportCleanSvg: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var prompt by remember { mutableStateOf("") }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("✨ AI 作図スタジオ ＆ 専門形式書出し", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+        Text("① AI 手書き・イラスト清書・編集可能図解 (G-30 / G-31 / G-34)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        OutlinedTextField(
+          value = prompt,
+          onValueChange = { prompt = it },
+          label = { Text("図解テーマ / 清書プロンプト") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Button(enabled = !isAiBusy, onClick = { onSketchToImage(prompt); onDismiss() }) { Text("🎨 スケッチ清書") }
+          FilledTonalButton(enabled = prompt.isNotBlank() && !isAiBusy, onClick = { onGenerateEditableDiagram(prompt); onDismiss() }) { Text("🧩 編集可能AI図解") }
+          FilledTonalButton(enabled = !isAiBusy, onClick = { onInsertAiHandwritingSummary(); onDismiss() }) { Text("✍ 手書き風AI要約挿入") }
+          OutlinedButton(enabled = !isAiBusy, onClick = { onGenerateAiCoverArt(); onDismiss() }) { Text("📕 内容連動AI表紙生成") }
+        }
+        HorizontalDivider()
+        Text("② Office ＆ プロ CAD/デザイン形式書出し (G-37 / G-43)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          FilledTonalButton(onClick = { onExportDocx(); onDismiss() }) { Text("Word (.docx)") }
+          FilledTonalButton(onClick = { onExportPptx(); onDismiss() }) { Text("PowerPoint (.pptx)") }
+          OutlinedButton(onClick = { onExportDxf(); onDismiss() }) { Text("CAD (.dxf)") }
+          OutlinedButton(onClick = { onExportPsd(); onDismiss() }) { Text("レイヤーPSD (.psd)") }
+          OutlinedButton(onClick = { onExportCleanSvg(); onDismiss() }) { Text("クリーンSVG (.svg)") }
+        }
+      }
+    },
+    confirmButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
+  )
+}

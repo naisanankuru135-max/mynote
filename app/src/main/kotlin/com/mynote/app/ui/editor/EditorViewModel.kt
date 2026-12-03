@@ -39,16 +39,22 @@ import com.mynote.app.data.AirActionCommand
 import com.mynote.app.data.AmbientSoundEngine
 import com.mynote.app.data.AmbientSoundMode
 import com.mynote.app.data.AppSettings
+import com.mynote.app.data.AskNotesCitationResult
 import com.mynote.app.data.AudioClipMeta
 import com.mynote.app.data.AudioPlaybackState
 import com.mynote.app.data.AudioSyncManager
 import com.mynote.app.data.BackgroundDecorItem
+import com.mynote.app.data.CalendarAgendaEvent
 import com.mynote.app.data.ClipboardEntry
+import com.mynote.app.data.ClosedRegionFiller
 import com.mynote.app.data.CsvTableStamp
 import com.mynote.app.data.CustomStamp
 import com.mynote.app.data.CustomTemplateItem
 import com.mynote.app.data.DetectedActionEntity
+import com.mynote.app.data.DeviceCalendarInfo
+import com.mynote.app.data.DeviceCalendarSyncManager
 import com.mynote.app.data.DocumentBlock
+import com.mynote.app.data.DocumentMarkdownHelper
 import com.mynote.app.data.DriveAuthManager
 import com.mynote.app.data.EditorEditLayerMode
 import com.mynote.app.data.EraserFilter
@@ -56,15 +62,18 @@ import com.mynote.app.data.EraserMode
 import com.mynote.app.data.ExcerptBookmark
 import com.mynote.app.data.ExtractedPdfParagraph
 import com.mynote.app.data.FingerTouchMode
+import com.mynote.app.data.FsrsRating
 import com.mynote.app.data.FsrsScheduler
 import com.mynote.app.data.GeminiApiClient
 import com.mynote.app.data.GlobalAudioSessionHolder
+import com.mynote.app.data.HandwrittenTextSynthesizer
 import com.mynote.app.data.HandwritingAiEngine
 import com.mynote.app.data.HandwritingRecognizer
 import com.mynote.app.data.HermesMode
 import com.mynote.app.data.ImageItem
 import com.mynote.app.data.ImmersiveReaderManager
 import com.mynote.app.data.ImmersiveReaderState
+import com.mynote.app.data.InternalLinkItem
 import com.mynote.app.data.LassoFilter
 import com.mynote.app.data.LayerMeta
 import com.mynote.app.data.LiveSpeechTranscriber
@@ -72,6 +81,8 @@ import com.mynote.app.data.MindMapNode
 import com.mynote.app.data.MyNoteAiAgent
 import com.mynote.app.data.MyNotePrintHelper
 import com.mynote.app.data.NormalizedPoint
+import com.mynote.app.data.NotebookSnapshotMeta
+import com.mynote.app.data.OfficeAndEpubConverter
 import com.mynote.app.data.PdfExportOptions
 import com.mynote.app.data.NotebookDocument
 import com.mynote.app.data.NotebookMeta
@@ -91,6 +102,8 @@ import com.mynote.app.data.PdfAdvancedHelper
 import com.mynote.app.data.PdfDirectEditRecord
 import com.mynote.app.data.PdfDirectTextEditor
 import com.mynote.app.data.PdfEditPreviewCache
+import com.mynote.app.data.PdfFormAndSignatureHelper
+import com.mynote.app.data.PdfFormFieldEntry
 import com.mynote.app.data.PdfHelper
 import com.mynote.app.data.PdfHighlightItem
 import com.mynote.app.data.PdfHighlightStyle
@@ -99,14 +112,21 @@ import com.mynote.app.data.PdfReferenceLink
 import com.mynote.app.data.PdfTranslationOverlayItem
 import com.mynote.app.data.PenCaseProfile
 import com.mynote.app.data.PenFeedbackManager
+import com.mynote.app.data.PenGestureAnalyzer
 import com.mynote.app.data.PenSlot
 import com.mynote.app.data.PenToolType
+import com.mynote.app.data.PerspectiveWarpHelper
+import com.mynote.app.data.ProCadExporter
 import com.mynote.app.data.QuizAttemptRecord
 import com.mynote.app.data.QuizQuestion
+import com.mynote.app.data.ShapeGuideMode
 import com.mynote.app.data.ShapeItem
 import com.mynote.app.data.ShapeRecognizer
 import com.mynote.app.data.ShapeType
+import com.mynote.app.data.SignatureStamp
 import com.mynote.app.data.SmartAccessBundle
+import com.mynote.app.data.SnapTargetResult
+import com.mynote.app.data.SnapshotHistoryManager
 import com.mynote.app.data.SpellIssue
 import com.mynote.app.data.StickyNoteItem
 import com.mynote.app.data.StrokeSerialization
@@ -122,6 +142,9 @@ import com.mynote.app.data.TimedStroke
 import com.mynote.app.data.TimelapseExporter
 import com.mynote.app.data.ToolbarPosition
 import com.mynote.app.data.ToolbarSkin
+import com.mynote.app.data.V35AiWorkflows
+import com.mynote.app.data.VideoAiAnalysisResult
+import com.mynote.app.data.ZeroSwitchGestureKind
 import com.mynote.app.data.defaultPenBox
 import org.json.JSONArray
 import org.json.JSONObject
@@ -299,6 +322,18 @@ data class EditorUiState(
   val quizHistory: List<QuizAttemptRecord> = emptyList(),
   val immersiveReaderState: ImmersiveReaderState = ImmersiveReaderState(),
   val smartAccessBundle: SmartAccessBundle? = null,
+  val activeShapeGuide: ShapeGuideMode? = null,
+  val magneticSnapTarget: SnapTargetResult? = null,
+  val inkReplayActive: Boolean = false,
+  val inkReplayCutoffMs: Long? = null,
+  val liveRecordingSummary: String = "",
+  val snapshots: List<NotebookSnapshotMeta> = emptyList(),
+  val pageFormFields: List<PdfFormFieldEntry> = emptyList(),
+  val citationAnswer: AskNotesCitationResult? = null,
+  val extractedLatexCode: String = "",
+  val videoAiAnalysis: VideoAiAnalysisResult? = null,
+  val deviceCalendars: List<DeviceCalendarInfo> = emptyList(),
+  val todayCalendarEvents: List<CalendarAgendaEvent> = emptyList(),
   val statusMessage: String? = null,
   val errorMessage: String? = null,
 ) {
@@ -796,7 +831,7 @@ class EditorViewModel(
     val rgb = colorHex and 0xFFFFFFL
     val cleanHex = 0xFF000000L or rgb
     val state = _uiState.value
-    val nextRecent = (listOf(cleanHex) + state.settings.recentPenColors.filterNot { (it and 0xFFFFFFL) == rgb }).take(5)
+    val nextRecent = (listOf(cleanHex) + state.settings.recentPenColors.filterNot { (it and 0xFFFFFFL) == rgb }).take(48)
     val updatedSettings = state.settings.copy(recentPenColors = nextRecent)
     val index = state.selectedSlotIndex
     val current = state.penBox.getOrNull(index) ?: return
@@ -1692,11 +1727,13 @@ class EditorViewModel(
       } else {
         rawStroke
       }
-      val raw = TimedStroke(rulerSnapped, now)
-      val straightened = if (state.settings.autoStraightenHighlighter && rulerSnapped.brush.family == StockBrushes.highlighter()) {
-        ShapeRecognizer.straightenIfNearlyLinear(raw)
-      } else {
-        raw
+      val raw = TimedStroke(rulerSnapped, now, toolTypeOverride = activeSlot.toolType)
+      val straightened = when {
+        state.settings.highlighterAutoHorizontalSnap && rulerSnapped.brush.family == StockBrushes.highlighter() ->
+          ShapeRecognizer.snapHighlighterHorizontal(raw)
+        state.settings.autoStraightenHighlighter && rulerSnapped.brush.family == StockBrushes.highlighter() ->
+          ShapeRecognizer.straightenIfNearlyLinear(raw)
+        else -> raw
       }
       val stabilized = HandwritingAiEngine.stabilizeStroke(
         timedStroke = straightened,
@@ -1707,6 +1744,75 @@ class EditorViewModel(
         HandwritingAiEngine.snapStrokeToGrid(stabilized, gridStepDp = 24f)
       } else {
         stabilized
+      }
+    }
+
+    // 3b. Zero-Switch Pen Gestures (`G-09`)
+    if (state.settings.zeroSwitchPenGesturesEnabled && timed.size == 1 && !state.isConvertToTextPenActive) {
+      val pts = ShapeRecognizer.extractPoints(timed.first().stroke)
+      val gesture = PenGestureAnalyzer.detectGesture(pts)
+      if (gesture != null) {
+        val objs = state.pageObjects
+        when (gesture.kind) {
+          ZeroSwitchGestureKind.SPLIT_NEWLINE_DOWN -> {
+            val hitTb = objs.textBoxes.lastOrNull { tb ->
+              gesture.anchorPointDp.x in (tb.x - 16f)..(tb.x + tb.widthDp + 16f) &&
+                gesture.anchorPointDp.y in (tb.y - 20f)..(tb.y + 220f)
+            }
+            if (hitTb != null) {
+              val mid = (hitTb.text.length / 2).coerceIn(0, hitTb.text.length)
+              val splitText = hitTb.text.substring(0, mid) + "\n" + hitTb.text.substring(mid)
+              updateAndPersistObjects(pageId, objs.copy(textBoxes = objs.textBoxes.map { if (it.id == hitTb.id) it.copy(text = splitText) else it }))
+              reportStatus(gesture.kind.label)
+              return
+            }
+          }
+          ZeroSwitchGestureKind.JOIN_LINES_UP -> {
+            val hitTb = objs.textBoxes.lastOrNull { tb ->
+              tb.text.contains('\n') &&
+                gesture.anchorPointDp.x in (tb.x - 16f)..(tb.x + tb.widthDp + 16f) &&
+                gesture.anchorPointDp.y in (tb.y - 20f)..(tb.y + 220f)
+            }
+            if (hitTb != null) {
+              val joined = hitTb.text.replaceFirst("\n", " ")
+              updateAndPersistObjects(pageId, objs.copy(textBoxes = objs.textBoxes.map { if (it.id == hitTb.id) it.copy(text = joined) else it }))
+              reportStatus(gesture.kind.label)
+              return
+            }
+          }
+          ZeroSwitchGestureKind.ENCLOSE_HIGHLIGHT -> {
+            val hl = PdfHighlightItem(
+              rectLeftDp = gesture.boundsWorldDp.left,
+              rectTopDp = gesture.boundsWorldDp.top,
+              rectRightDp = gesture.boundsWorldDp.right,
+              rectBottomDp = gesture.boundsWorldDp.bottom,
+              colorHex = 0x70FFF176L,
+              style = PdfHighlightStyle.HIGHLIGHT,
+            )
+            updateAndPersistObjects(pageId, objs.copy(pdfHighlights = objs.pdfHighlights + hl))
+            reportStatus(gesture.kind.label)
+            return
+          }
+          ZeroSwitchGestureKind.L_SHAPE_CAPTURE -> {
+            val ref = PdfReferenceLink(
+              label = "L字キャプチャ P.${state.currentPageIndex + 1}",
+              sourcePageIndex = state.currentPageIndex,
+              sourceWorldY = gesture.boundsWorldDp.top,
+              excerptText = "座標 (${gesture.boundsWorldDp.left.toInt()}, ${gesture.boundsWorldDp.top.toInt()})",
+            )
+            val hl = PdfHighlightItem(
+              rectLeftDp = gesture.boundsWorldDp.left,
+              rectTopDp = gesture.boundsWorldDp.top,
+              rectRightDp = gesture.boundsWorldDp.right,
+              rectBottomDp = gesture.boundsWorldDp.bottom,
+              colorHex = 0x440EA5E9L,
+              style = PdfHighlightStyle.UNDERLINE,
+            )
+            updateAndPersistObjects(pageId, objs.copy(pdfHighlights = objs.pdfHighlights + hl, referenceLinks = objs.referenceLinks + ref))
+            reportStatus(gesture.kind.label)
+            return
+          }
+        }
       }
     }
 
@@ -7754,6 +7860,683 @@ class EditorViewModel(
     viewModelScope.launch {
       val bundle = repository.collectSmartAccessBundle()
       _uiState.update { it.copy(smartAccessBundle = bundle) }
+    }
+  }
+
+  private var inkReplayJob: Job? = null
+
+  fun toggleHighlighterAutoHorizontalSnap() {
+    val next = !_uiState.value.settings.highlighterAutoHorizontalSnap
+    updateSettingsInline { it.copy(highlighterAutoHorizontalSnap = next) }
+  }
+
+  fun toggleZeroSwitchPenGestures() {
+    val next = !_uiState.value.settings.zeroSwitchPenGesturesEnabled
+    updateSettingsInline { it.copy(zeroSwitchPenGesturesEnabled = next) }
+  }
+
+  fun toggleMagneticSnap() {
+    val next = !_uiState.value.settings.magneticSnapEnabled
+    updateSettingsInline { it.copy(magneticSnapEnabled = next) }
+  }
+
+  fun setActiveShapeGuide(guide: ShapeGuideMode?) {
+    _uiState.update { it.copy(activeShapeGuide = guide) }
+  }
+
+  fun floodFillAtWorldPoint(worldPos: Offset) {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    val allStrokes = st.layerStrokes.values.flatten()
+    val fillColor = st.currentSlot.colorHex
+    val region = ClosedRegionFiller.buildFillRegionAtPoint(
+      tapWorldDp = worldPos,
+      shapes = st.pageObjects.shapes,
+      strokes = allStrokes,
+      fillColorHex = fillColor,
+      gridSpacingDp = page.gridLineSpacingDp,
+    )
+    if (region == null) {
+      reportStatus("閉じた図形または手書き領域の内側をタップしてください")
+      return
+    }
+    pushCurrentPageSnapshot()
+    updateAndPersistObjects(page.id, st.pageObjects.copy(fillRegions = st.pageObjects.fillRegions + region))
+    reportStatus(String.format(Locale.US, "閉領域を塗り潰しました（面積: %.2f cm²）", region.areaCm2))
+  }
+
+  fun handleMouseWheelScroll(deltaY: Float) {
+    if (abs(deltaY) < 0.01f) return
+    val st = _uiState.value
+    if (st.pages.size > 1 && st.pageLayoutMode == PageLayoutMode.SINGLE) {
+      val nextIdx = if (deltaY > 0f) (st.currentPageIndex + 1).coerceAtMost(st.pages.lastIndex) else (st.currentPageIndex - 1).coerceAtLeast(0)
+      if (nextIdx != st.currentPageIndex) selectPage(nextIdx)
+    } else {
+      val cam = st.camera
+      _uiState.update { it.copy(camera = cam.copy(panY = cam.panY - deltaY * 68f)) }
+    }
+  }
+
+  fun handleMouseWheelZoom(deltaY: Float, pointerScreenPos: Offset) {
+    if (abs(deltaY) < 0.01f) return
+    val zoomFactor = if (deltaY < 0f) 1.12f else 0.89f
+    transformCamera(pointerScreenPos, Offset.Zero, zoomFactor)
+  }
+
+  fun addInternalLink(
+    label: String,
+    targetNotebookId: String?,
+    targetPageIndex: Int,
+    targetTitle: String,
+  ) {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    val link = InternalLinkItem(
+      label = label,
+      sourcePageIndex = st.currentPageIndex,
+      sourceWorldX = 64f,
+      sourceWorldY = (90f + st.pageObjects.internalLinks.size * 44f).coerceAtMost(900f),
+      targetNotebookId = targetNotebookId,
+      targetPageIndex = targetPageIndex,
+      targetTitle = targetTitle,
+    )
+    updateAndPersistObjects(page.id, st.pageObjects.copy(internalLinks = st.pageObjects.internalLinks + link))
+    reportStatus("双方向内部リンクを追加しました")
+  }
+
+  fun deleteInternalLink(linkId: String) {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    updateAndPersistObjects(page.id, st.pageObjects.copy(internalLinks = st.pageObjects.internalLinks.filterNot { it.id == linkId }))
+  }
+
+  fun loadCurrentPageFormFields() {
+    val st = _uiState.value
+    val meta = st.meta ?: return
+    val page = st.currentPage ?: return
+    viewModelScope.launch {
+      val resolved = PdfHelper.resolvePagePdfSource(null, repository, notebookId, page, st.pageObjects) ?: run {
+        _uiState.update { it.copy(pageFormFields = emptyList()) }
+        return@launch
+      }
+      val fields = PdfFormAndSignatureHelper.extractPageFormFields(
+        pdfFile = resolved.first,
+        pdfPageIndex = resolved.second,
+        pageWidthDp = page.effectiveWidthDp,
+        pageHeightDp = page.effectiveHeightDp,
+      )
+      _uiState.update { it.copy(pageFormFields = fields) }
+    }
+  }
+
+  fun saveCurrentPageFormValues(context: Context, values: Map<String, String>) {
+    val st = _uiState.value
+    val meta = st.meta ?: return
+    val page = st.currentPage ?: return
+    viewModelScope.launch {
+      updateAndPersistObjects(page.id, st.pageObjects.copy(formFieldValues = values))
+      val resolved = PdfHelper.resolvePagePdfSource(context, repository, notebookId, page, st.pageObjects)
+      if (resolved != null) {
+        PdfFormAndSignatureHelper.writeFormValuesToPdf(resolved.first, values)
+          .onSuccess { count ->
+            reportStatus("PDFフォーム ${count}項目を保存しました")
+            loadPdfBitmapIfNeeded(meta, page)
+          }
+          .onFailure { err -> reportStatus(err.message ?: "PDFフォーム書込みに失敗しました") }
+      }
+    }
+  }
+
+  fun saveSignatureStamp(name: String, svgContent: String) {
+    val sig = SignatureStamp(name = name, svgContent = svgContent)
+    updateSettingsInline { it.copy(savedSignatures = listOf(sig) + it.savedSignatures) }
+    reportStatus("電子署名「${sig.name}」を登録しました")
+  }
+
+  fun deleteSignatureStamp(id: String) {
+    updateSettingsInline { it.copy(savedSignatures = it.savedSignatures.filterNot { s -> s.id == id }) }
+  }
+
+  fun insertSignatureStampSvg(svgContent: String) {
+    val pageId = _uiState.value.currentPage?.id ?: return
+    viewModelScope.launch {
+      val fileName = "sig_${UUID.randomUUID()}.svg"
+      val dest = repository.resolveMediaFile(notebookId, fileName)
+      withContext(Dispatchers.IO) {
+        dest.parentFile?.mkdirs()
+        dest.writeText(svgContent)
+      }
+      val img = ImageItem(
+        fileName = fileName,
+        isSvg = true,
+        x = 220f,
+        y = 540f,
+        widthDp = 220f,
+        heightDp = 84f,
+        caption = "電子署名",
+      )
+      val curObjs = _uiState.value.pageObjects
+      updateAndPersistObjects(pageId, curObjs.copy(images = curObjs.images + img), selectObjectId = img.id)
+      reportStatus("透過電子署名をページに貼付しました")
+    }
+  }
+
+  fun insertFunctionGraphBitmap(bitmap: Bitmap, exprLabel: String) {
+    insertCapturedBitmap(bitmap, Offset(380f, 360f))
+    reportStatus("関数グラフ (y = $exprLabel) を挿入しました")
+  }
+
+  fun refreshSnapshots() {
+    viewModelScope.launch {
+      val list = SnapshotHistoryManager.listSnapshots(repository.getNotebookDir(notebookId))
+      _uiState.update { it.copy(snapshots = list) }
+    }
+  }
+
+  fun createManualSnapshot() {
+    viewModelScope.launch {
+      persistDocument()
+      SnapshotHistoryManager.createSnapshot(repository.getNotebookDir(notebookId), reason = "手動保存")
+        .onSuccess {
+          refreshSnapshots()
+          reportStatus("スナップショットを保存しました")
+        }
+        .onFailure { reportStatus(it.message ?: "スナップショット保存に失敗しました") }
+    }
+  }
+
+  fun restoreSnapshot(snapshotId: String) {
+    viewModelScope.launch {
+      SnapshotHistoryManager.restoreSnapshotInPlace(repository.getNotebookDir(notebookId), snapshotId)
+        .onSuccess {
+          val doc = repository.loadNotebookDocument(notebookId)
+          if (doc != null) {
+            val safeIdx = _uiState.value.currentPageIndex.coerceIn(0, (doc.pages.size - 1).coerceAtLeast(0))
+            _uiState.update { it.copy(meta = doc.meta, pages = doc.pages, bookmarks = doc.bookmarks, currentPageIndex = safeIdx, documentBlocks = doc.documentBlocks) }
+            selectPage(safeIdx)
+          }
+          refreshSnapshots()
+          reportStatus("スナップショット時点へ復元しました")
+        }
+        .onFailure { reportStatus(it.message ?: "復元に失敗しました") }
+    }
+  }
+
+  fun deleteSnapshot(snapshotId: String) {
+    viewModelScope.launch {
+      SnapshotHistoryManager.deleteSnapshot(repository.getNotebookDir(notebookId), snapshotId)
+      refreshSnapshots()
+    }
+  }
+
+  fun askCrossNotebooks(question: String) {
+    val st = _uiState.value
+    viewModelScope.launch {
+      _uiState.update { it.copy(aiBusy = true) }
+      V35AiWorkflows.askCrossNotebooksWithCitations(
+        apiKey = st.settings.geminiApiKey,
+        model = st.settings.geminiModel,
+        question = question,
+        repository = repository,
+      ).onSuccess { res ->
+        _uiState.update { it.copy(aiBusy = false, citationAnswer = res) }
+      }.onFailure { err ->
+        _uiState.update { it.copy(aiBusy = false, statusMessage = err.message) }
+      }
+    }
+  }
+
+  fun extractLassoMathToLatex() {
+    val st = _uiState.value
+    val bounds = st.selectedStrokeBoundsWorld
+    val activeId = st.activeLayerId
+    val selectedTimedStrokes = if (st.selectedStrokeIndices.isNotEmpty()) {
+      val layerList = st.layerStrokes[activeId].orEmpty()
+      st.selectedStrokeIndices.mapNotNull { idx -> layerList.getOrNull(idx) }
+    } else {
+      st.layerStrokes.values.flatten()
+    }
+    if (selectedTimedStrokes.isEmpty()) {
+      reportStatus("手書き数式を囲んでから実行してください")
+      return
+    }
+    viewModelScope.launch {
+      _uiState.update { it.copy(aiBusy = true) }
+      val recognized = HandwritingRecognizer.recognizeStrokes(selectedTimedStrokes, "en").getOrNull().orEmpty()
+      val bmp = bounds?.let {
+        withContext(Dispatchers.IO) {
+          val w = it.width.coerceIn(120f, 900f).toInt()
+          val h = it.height.coerceIn(80f, 600f).toInt()
+          val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+          val c = android.graphics.Canvas(b)
+          c.drawColor(android.graphics.Color.WHITE)
+          val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.BLACK
+            strokeWidth = 3f
+            style = android.graphics.Paint.Style.STROKE
+          }
+          selectedTimedStrokes.forEach { ts ->
+            val pts = ShapeRecognizer.extractPoints(ts.stroke)
+            if (pts.size >= 2) {
+              val p = android.graphics.Path().apply {
+                moveTo(pts[0].x - it.left, pts[0].y - it.top)
+                for (i in 1 until pts.size) lineTo(pts[i].x - it.left, pts[i].y - it.top)
+              }
+              c.drawPath(p, paint)
+            }
+          }
+          b
+        }
+      }
+      val latex = V35AiWorkflows.recognizeMathToLatex(
+        apiKey = st.settings.geminiApiKey,
+        model = st.settings.geminiModel,
+        cropBitmap = bmp,
+        recognizedPlainText = recognized,
+      ).getOrElse { recognized }
+      bmp?.recycle()
+      _uiState.update { it.copy(aiBusy = false, extractedLatexCode = latex, statusMessage = "LaTeX数式を抽出しました") }
+    }
+  }
+
+  fun applyLassoPerspectiveWarp(srcCorners: List<Offset>, dstCorners: List<Offset>) {
+    val st = _uiState.value
+    val pageId = st.currentPage?.id ?: return
+    val layerId = st.activeLayerId
+    if (st.selectedStrokeIndices.isEmpty() || srcCorners.size != 4 || dstCorners.size != 4) return
+    val h = PerspectiveWarpHelper.computeHomography(srcCorners, dstCorners)
+    val layerList = st.layerStrokes[layerId].orEmpty().toMutableList()
+    st.selectedStrokeIndices.forEach { idx ->
+      layerList.getOrNull(idx)?.let { ts ->
+        layerList[idx] = PerspectiveWarpHelper.warpTimedStroke(ts, h)
+      }
+    }
+    _uiState.update { cur ->
+      val nextMap = cur.layerStrokes + (layerId to layerList)
+      cur.copy(layerStrokes = nextMap, stripLayerStrokes = cur.stripLayerStrokes + (pageId to nextMap), strokeRenderGeneration = cur.strokeRenderGeneration + 1L)
+    }
+    pushCurrentPageSnapshot()
+    persistLayer(pageId, layerId, layerList)
+    reportStatus("遠近パース変形を適用しました")
+  }
+
+  fun insertVideoFrameImage(bitmap: Bitmap, timestampMs: Long, videoUri: String) {
+    val pageId = _uiState.value.currentPage?.id ?: return
+    val copyBmp = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return
+    viewModelScope.launch {
+      val fileName = "vframe_${UUID.randomUUID()}.jpg"
+      val destFile = repository.resolveMediaFile(notebookId, fileName)
+      withContext(Dispatchers.IO) {
+        destFile.outputStream().use { out -> copyBmp.compress(Bitmap.CompressFormat.JPEG, 90, out) }
+        copyBmp.recycle()
+      }
+      val aspect = (bitmap.height.toFloat() / bitmap.width.toFloat().coerceAtLeast(1f)).coerceIn(0.35f, 1.8f)
+      val w = 320f
+      val h = (w * aspect).coerceIn(120f, 540f)
+      val img = ImageItem(
+        fileName = fileName,
+        x = 90f,
+        y = 140f,
+        widthDp = w,
+        heightDp = h,
+        caption = "動画キャプチャ",
+        linkedVideoUri = videoUri,
+        linkedVideoTimestampMs = timestampMs,
+      )
+      val objs = _uiState.value.pageObjects
+      updateAndPersistObjects(pageId, objs.copy(images = objs.images + img), selectObjectId = img.id)
+      reportStatus("動画フレーム (${timestampMs / 1000L}s) をリンク貼付しました")
+    }
+  }
+
+  fun analyzeVideoWithAi(context: Context, videoUriOrUrl: String) {
+    val st = _uiState.value
+    viewModelScope.launch {
+      _uiState.update { it.copy(aiBusy = true) }
+      V35AiWorkflows.analyzeVideoForSummaryAndFlashcards(
+        context = context,
+        apiKey = st.settings.geminiApiKey,
+        model = st.settings.geminiModel,
+        videoUriOrUrl = videoUriOrUrl,
+      ).onSuccess { res ->
+        _uiState.update { it.copy(aiBusy = false, videoAiAnalysis = res, statusMessage = "動画AI要約＆カードを生成しました") }
+      }.onFailure { err ->
+        _uiState.update { it.copy(aiBusy = false, statusMessage = err.message) }
+      }
+    }
+  }
+
+  fun insertFlashcardsAsTapes(cards: List<Pair<String, String>>) {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    val newTapes = mutableListOf<TapeItem>()
+    val newTexts = mutableListOf<TextBoxItem>()
+    cards.take(10).forEachIndexed { i, (front, back) ->
+      val y = 90f + i * 74f
+      newTexts += TextBoxItem(x = 52f, y = y, widthDp = 280f, text = "Q. $front\nA. $back", fontSizeSp = 13f)
+      newTapes += TapeItem(x = 52f, y = y + 22f, widthDp = 260f, heightDp = 28f, label = front.take(18))
+    }
+    val cur = st.pageObjects
+    updateAndPersistObjects(page.id, cur.copy(textBoxes = cur.textBoxes + newTexts, tapes = cur.tapes + newTapes))
+    reportStatus("暗記カード ${newTapes.size}枚をページへ貼付しました")
+  }
+
+  fun toggleInkReplay() {
+    val st = _uiState.value
+    if (st.inkReplayActive) {
+      inkReplayJob?.cancel()
+      _uiState.update { it.copy(inkReplayActive = false, inkReplayCutoffMs = null, statusMessage = "インク再生を終了しました") }
+      return
+    }
+    val allStrokes = st.layerStrokes.values.flatten().sortedBy { it.timestampMs }
+    if (allStrokes.isEmpty()) {
+      reportStatus("再生する手書きストロークがありません")
+      return
+    }
+    inkReplayJob?.cancel()
+    inkReplayJob = viewModelScope.launch {
+      val startMs = allStrokes.first().timestampMs
+      val endMs = allStrokes.last().timestampMs
+      val totalSteps = 36
+      _uiState.update { it.copy(inkReplayActive = true, inkReplayCutoffMs = startMs) }
+      for (step in 0..totalSteps) {
+        val t = step.toFloat() / totalSteps
+        val cutoff = if (endMs > startMs) {
+          startMs + ((endMs - startMs) * t).toLong()
+        } else {
+          val idx = (allStrokes.lastIndex * t).toInt().coerceIn(0, allStrokes.lastIndex)
+          allStrokes[idx].timestampMs
+        }
+        _uiState.update { it.copy(inkReplayCutoffMs = cutoff) }
+        delay(140L)
+      }
+      _uiState.update { it.copy(inkReplayActive = false, inkReplayCutoffMs = null, statusMessage = "インク再生が完了しました") }
+    }
+  }
+
+  fun insertAiHandwritingSummary() {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    val layerId = st.activeLayerId
+    val text = st.aiResponseText?.takeIf { it.isNotBlank() } ?: st.citationAnswer?.answer?.takeIf { it.isNotBlank() }
+    viewModelScope.launch {
+      val content = if (!text.isNullOrBlank()) text else {
+        val raw = st.pageObjects.textBoxes.joinToString("\n") { it.text }.ifBlank { "本日の重要ポイント" }
+        GeminiApiClient.generateText(st.settings.geminiApiKey, st.settings.geminiModel, "3行で簡潔に要点をまとめてください:\n$raw").getOrElse { raw }
+      }
+      val synth = HandwrittenTextSynthesizer.synthesizeTextAsStrokes(
+        text = content.take(180),
+        originX = 64f,
+        originY = 120f,
+        colorHex = st.currentSlot.colorHex,
+      )
+      if (synth.isNotEmpty()) {
+        val existing = _uiState.value.layerStrokes[layerId].orEmpty()
+        val updated = existing + synth
+        _uiState.update { cur ->
+          val nextMap = cur.layerStrokes + (layerId to updated)
+          cur.copy(layerStrokes = nextMap, stripLayerStrokes = cur.stripLayerStrokes + (page.id to nextMap), strokeRenderGeneration = cur.strokeRenderGeneration + 1L)
+        }
+        pushCurrentPageSnapshot()
+        persistLayer(page.id, layerId, updated)
+        reportStatus("手書きストローク風AI要約を配置しました")
+      }
+    }
+  }
+
+  fun sketchToImageCurrentPage(promptInput: String) {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    viewModelScope.launch {
+      _uiState.update { it.copy(aiBusy = true, statusMessage = "スケッチ清書画像を生成中...") }
+      val pageText = page.recognizedHandwritingText.ifBlank { promptInput.ifBlank { "clean textbook illustration diagram" } }
+      val prompt = "Based on this study sketch context ($pageText), draw a clean, high-resolution educational illustration: ${promptInput.ifBlank { "polished textbook diagram on white background" }}"
+      GeminiApiClient.generateImage(st.settings.geminiApiKey, st.settings.imageGenModel, prompt)
+        .onSuccess { bytes ->
+          val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+          if (bmp != null) {
+            insertCapturedBitmap(bmp, Offset(397f, 420f))
+          }
+          _uiState.update { it.copy(aiBusy = false, statusMessage = "AI清書イラストをキャンバスに貼付しました") }
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(aiBusy = false, statusMessage = err.message) }
+        }
+    }
+  }
+
+  fun generateEditableDiagramOnPage(topic: String) {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    viewModelScope.launch {
+      _uiState.update { it.copy(aiBusy = true, statusMessage = "編集可能AI図解を生成中...") }
+      V35AiWorkflows.generateEditableDiagram(st.settings.geminiApiKey, st.settings.geminiModel, topic)
+        .onSuccess { (newShapes, newTexts) ->
+          val cur = _uiState.value.pageObjects
+          updateAndPersistObjects(page.id, cur.copy(shapes = cur.shapes + newShapes, textBoxes = cur.textBoxes + newTexts))
+          _uiState.update { it.copy(aiBusy = false, statusMessage = "編集可能図解 (${newShapes.size}図形) を追加しました") }
+        }
+        .onFailure { err ->
+          _uiState.update { it.copy(aiBusy = false, statusMessage = err.message) }
+        }
+    }
+  }
+
+  fun generateContentAiCoverArt() {
+    val st = _uiState.value
+    val meta = st.meta ?: return
+    viewModelScope.launch {
+      _uiState.update { it.copy(aiBusy = true, statusMessage = "ノート内容からAI表紙を生成中...") }
+      val summaryHint = st.pages.firstOrNull()?.recognizedHandwritingText?.take(120)
+        ?: st.pageObjects.textBoxes.firstOrNull()?.text?.take(120)
+        ?: meta.title
+      GeminiApiClient.generateImage(
+        apiKey = st.settings.geminiApiKey,
+        model = st.settings.imageGenModel,
+        prompt = "Minimalist stylish vertical book cover illustration representing topic: ${meta.title}, context: $summaryHint. No text, clean editorial flat vector style.",
+      ).onSuccess { bytes ->
+        val fileName = "ai_cover_${System.currentTimeMillis()}.png"
+        val dest = repository.resolveMediaFile(notebookId, fileName)
+        withContext(Dispatchers.IO) { dest.outputStream().use { it.write(bytes) } }
+        repository.updateNotebookCover(notebookId, meta.coverColorHex, com.mynote.app.data.CoverStyle.PHOTO, fileName)
+        _uiState.update { it.copy(aiBusy = false, meta = meta.copy(coverStyle = com.mynote.app.data.CoverStyle.PHOTO, coverImageFileName = fileName), statusMessage = "内容連動AI表紙を設定しました") }
+      }.onFailure { err ->
+        _uiState.update { it.copy(aiBusy = false, statusMessage = err.message) }
+      }
+    }
+  }
+
+  fun gradeTapeWithFsrsRating(tapeId: String, rating: FsrsRating) {
+    val st = _uiState.value
+    val pageId = st.currentPage?.id ?: return
+    val nextTapes = st.pageObjects.tapes.map { t ->
+      if (t.id == tapeId) FsrsScheduler.scheduleReview(t, rating) else t
+    }
+    updateAndPersistObjects(pageId, st.pageObjects.copy(tapes = nextTapes))
+    viewModelScope.launch {
+      repository.recordStudyActivity(tapeReviewsDelta = 1)
+    }
+    reportStatus("FSRS 復習評価: ${rating.label} (${rating.stabilityFactorHint})")
+  }
+
+  fun exportDocumentMarkdown(outputStream: OutputStream) {
+    val st = _uiState.value
+    val meta = st.meta ?: return
+    viewModelScope.launch {
+      withContext(Dispatchers.IO) {
+        val md = DocumentMarkdownHelper.toMarkdown(meta.title, st.documentBlocks, meta.id)
+        outputStream.use { it.write(md.toByteArray(Charsets.UTF_8)) }
+      }
+      reportStatus("Markdown (.md) を書き出しました")
+    }
+  }
+
+  fun importDocumentMarkdown(context: Context, uri: Uri) {
+    viewModelScope.launch {
+      val text = withContext(Dispatchers.IO) {
+        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+      }
+      val (_, parsedBlocks) = DocumentMarkdownHelper.fromMarkdown(text)
+      if (parsedBlocks.isNotEmpty()) {
+        updateDocumentBlocks(_uiState.value.documentBlocks + parsedBlocks)
+        reportStatus("Markdown から ${parsedBlocks.size} ブロックを取込ました")
+      }
+    }
+  }
+
+  fun importCustomFontFile(context: Context, uri: Uri) {
+    viewModelScope.launch {
+      val fileName = repository.importCustomFont(context, uri)
+      if (fileName != null) {
+        val fonts = repository.getFontDir().listFiles()?.map { it.name }.orEmpty()
+        _uiState.update { it.copy(availableFonts = fonts, statusMessage = "カスタムフォント「$fileName」を導入しました") }
+      } else {
+        reportStatus("フォントファイルの読み込みに失敗しました")
+      }
+    }
+  }
+
+  fun refreshCalendarEvents(context: Context) {
+    viewModelScope.launch {
+      val cals = DeviceCalendarSyncManager.listAvailableCalendars(context)
+      val (s, e) = DeviceCalendarSyncManager.queryTodayRangeMillis()
+      val events = DeviceCalendarSyncManager.queryEventsForRange(context, s, e)
+      _uiState.update { it.copy(deviceCalendars = cals, todayCalendarEvents = events) }
+    }
+  }
+
+  fun insertCalendarAgenda(events: List<CalendarAgendaEvent>) {
+    val text = DeviceCalendarSyncManager.formatAgendaTextForPlanner(events)
+    addTextBox(text, Offset(60f, 110f))
+    reportStatus("本日の予定 (${events.size}件) をページへ挿入しました")
+  }
+
+  fun pushTaskToCalendar(context: Context, calendarId: Long, title: String) {
+    viewModelScope.launch {
+      DeviceCalendarSyncManager.insertEventToCalendar(
+        context = context,
+        calendarId = calendarId,
+        title = title,
+        startMillis = System.currentTimeMillis() + 3_600_000L,
+      ).onSuccess {
+        refreshCalendarEvents(context)
+        reportStatus("カレンダーに予定を登録しました")
+      }.onFailure { err ->
+        reportStatus(err.message ?: "カレンダー登録に失敗しました")
+      }
+    }
+  }
+
+  fun exportNotebookDocx(outputStream: OutputStream) {
+    val st = _uiState.value
+    val doc = snapshotCurrentDocument() ?: return
+    viewModelScope.launch {
+      val bitmaps = mutableListOf<Bitmap>()
+      try {
+        val pageTexts = st.pages.mapIndexed { idx, p ->
+          val objs = if (idx == st.currentPageIndex) st.pageObjects else repository.loadPageObjects(notebookId, p.id)
+          val bmp = PdfHelper.renderPageToBitmap(repository, notebookId, doc.meta, p, scalePxPerDp = 1.1f)
+          bitmaps += bmp
+          buildString {
+            if (p.recognizedHandwritingText.isNotBlank()) appendLine(p.recognizedHandwritingText)
+            objs.textBoxes.forEach { appendLine(it.text) }
+            objs.stickyNotes.forEach { appendLine("${it.title}: ${it.body}") }
+          }.trim()
+        }
+        OfficeAndEpubConverter.exportNotebookToDocx(doc.meta.title, pageTexts, bitmaps, outputStream)
+        reportStatus("Word (.docx) を書き出しました")
+      } finally {
+        bitmaps.forEach { it.recycle() }
+        runCatching { outputStream.close() }
+      }
+    }
+  }
+
+  fun exportNotebookPptx(outputStream: OutputStream) {
+    val st = _uiState.value
+    val doc = snapshotCurrentDocument() ?: return
+    viewModelScope.launch {
+      val bitmaps = mutableListOf<Bitmap>()
+      try {
+        val pageTexts = st.pages.mapIndexed { idx, p ->
+          val objs = if (idx == st.currentPageIndex) st.pageObjects else repository.loadPageObjects(notebookId, p.id)
+          val bmp = PdfHelper.renderPageToBitmap(repository, notebookId, doc.meta, p, scalePxPerDp = 1.1f)
+          bitmaps += bmp
+          buildString {
+            if (p.recognizedHandwritingText.isNotBlank()) appendLine(p.recognizedHandwritingText)
+            objs.textBoxes.forEach { appendLine(it.text) }
+          }.trim()
+        }
+        OfficeAndEpubConverter.exportNotebookToPptx(doc.meta.title, pageTexts, bitmaps, outputStream)
+        reportStatus("PowerPoint (.pptx) スライドを書き出しました")
+      } finally {
+        bitmaps.forEach { it.recycle() }
+        runCatching { outputStream.close() }
+      }
+    }
+  }
+
+  fun exportCurrentPageDxf(outputStream: OutputStream) {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    viewModelScope.launch {
+      withContext(Dispatchers.IO) {
+        val paired = page.layers.map { lm -> lm to st.layerStrokes[lm.id].orEmpty() }
+        val dxf = ProCadExporter.buildDxfString(page.totalWidthDp, page.totalHeightDp, paired, st.pageObjects)
+        outputStream.use { it.write(dxf.toByteArray(Charsets.UTF_8)) }
+      }
+      reportStatus("AutoCAD DXF (.dxf) を書き出しました")
+    }
+  }
+
+  fun exportCurrentPagePsd(outputStream: OutputStream) {
+    val st = _uiState.value
+    val meta = st.meta ?: return
+    val page = st.currentPage ?: return
+    viewModelScope.launch {
+      withContext(Dispatchers.IO) {
+        val w = page.totalWidthDp.toInt().coerceIn(200, 1600)
+        val h = page.totalHeightDp.toInt().coerceIn(200, 2200)
+        val merged = PdfHelper.renderPageToBitmap(repository, notebookId, meta, page, scalePxPerDp = 1f)
+        val layerBmps = page.layers.filter { it.isVisible }.map { lm ->
+          val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+          val c = android.graphics.Canvas(bmp)
+          val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { style = android.graphics.Paint.Style.STROKE }
+          st.layerStrokes[lm.id].orEmpty().forEach { ts ->
+            paint.color = ts.stroke.brush.colorLong.toInt()
+            paint.strokeWidth = ts.stroke.brush.size.coerceAtLeast(1f)
+            val pts = ShapeRecognizer.extractPoints(ts.stroke)
+            if (pts.size >= 2) {
+              val p = android.graphics.Path().apply {
+                moveTo(pts[0].x, pts[0].y)
+                for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
+              }
+              c.drawPath(p, paint)
+            }
+          }
+          lm.name to bmp
+        }
+        try {
+          outputStream.use { ProCadExporter.writeLayeredPsd(it, w, h, layerBmps, merged) }
+        } finally {
+          merged.recycle()
+          layerBmps.forEach { it.second.recycle() }
+        }
+      }
+      reportStatus("レイヤー保持 PSD (.psd) を書き出しました")
+    }
+  }
+
+  fun exportCurrentPageCleanSvg(outputStream: OutputStream) {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    viewModelScope.launch {
+      withContext(Dispatchers.IO) {
+        val paired = page.layers.map { lm -> lm to st.layerStrokes[lm.id].orEmpty() }
+        val svg = ProCadExporter.buildCleanVectorSvg(page.totalWidthDp, page.totalHeightDp, paired, st.pageObjects)
+        outputStream.use { it.write(svg.toByteArray(Charsets.UTF_8)) }
+      }
+      reportStatus("クリーンベクター SVG (.svg) を書き出しました")
     }
   }
 

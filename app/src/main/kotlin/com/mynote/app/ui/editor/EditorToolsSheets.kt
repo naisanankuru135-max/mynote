@@ -103,6 +103,7 @@ import com.mynote.app.data.TapeItem
 import com.mynote.app.data.PdfExportOptions
 import com.mynote.app.data.PenSlot
 import com.mynote.app.data.PenToolType
+import com.mynote.app.data.ShapeGuideMode
 import com.mynote.app.data.ShapeType
 import com.mynote.app.data.StickyNoteItem
 import com.mynote.app.data.TextBoxItem
@@ -136,6 +137,15 @@ fun PenCustomizerSheet(
   onTogglePenHaptic: () -> Unit = {},
   autoLayerByBrushEnabled: Boolean = false,
   onToggleAutoLayerByBrush: () -> Unit = {},
+  highlighterAutoHorizontalSnap: Boolean = false,
+  onToggleHighlighterAutoHorizontalSnap: () -> Unit = {},
+  zeroSwitchPenGesturesEnabled: Boolean = false,
+  onToggleZeroSwitchPenGestures: () -> Unit = {},
+  magneticSnapEnabled: Boolean = false,
+  onToggleMagneticSnap: () -> Unit = {},
+  activeShapeGuide: ShapeGuideMode? = null,
+  onSelectShapeGuide: (ShapeGuideMode?) -> Unit = {},
+  onImportCustomFont: (() -> Unit)? = null,
 ) {
   var hexText by remember(slot.id, slot.colorHex) {
     mutableStateOf(String.format("#%06X", (slot.colorHex and 0xFFFFFF)))
@@ -364,6 +374,30 @@ fun PenCustomizerSheet(
       Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Text("蛍光ペン自動レイヤー振り分け", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
         Switch(checked = autoLayerByBrushEnabled, onCheckedChange = { onToggleAutoLayerByBrush() })
+      }
+      Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text("蛍光ペン自動水平スナップ補正", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        Switch(checked = highlighterAutoHorizontalSnap, onCheckedChange = { onToggleHighlighterAutoHorizontalSnap() })
+      }
+      Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text("ゼロ切替ペンジェスチャー（分割/結合/囲み/L字）", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        Switch(checked = zeroSwitchPenGesturesEnabled, onCheckedChange = { onToggleZeroSwitchPenGestures() })
+      }
+      Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text("端点・中点・交点 磁気スナップ作図", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        Switch(checked = magneticSnapEnabled, onCheckedChange = { onToggleMagneticSnap() })
+      }
+      Text("精密作図シェイプガイド (5種)", style = MaterialTheme.typography.labelLarge)
+      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+        FilterChip(selected = activeShapeGuide == null, onClick = { onSelectShapeGuide(null) }, label = { Text("なし", style = MaterialTheme.typography.labelSmall) })
+        ShapeGuideMode.entries.forEach { g ->
+          FilterChip(selected = activeShapeGuide == g, onClick = { onSelectShapeGuide(g) }, label = { Text(g.displayName, style = MaterialTheme.typography.labelSmall) })
+        }
+      }
+      if (onImportCustomFont != null) {
+        OutlinedButton(onClick = { onDismiss(); onImportCustomFont() }, modifier = Modifier.fillMaxWidth()) {
+          Text("カスタムフォント (.ttf / .otf) を追加導入")
+        }
       }
 
       Spacer(Modifier.height(16.dp))

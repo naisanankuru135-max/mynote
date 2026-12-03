@@ -35,6 +35,11 @@ enum class PaperTemplate(
   TWO_COLUMN("2カラム比較"),
   PLANNER("プランナー"),
   DARK_GRID("ダーク方眼", isDark = true),
+  PERSPECTIVE_1PT("1点透視パース"),
+  PERSPECTIVE_2PT("2点透視パース"),
+  PERSPECTIVE_3PT("3点透視パース"),
+  ISOMETRIC("アイソメトリック"),
+  TRIANGULAR("三角グリッド"),
 }
 
 @Serializable
@@ -197,18 +202,49 @@ enum class AiWorkspaceTab(val label: String) {
  * Supported brush families mapped onto Android Ink [StockBrushes].
  */
 @Serializable
+enum class FsrsRating(val label: String, val stabilityFactorHint: String) {
+  AGAIN("もう一度", "10分"),
+  HARD("難しい", "半日"),
+  GOOD("普通", "標準"),
+  EASY("簡単", "余裕"),
+}
+
+@Serializable
+enum class ShapeGuideMode(val displayName: String) {
+  LINE("直線定規"),
+  CIRCLE_ARC("円弧コンパス"),
+  ANGLE("分度器ガイド"),
+  ELLIPSE("楕円ガイド"),
+  RECTANGLE("長方形ガイド"),
+}
+
+@Serializable
 enum class PenToolType(val displayName: String, val defaultAlpha: Float = 1f) {
   FOUNTAIN_PEN("万年筆", 1f),
   BALLPOINT("ボールペン", 1f),
   DASHED_PEN("破線ペン", 1f),
+  DOTTED_PEN("点線ペン", 1f),
+  PENCIL_FINE("極細鉛筆(0.1mm〜)", 0.92f),
+  WATERCOLOR("水彩混色ブラシ", 0.55f),
+  AIRBRUSH("エアブラシ", 0.45f),
+  CHISEL("チゼルペン", 1f),
+  OUTLINE_GEL("白抜き縁取りゲル", 1f),
+  SHADOW_GEL("影付きゲル", 1f),
+  WIRE_PEN("等幅ワイヤー(CAD)", 1f),
   HIGHLIGHTER("蛍光ペン", 0.35f);
 
   fun toBrushFamily(): BrushFamily = when (this) {
-    FOUNTAIN_PEN -> StockBrushes.pressurePen()
-    BALLPOINT -> StockBrushes.marker()
-    DASHED_PEN -> StockBrushes.dashedLine()
+    FOUNTAIN_PEN, CHISEL, OUTLINE_GEL, SHADOW_GEL -> StockBrushes.pressurePen()
+    BALLPOINT, PENCIL_FINE, WATERCOLOR, AIRBRUSH, WIRE_PEN -> StockBrushes.marker()
+    DASHED_PEN, DOTTED_PEN -> StockBrushes.dashedLine()
     HIGHLIGHTER -> StockBrushes.highlighter()
   }
+
+  val usesCustomRenderPass: Boolean
+    get() = when (this) {
+      DOTTED_PEN, PENCIL_FINE, WATERCOLOR, AIRBRUSH, CHISEL, OUTLINE_GEL, SHADOW_GEL, WIRE_PEN -> true
+      else -> false
+    }
 }
 
 /**
@@ -226,8 +262,8 @@ data class PenSlot(
   val pressureGamma: Float = 1f,
 ) {
   fun toBrush(): Brush {
-    val safeSize = sizeDp.coerceIn(0.5f, 64f)
-    val safeEpsilon = 0.05f.coerceAtMost(safeSize)
+    val safeSize = sizeDp.coerceIn(0.1f, 64f)
+    val safeEpsilon = 0.02f.coerceAtMost(safeSize)
     val baseColor = Color(colorHex).copy(alpha = alpha.coerceIn(0.05f, 1f))
     return Brush.createWithComposeColor(
       family = toolType.toBrushFamily(),
@@ -296,6 +332,7 @@ data class PageMeta(
   val recognizedHandwritingText: String = "",
   val isCoverPage: Boolean = false,
   val pdfOpacity: Float = 1f,
+  val vanishingPoints: List<NormalizedPoint> = emptyList(),
 ) {
   val effectiveWidthDp: Float
     get() = if ((rotationDegrees % 180) != 0) heightDp else widthDp
@@ -317,10 +354,25 @@ data class PageMeta(
 enum class ShapeType(val displayName: String) {
   LINE("直線"),
   RECTANGLE("四角形"),
+  SQUARE("正方形"),
+  ROUNDED_RECT("角丸四角形"),
   CIRCLE("円・楕円"),
+  ELLIPSE("楕円"),
   ARROW("矢印"),
+  DOUBLE_ARROW("両矢印"),
   TRIANGLE("三角形"),
+  RIGHT_TRIANGLE("直角三角形"),
   DIAMOND("ひし形"),
+  PARALLELOGRAM("平行四辺形"),
+  TRAPEZOID("台形"),
+  PENTAGON("五角形"),
+  HEXAGON("六角形"),
+  STAR("星形"),
+  HEART("ハート"),
+  PARABOLA("放物線"),
+  ARC("円弧"),
+  SPIRAL("螺旋"),
+  CLOUD("雲形"),
   CALLOUT("吹き出し"),
   BRACKET("カッコ"),
   COORDINATE_AXES("X-Y座標軸"),
@@ -377,6 +429,10 @@ data class ImageItem(
   val caption: String = "",
   val groupId: String? = null,
   val cropPolygon: List<NormalizedPoint> = emptyList(),
+  val linkedVideoUri: String? = null,
+  val linkedVideoTimestampMs: Long = -1L,
+  val linkedNotebookId: String? = null,
+  val linkedPageIndex: Int? = null,
 )
 
 /**
@@ -425,6 +481,8 @@ data class TextBoxItem(
   val isRtl: Boolean = false,
   val lineSpacingMultiplier: Float = 1.25f,
   val isEraserProtected: Boolean = true,
+  val linkedNotebookId: String? = null,
+  val linkedPageIndex: Int? = null,
 )
 
 @Serializable
@@ -569,6 +627,47 @@ data class PdfDirectEditRecord(
   val pageHeightPt: Float = 842f,
 )
 
+@Serializable
+data class InternalLinkItem(
+  val id: String = UUID.randomUUID().toString(),
+  val label: String,
+  val sourcePageIndex: Int,
+  val sourceWorldX: Float,
+  val sourceWorldY: Float,
+  val widthDp: Float = 160f,
+  val heightDp: Float = 36f,
+  val targetNotebookId: String? = null,
+  val targetPageIndex: Int = 0,
+  val targetTitle: String = "",
+  val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class ClosedFillRegion(
+  val id: String = UUID.randomUUID().toString(),
+  val points: List<NormalizedPoint>,
+  val fillColorHex: Long = 0x5538BDF8L,
+  val areaCm2: Float = 0f,
+)
+
+@Serializable
+data class SignatureStamp(
+  val id: String = UUID.randomUUID().toString(),
+  val name: String = "署名",
+  val svgContent: String,
+  val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class NotebookSnapshotMeta(
+  val id: String,
+  val createdAtMs: Long,
+  val label: String,
+  val pageCount: Int,
+  val strokeCount: Int,
+  val reason: String = "自動スナップショット",
+)
+
 /**
  * Stored structured objects for a single page.
  */
@@ -585,6 +684,9 @@ data class PageObjects(
   val pdfHighlights: List<PdfHighlightItem> = emptyList(),
   val pageTranslations: List<PdfTranslationOverlayItem> = emptyList(),
   val referenceLinks: List<PdfReferenceLink> = emptyList(),
+  val internalLinks: List<InternalLinkItem> = emptyList(),
+  val fillRegions: List<ClosedFillRegion> = emptyList(),
+  val formFieldValues: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -897,6 +999,14 @@ data class AppSettings(
   val examCountdownTitle: String = "",
   val examCountdownDateMs: Long = 0L,
   val recentStampIds: List<String> = emptyList(),
+  val customFontPaths: List<String> = emptyList(),
+  val savedSignatures: List<SignatureStamp> = emptyList(),
+  val highlighterAutoHorizontalSnap: Boolean = false,
+  val zeroSwitchPenGesturesEnabled: Boolean = false,
+  val magneticSnapEnabled: Boolean = false,
+  val floatingMemoOpacity: Float = 0.85f,
+  val screenOffMemoDefaultNotebookId: String = "",
+  val wearSyncAutoCreateNotebook: Boolean = true,
 )
 
 const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
@@ -943,7 +1053,16 @@ data class TimedStroke(
   val timestampMs: Long = System.currentTimeMillis(),
   val groupId: String? = null,
   val anchorImageId: String? = null,
-)
+  val toolTypeOverride: PenToolType? = null,
+) {
+  val effectiveToolType: PenToolType
+    get() = toolTypeOverride ?: when (stroke.brush.family) {
+      StockBrushes.highlighter() -> PenToolType.HIGHLIGHTER
+      StockBrushes.dashedLine() -> PenToolType.DASHED_PEN
+      StockBrushes.pressurePen() -> PenToolType.FOUNTAIN_PEN
+      else -> PenToolType.BALLPOINT
+    }
+}
 
 /**
  * Serialized stroke record containing compressed input bytes, brush params, and creation timestamp.

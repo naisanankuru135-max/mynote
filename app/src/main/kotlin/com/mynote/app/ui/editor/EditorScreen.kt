@@ -69,6 +69,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Flare
+import androidx.compose.material.icons.filled.FormatColorFill
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Gesture
@@ -202,6 +203,9 @@ import com.mynote.app.data.StylusButtonAction
 import com.mynote.app.data.TapeItem
 import com.mynote.app.data.ToolbarPosition
 import androidx.compose.ui.input.pointer.pointerInput
+import android.net.Uri
+import com.mynote.app.data.CanvasSnapEngine
+import com.mynote.app.data.FsrsRating
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -342,6 +346,16 @@ private fun SingleEditorPane(
   var showGeminiStudioSheet by remember { mutableStateOf(false) }
   var showTimelapseSheet by remember { mutableStateOf(false) }
   var showMoreMenuSheet by remember { mutableStateOf(false) }
+  var activeV35Dialog by remember { mutableStateOf<String?>(null) }
+  var activeVideoUri by remember { mutableStateOf("") }
+  var activeVideoSeekMs by remember { mutableStateOf(0L) }
+  var perspectiveWarpDialogOpen by remember { mutableStateOf(false) }
+  var hasCalendarPermission by remember {
+    mutableStateOf(
+      ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED,
+    )
+  }
   var showSplitPicker by remember { mutableStateOf(false) }
   var showPaperStudioSheet by remember { mutableStateOf(false) }
   var showCopyPageNotebookDialog by remember { mutableStateOf(false) }
@@ -612,6 +626,66 @@ private fun SingleEditorPane(
         viewModel.exportAllAudioZip(out)
       }
     }
+  }
+
+  val fontPickerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) viewModel.importCustomFontFile(context, uri)
+  }
+  val mdImportLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) viewModel.importDocumentMarkdown(context, uri)
+  }
+  val mdExportLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("text/markdown"),
+  ) { uri ->
+    if (uri != null) context.contentResolver.openOutputStream(uri)?.let { viewModel.exportDocumentMarkdown(it) }
+  }
+  val docxExportLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+  ) { uri ->
+    if (uri != null) context.contentResolver.openOutputStream(uri)?.let { viewModel.exportNotebookDocx(it) }
+  }
+  val pptxExportLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+  ) { uri ->
+    if (uri != null) context.contentResolver.openOutputStream(uri)?.let { viewModel.exportNotebookPptx(it) }
+  }
+  val dxfExportLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("application/dxf"),
+  ) { uri ->
+    if (uri != null) context.contentResolver.openOutputStream(uri)?.let { viewModel.exportCurrentPageDxf(it) }
+  }
+  val psdExportLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("image/vnd.adobe.photoshop"),
+  ) { uri ->
+    if (uri != null) context.contentResolver.openOutputStream(uri)?.let { viewModel.exportCurrentPagePsd(it) }
+  }
+  val cleanSvgExportLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("image/svg+xml"),
+  ) { uri ->
+    if (uri != null) context.contentResolver.openOutputStream(uri)?.let { viewModel.exportCurrentPageCleanSvg(it) }
+  }
+  val videoPickerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) {
+      runCatching {
+        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      activeVideoUri = uri.toString()
+      activeVideoSeekMs = 0L
+      activeV35Dialog = "video"
+    }
+  }
+  val calendarPermLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestMultiplePermissions(),
+  ) { granted ->
+    val ok = (granted[Manifest.permission.READ_CALENDAR] == true) && (granted[Manifest.permission.WRITE_CALENDAR] == true)
+    hasCalendarPermission = ok
+    if (ok) viewModel.refreshCalendarEvents(context)
   }
 
   LaunchedEffect(uiState.statusMessage) {
@@ -970,6 +1044,8 @@ private fun SingleEditorPane(
           title = meta.title,
           blocks = uiState.documentBlocks,
           onUpdateBlocks = viewModel::updateDocumentBlocks,
+          onExportMarkdown = { mdExportLauncher.launch("${meta.title}.md") },
+          onImportMarkdown = { mdImportLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*")) },
           modifier = Modifier.fillMaxSize(),
         )
       } else {
@@ -1106,6 +1182,24 @@ private fun SingleEditorPane(
             onOpenAlignSheet = viewModel::openAlignSheet,
             onGroupObject = viewModel::groupSingleObjectWithNearby,
             onGenerateLassoQuiz = { viewModel.generateInteractiveQuizFromCurrentPage(fromLasso = true) },
+            onTapInternalLink = { link ->
+              if (!link.targetNotebookId.isNullOrBlank() && link.targetNotebookId != notebookId) {
+                onOpenNotebook(link.targetNotebookId, link.targetPageIndex)
+              } else {
+                viewModel.selectPage(link.targetPageIndex)
+              }
+            },
+            onOpenLinkedVideoFrame = { videoUri, seekMs ->
+              activeVideoUri = videoUri
+              activeVideoSeekMs = seekMs
+              activeV35Dialog = "video"
+            },
+            onGradeTapeRating = viewModel::gradeTapeWithFsrsRating,
+            onCopyLassoMathLatex = {
+              viewModel.extractLassoMathToLatex()
+              activeV35Dialog = "ask_latex"
+            },
+            onApplyLassoPerspectiveWarp = { _, _ -> perspectiveWarpDialogOpen = true },
           )
         }
 
@@ -1196,6 +1290,11 @@ private fun SingleEditorPane(
             penSoundEnabled = uiState.settings.penSoundEnabled,
             penHapticEnabled = uiState.settings.penHapticsEnabled,
             penFeedbackManager = viewModel.penFeedbackManager,
+          inkReplayCutoffMs = uiState.inkReplayCutoffMs,
+          onMouseWheelScroll = viewModel::handleMouseWheelScroll,
+          onMouseWheelZoom = viewModel::handleMouseWheelZoom,
+          activeShapeGuide = uiState.activeShapeGuide,
+          onTapFloodFill = viewModel::floodFillAtWorldPoint,
           )
           renderObjectsOverlay(page, uiState.pageObjects, uiState.camera, true)
         }
@@ -1673,6 +1772,11 @@ private fun SingleEditorPane(
           penSoundEnabled = uiState.settings.penSoundEnabled,
           penHapticEnabled = uiState.settings.penHapticsEnabled,
           penFeedbackManager = viewModel.penFeedbackManager,
+          inkReplayCutoffMs = uiState.inkReplayCutoffMs,
+          onMouseWheelScroll = viewModel::handleMouseWheelScroll,
+          onMouseWheelZoom = viewModel::handleMouseWheelZoom,
+          activeShapeGuide = uiState.activeShapeGuide,
+          onTapFloodFill = viewModel::floodFillAtWorldPoint,
         )
         uiState.visibleStripRange.forEach { idx ->
           val stripPage = uiState.pages.getOrNull(idx) ?: return@forEach
@@ -2622,6 +2726,21 @@ private fun SingleEditorPane(
           Text("UI復帰 (4本指タップ)", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
         }
       }
+
+      if (uiState.inkReplayActive) {
+        Surface(
+          onClick = viewModel::toggleInkReplay,
+          shape = RoundedCornerShape(16.dp),
+          color = MaterialTheme.colorScheme.primaryContainer,
+          tonalElevation = 6.dp,
+          modifier = Modifier
+            .align(Alignment.TopCenter)
+            .statusBarsPadding()
+            .padding(top = 64.dp),
+        ) {
+          Text("筆順インク再生中（タップで停止）", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+        }
+      }
     }
   }
 
@@ -2666,6 +2785,15 @@ private fun SingleEditorPane(
       onTogglePenHaptic = viewModel::togglePenHaptic,
       autoLayerByBrushEnabled = uiState.settings.autoLayerByBrush,
       onToggleAutoLayerByBrush = viewModel::toggleAutoLayerByBrush,
+      highlighterAutoHorizontalSnap = uiState.settings.highlighterAutoHorizontalSnap,
+      onToggleHighlighterAutoHorizontalSnap = viewModel::toggleHighlighterAutoHorizontalSnap,
+      zeroSwitchPenGesturesEnabled = uiState.settings.zeroSwitchPenGesturesEnabled,
+      onToggleZeroSwitchPenGestures = viewModel::toggleZeroSwitchPenGestures,
+      magneticSnapEnabled = uiState.settings.magneticSnapEnabled,
+      onToggleMagneticSnap = viewModel::toggleMagneticSnap,
+      activeShapeGuide = uiState.activeShapeGuide,
+      onSelectShapeGuide = viewModel::setActiveShapeGuide,
+      onImportCustomFont = { fontPickerLauncher.launch(arrayOf("font/ttf", "font/otf", "application/x-font-ttf", "application/octet-stream", "*/*")) },
     )
   }
 
@@ -3024,6 +3152,25 @@ private fun SingleEditorPane(
       onOpenAlignSheet = viewModel::openAlignSheet,
       onOpenQuickAccessDrawer = viewModel::toggleQuickAccessDrawer,
       onExtractPdfPages = { showExtractPdfDialog = true },
+      onOpenV35ProHub = { key ->
+        when (key) {
+          "ink_replay" -> viewModel.toggleInkReplay()
+          "snapshots" -> {
+            viewModel.refreshSnapshots()
+            activeV35Dialog = "snapshots"
+          }
+          "form_sig" -> {
+            viewModel.loadCurrentPageFormFields()
+            activeV35Dialog = "form_sig"
+          }
+          "calendar" -> {
+            if (hasCalendarPermission) viewModel.refreshCalendarEvents(context)
+            activeV35Dialog = "calendar"
+          }
+          "video" -> activeV35Dialog = "video"
+          else -> activeV35Dialog = key
+        }
+      },
     )
   }
 
@@ -3294,6 +3441,191 @@ private fun SingleEditorPane(
       },
       dismissButton = {
         TextButton(onClick = { editingShapeLabel = null }) { Text("キャンセル") }
+      },
+    )
+  }
+
+  when (activeV35Dialog) {
+    "graph" -> FunctionGraphPlotterDialog(
+      onInsertGraphBitmap = { bmp, expr ->
+        activeV35Dialog = null
+        viewModel.insertFunctionGraphBitmap(bmp, expr)
+      },
+      onDismiss = { activeV35Dialog = null },
+    )
+    "form_sig" -> PdfFormAndSignatureDialog(
+      formFields = uiState.pageFormFields,
+      savedSignatures = uiState.settings.savedSignatures,
+      onSaveFormValues = { vals ->
+        activeV35Dialog = null
+        viewModel.saveCurrentPageFormValues(context, vals)
+      },
+      onSaveSignature = viewModel::saveSignatureStamp,
+      onInsertSignatureSvg = { svg ->
+        activeV35Dialog = null
+        viewModel.insertSignatureStampSvg(svg)
+      },
+      onDeleteSignature = viewModel::deleteSignatureStamp,
+      onDismiss = { activeV35Dialog = null },
+    )
+    "snapshots" -> VersionHistoryDialog(
+      snapshots = uiState.snapshots,
+      onCreateManualSnapshot = viewModel::createManualSnapshot,
+      onRestoreSnapshot = { snapId ->
+        activeV35Dialog = null
+        viewModel.restoreSnapshot(snapId)
+      },
+      onDeleteSnapshot = viewModel::deleteSnapshot,
+      onDismiss = { activeV35Dialog = null },
+    )
+    "ask_latex" -> AskNotesAndLatexDialog(
+      initialLatex = uiState.extractedLatexCode.orEmpty(),
+      isBusy = uiState.aiBusy,
+      citationResult = uiState.citationAnswer,
+      onAskCrossNotebooks = viewModel::askCrossNotebooks,
+      onJumpToCitation = { targetNbId, pageIdx ->
+        activeV35Dialog = null
+        if (targetNbId == notebookId) viewModel.selectPage(pageIdx)
+        else onOpenNotebook(targetNbId, pageIdx)
+      },
+      onDismiss = { activeV35Dialog = null },
+    )
+    "links" -> InternalLinkPickerDialog(
+      currentNotebookId = notebookId,
+      currentPageCount = uiState.pages.size,
+      allNotebooks = uiState.otherNotebooks,
+      currentPageLinks = uiState.pageObjects.internalLinks,
+      onCreateLink = { label, targetNbId, targetPageIdx, targetTitle ->
+        viewModel.addInternalLink(label, targetNbId, targetPageIdx, targetTitle)
+      },
+      onJumpLink = { link ->
+        activeV35Dialog = null
+        if (!link.targetNotebookId.isNullOrBlank() && link.targetNotebookId != notebookId) {
+          onOpenNotebook(link.targetNotebookId, link.targetPageIndex)
+        } else {
+          viewModel.selectPage(link.targetPageIndex)
+        }
+      },
+      onDeleteLink = viewModel::deleteInternalLink,
+      onDismiss = { activeV35Dialog = null },
+    )
+    "video" -> VideoLectureStudyDialog(
+      initialVideoUri = activeVideoUri,
+      initialSeekMs = activeVideoSeekMs,
+      isAiBusy = uiState.aiBusy,
+      aiAnalysis = uiState.videoAiAnalysis,
+      onCaptureFrameAndInsert = { bmp, ms, uri ->
+        activeV35Dialog = null
+        viewModel.insertVideoFrameImage(bmp, ms, uri)
+      },
+      onRunAiAnalysis = { uriOrUrl -> viewModel.analyzeVideoWithAi(context, uriOrUrl) },
+      onInsertFlashcardTapes = { cards ->
+        activeV35Dialog = null
+        viewModel.insertFlashcardsAsTapes(cards)
+      },
+      onPickLocalVideo = { videoPickerLauncher.launch(arrayOf("video/*")) },
+      onDismiss = { activeV35Dialog = null },
+    )
+    "calendar" -> CalendarSyncDialog(
+      hasPermission = hasCalendarPermission,
+      calendars = uiState.deviceCalendars,
+      todayEvents = uiState.todayCalendarEvents,
+      onRequestPermission = {
+        calendarPermLauncher.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
+      },
+      onRefreshEvents = { viewModel.refreshCalendarEvents(context) },
+      onInsertAgendaIntoPage = { events ->
+        activeV35Dialog = null
+        viewModel.insertCalendarAgenda(events)
+      },
+      onPushTaskToCalendar = { calId, title -> viewModel.pushTaskToCalendar(context, calId, title) },
+      onDismiss = { activeV35Dialog = null },
+    )
+    "pro_studio" -> ProExportAndAiStudioDialog(
+      isAiBusy = uiState.aiBusy,
+      onSketchToImage = { p ->
+        activeV35Dialog = null
+        viewModel.sketchToImageCurrentPage(p)
+      },
+      onGenerateEditableDiagram = { topic ->
+        activeV35Dialog = null
+        viewModel.generateEditableDiagramOnPage(topic)
+      },
+      onInsertAiHandwritingSummary = {
+        activeV35Dialog = null
+        viewModel.insertAiHandwritingSummary()
+      },
+      onGenerateAiCoverArt = {
+        activeV35Dialog = null
+        viewModel.generateContentAiCoverArt()
+      },
+      onExportDocx = {
+        activeV35Dialog = null
+        docxExportLauncher.launch("${meta.title}.docx")
+      },
+      onExportPptx = {
+        activeV35Dialog = null
+        pptxExportLauncher.launch("${meta.title}.pptx")
+      },
+      onExportDxf = {
+        activeV35Dialog = null
+        dxfExportLauncher.launch("${meta.title}_P${uiState.currentPageIndex + 1}.dxf")
+      },
+      onExportPsd = {
+        activeV35Dialog = null
+        psdExportLauncher.launch("${meta.title}_P${uiState.currentPageIndex + 1}.psd")
+      },
+      onExportCleanSvg = {
+        activeV35Dialog = null
+        cleanSvgExportLauncher.launch("${meta.title}_P${uiState.currentPageIndex + 1}_clean.svg")
+      },
+      onDismiss = { activeV35Dialog = null },
+    )
+  }
+
+  if (perspectiveWarpDialogOpen) {
+    val b = uiState.selectedStrokeBoundsWorld
+    var topPinch by remember { mutableStateOf(0.22f) }
+    var skewX by remember { mutableStateOf(0.15f) }
+    AlertDialog(
+      onDismissRequest = { perspectiveWarpDialogOpen = false },
+      title = { Text("4点遠近パース変形") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text("選択中の手書きストロークを遠近台形・斜体へ射影変換します。", style = MaterialTheme.typography.bodySmall)
+          Text("上辺すぼめ量: ${(topPinch * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+          Slider(value = topPinch, onValueChange = { topPinch = it }, valueRange = -0.35f..0.42f)
+          Text("横シアー傾斜: ${(skewX * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+          Slider(value = skewX, onValueChange = { skewX = it }, valueRange = -0.35f..0.35f)
+        }
+      },
+      confirmButton = {
+        Button(
+          enabled = b != null,
+          onClick = {
+            perspectiveWarpDialogOpen = false
+            if (b != null) {
+              val src = listOf(
+                Offset(b.left, b.top),
+                Offset(b.right, b.top),
+                Offset(b.right, b.bottom),
+                Offset(b.left, b.bottom),
+              )
+              val dxTop = b.width * topPinch
+              val skew = b.width * skewX
+              val dst = listOf(
+                Offset(b.left + dxTop + skew, b.top),
+                Offset(b.right - dxTop + skew, b.top),
+                Offset(b.right - skew, b.bottom),
+                Offset(b.left - skew, b.bottom),
+              )
+              viewModel.applyLassoPerspectiveWarp(src, dst)
+            }
+          },
+        ) { Text("遠近変換を適用") }
+      },
+      dismissButton = {
+        TextButton(onClick = { perspectiveWarpDialogOpen = false }) { Text("キャンセル") }
       },
     )
   }
@@ -3678,6 +4010,7 @@ private fun EditorToolBar(
     if (hasPdf) {
       ToolChip(activeTool == EditorTool.PDF_TEXT_EDIT, Icons.Default.TextFields, "PDF文字", showLabels) { onSelectTool(EditorTool.PDF_TEXT_EDIT) }
     }
+    ToolChip(activeTool == EditorTool.FILL_REGION, Icons.Default.FormatColorFill, "塗り潰し", showLabels) { onSelectTool(EditorTool.FILL_REGION) }
     ToolChip(activeTool == EditorTool.PAN, Icons.Default.PanTool, "移動", showLabels) { onSelectTool(EditorTool.PAN) }
 
     if (activeLayerLocked) {
@@ -3737,14 +4070,17 @@ private fun ColorPalettePill(
   onColorClick: (Long) -> Unit,
   onOpenMoreColors: () -> Unit,
 ) {
-  val palette = recentColors.take(5)
+  val palette = recentColors.take(48)
   Surface(
     shape = RoundedCornerShape(26.dp),
     tonalElevation = 5.dp,
     shadowElevation = 5.dp,
   ) {
     Row(
-      modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+      modifier = Modifier
+        .widthIn(max = 260.dp)
+        .horizontalScroll(rememberScrollState())
+        .padding(horizontal = 10.dp, vertical = 7.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {

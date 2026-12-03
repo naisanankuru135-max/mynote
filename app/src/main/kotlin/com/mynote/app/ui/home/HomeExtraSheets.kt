@@ -80,6 +80,8 @@ import com.mynote.app.data.AppSettings
 import com.mynote.app.data.COVER_COLOR_PRESETS
 import com.mynote.app.data.DailyStudyMetric
 import com.mynote.app.data.DueTapeItem
+import com.mynote.app.data.FsrsRating
+import com.mynote.app.data.FsrsScheduler
 import com.mynote.app.data.NotebookDocument
 import com.mynote.app.data.NotebookMeta
 import com.mynote.app.data.SmartAccessBundle
@@ -108,6 +110,13 @@ fun QuickCreateTileSheet(
   onImportMultiPdf: () -> Unit = {},
   onCreateDiary: () -> Unit = {},
   onOpenSmartViews: () -> Unit = {},
+  onImportOfficeEpub: () -> Unit = {},
+  onImportMarkdown: () -> Unit = {},
+  onOpenWebClipper: () -> Unit = {},
+  onOpenAudioOverview: () -> Unit = {},
+  onOpenWearVoiceSync: () -> Unit = {},
+  onOpenScreenOffOverlay: () -> Unit = {},
+  onOpenCitationAsk: () -> Unit = {},
 ) {
   ModalBottomSheet(onDismissRequest = onDismiss) {
     Column(
@@ -133,6 +142,13 @@ fun QuickCreateTileSheet(
         QuickTileItem(Icons.Default.CreateNewFolder, "フォルダ作成") { onDismiss(); onCreateFolder() }
         QuickTileItem(Icons.Default.Draw, "デジタルダイアリー") { onDismiss(); onCreateDiary() }
         QuickTileItem(Icons.Default.Search, "スマート集約") { onDismiss(); onOpenSmartViews() }
+        QuickTileItem(Icons.Default.TextFields, "Office / EPUB取込") { onDismiss(); onImportOfficeEpub() }
+        QuickTileItem(Icons.Default.TextFields, "Markdown取込") { onDismiss(); onImportMarkdown() }
+        QuickTileItem(Icons.Default.Search, "Webクリッパー") { onDismiss(); onOpenWebClipper() }
+        QuickTileItem(Icons.Default.Mic, "AI音声要約") { onDismiss(); onOpenAudioOverview() }
+        QuickTileItem(Icons.Default.Mic, "ウォッチ音声同期") { onDismiss(); onOpenWearVoiceSync() }
+        QuickTileItem(Icons.Default.Draw, "画面オフ・常駐メモ") { onDismiss(); onOpenScreenOffOverlay() }
+        QuickTileItem(Icons.Default.Search, "引用AI検索") { onDismiss(); onOpenCitationAsk() }
       }
       Spacer(Modifier.height(14.dp))
     }
@@ -665,6 +681,7 @@ fun FsrsReviewDialog(
   onGrade: (DueTapeItem, remembered: Boolean) -> Unit,
   onJumpToPage: (notebookId: String, pageIndex: Int) -> Unit,
   onDismiss: () -> Unit,
+  onGradeRating: ((DueTapeItem, FsrsRating) -> Unit)? = null,
 ) {
   val current = dueTapes.firstOrNull()
   var answerRevealed by remember(current?.tape?.id) { mutableStateOf(false) }
@@ -718,11 +735,17 @@ fun FsrsReviewDialog(
               Text("ノートで開く")
             }
           }
+          if (onGradeRating != null) {
+            FsrsFourRatingRow(
+              retrievabilityFraction = FsrsScheduler.retrievability(current.tape),
+              onRate = { rating -> onGradeRating(current, rating) },
+            )
+          }
         }
       }
     },
     confirmButton = {
-      if (current != null) {
+      if (current != null && onGradeRating == null) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           FilledTonalButton(onClick = { onGrade(current, false) }) {
             Text("もう一度 (×)")
@@ -731,7 +754,7 @@ fun FsrsReviewDialog(
             Text("覚えた (○)")
           }
         }
-      } else {
+      } else if (current == null) {
         TextButton(onClick = onDismiss) { Text("完了") }
       }
     },

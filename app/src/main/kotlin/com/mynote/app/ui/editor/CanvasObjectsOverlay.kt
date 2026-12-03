@@ -82,6 +82,8 @@ import com.mynote.app.data.ActionEntityDetector
 import com.mynote.app.data.BackgroundDecorItem
 import com.mynote.app.data.DetectedActionEntity
 import com.mynote.app.data.EditorEditLayerMode
+import com.mynote.app.data.FsrsRating
+import com.mynote.app.data.InternalLinkItem
 import com.mynote.app.data.PageMargin
 import com.mynote.app.data.PageObjects
 import com.mynote.app.data.PdfHighlightItem
@@ -240,6 +242,11 @@ fun CanvasObjectsOverlay(
   onOpenAlignSheet: () -> Unit = {},
   onGroupObject: (CanvasObjectKind, String) -> Unit = { _, _ -> },
   onGenerateLassoQuiz: () -> Unit = {},
+  onTapInternalLink: (InternalLinkItem) -> Unit = {},
+  onOpenLinkedVideoFrame: (videoUri: String, timestampMs: Long) -> Unit = { _, _ -> },
+  onCopyLassoMathLatex: () -> Unit = {},
+  onApplyLassoPerspectiveWarp: (srcCornersWorld: List<Offset>, dstCornersWorld: List<Offset>) -> Unit = { _, _ -> },
+  onGradeTapeRating: ((String, FsrsRating) -> Unit)? = null,
 ) {
   @Suppress("UNUSED_EXPRESSION")
   resolveMediaFile
@@ -577,6 +584,7 @@ fun CanvasObjectsOverlay(
             if (activeTool == EditorTool.ERASER) onDeleteTape(tape.id) else onToggleTapeReveal(tape.id)
           },
           onGrade = { remembered -> onGradeTape(tape.id, remembered) },
+          onGradeRating = onGradeTapeRating?.let { cb -> { rating -> cb(tape.id, rating) } },
         )
       }
 
@@ -644,6 +652,45 @@ fun CanvasObjectsOverlay(
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
               )
             }
+          }
+        }
+      }
+
+      // 4d. Clickable Bidirectional Internal Links (`C-25`)
+      if (objects.internalLinks.isNotEmpty() && !isReadingMode) {
+        objects.internalLinks.forEach { link ->
+          val sp = camera.worldToScreenPoint(Offset(link.sourceWorldX, link.sourceWorldY), density)
+          Surface(
+            onClick = { onTapInternalLink(link) },
+            shape = RoundedCornerShape(10.dp),
+            color = Color(0xFF0F766E).copy(alpha = 0.90f),
+            shadowElevation = 3.dp,
+            modifier = Modifier.offset { IntOffset(sp.x.roundToInt(), sp.y.roundToInt()) },
+          ) {
+            Text(
+              text = "🔗 ${link.label.ifBlank { "P.${link.targetPageIndex + 1}" }}",
+              style = MaterialTheme.typography.labelSmall,
+              color = Color.White,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+          }
+        }
+      }
+
+      // 4e. Video Timestamp Resume badges on linked frame captures (`G-23`)
+      if (activeTool != EditorTool.ERASER && !isReadingMode) {
+        objects.images.filter { !it.linkedVideoUri.isNullOrBlank() && it.linkedVideoTimestampMs >= 0L }.forEach { img ->
+          val sp = camera.worldToScreenPoint(Offset(img.x + 6f, img.y + 6f), density)
+          val totalSec = img.linkedVideoTimestampMs / 1000L
+          val label = String.format("▶ %02d:%02d 動画", totalSec / 60L, totalSec % 60L)
+          Surface(
+            onClick = { onOpenLinkedVideoFrame(img.linkedVideoUri!!, img.linkedVideoTimestampMs) },
+            shape = RoundedCornerShape(10.dp),
+            color = Color(0xFF1D4ED8).copy(alpha = 0.90f),
+            shadowElevation = 3.dp,
+            modifier = Modifier.offset { IntOffset(sp.x.roundToInt(), sp.y.roundToInt()) },
+          ) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
           }
         }
       }
@@ -902,6 +949,29 @@ fun CanvasObjectsOverlay(
           }
           IconButton(onClick = { onAnalyzeLassoWithAi("この手書き数式・記号をLaTeX形式に変換して説明してください。") }, modifier = Modifier.size(32.dp)) {
             Icon(Icons.Default.Functions, contentDescription = "LaTeX変換", modifier = Modifier.size(18.dp))
+          }
+          TextButton(onClick = onCopyLassoMathLatex) {
+            Text("LaTeX", style = MaterialTheme.typography.labelSmall)
+          }
+          TextButton(onClick = {
+            // Apply subtle 8% top-pinch perspective warp preview or trigger warp
+            val b = selectedStrokeBoundsWorld
+            val src = listOf(
+              Offset(b.left, b.top),
+              Offset(b.right, b.top),
+              Offset(b.right, b.bottom),
+              Offset(b.left, b.bottom),
+            )
+            val dx = b.width * 0.12f
+            val dst = listOf(
+              Offset(b.left + dx, b.top),
+              Offset(b.right - dx, b.top),
+              Offset(b.right, b.bottom),
+              Offset(b.left, b.bottom),
+            )
+            onApplyLassoPerspectiveWarp(src, dst)
+          }) {
+            Text("遠近変形", style = MaterialTheme.typography.labelSmall)
           }
           IconButton(onClick = onSearchLassoInGoogle, modifier = Modifier.size(32.dp)) {
             Icon(Icons.Default.Search, contentDescription = "Google検索", modifier = Modifier.size(18.dp))
@@ -1176,6 +1246,7 @@ private fun TapeOverlayItem(
   isEraser: Boolean,
   onTap: () -> Unit,
   onGrade: (Boolean) -> Unit = {},
+  onGradeRating: ((FsrsRating) -> Unit)? = null,
 ) {
   val tl = camera.worldToScreenPoint(Offset(tape.x, tape.y), density)
   val wDp = (tape.widthDp * camera.zoom).dp
@@ -1206,19 +1277,32 @@ private fun TapeOverlayItem(
         modifier = Modifier.offset { IntOffset(0, (hDp.value * density + 2f).roundToInt()) },
         horizontalArrangement = Arrangement.spacedBy(4.dp),
       ) {
-        Surface(
-          onClick = { onGrade(true) },
-          shape = RoundedCornerShape(8.dp),
-          color = Color(0xFF10B981),
-        ) {
-          Text("○", style = MaterialTheme.typography.labelSmall, color = Color.White, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
-        }
-        Surface(
-          onClick = { onGrade(false) },
-          shape = RoundedCornerShape(8.dp),
-          color = Color(0xFFEF4444),
-        ) {
-          Text("×", style = MaterialTheme.typography.labelSmall, color = Color.White, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
+        if (onGradeRating != null) {
+          listOf(
+            FsrsRating.AGAIN to Color(0xFFEF4444),
+            FsrsRating.HARD to Color(0xFFF59E0B),
+            FsrsRating.GOOD to Color(0xFF10B981),
+            FsrsRating.EASY to Color(0xFF0284C7),
+          ).forEach { (r, col) ->
+            Surface(onClick = { onGradeRating(r) }, shape = RoundedCornerShape(8.dp), color = col) {
+              Text(r.label, style = MaterialTheme.typography.labelSmall, color = Color.White, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+            }
+          }
+        } else {
+          Surface(
+            onClick = { onGrade(true) },
+            shape = RoundedCornerShape(8.dp),
+            color = Color(0xFF10B981),
+          ) {
+            Text("○", style = MaterialTheme.typography.labelSmall, color = Color.White, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
+          }
+          Surface(
+            onClick = { onGrade(false) },
+            shape = RoundedCornerShape(8.dp),
+            color = Color(0xFFEF4444),
+          ) {
+            Text("×", style = MaterialTheme.typography.labelSmall, color = Color.White, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
+          }
         }
       }
     }

@@ -141,6 +141,59 @@ object ShapeRecognizer {
       )
     }
 
+    // 1c. Spiral check (open winding curve > 430 degrees around centroid)
+    val closeDist = hypot(end.x - start.x, end.y - start.y)
+    if (points.size >= 20 && closeDist > diag * 0.18f) {
+      val cx = (minX + maxX) / 2f
+      val cy = (minY + maxY) / 2f
+      var totalAngle = 0.0
+      var prevAngle = kotlin.math.atan2((points[0].y - cy).toDouble(), (points[0].x - cx).toDouble())
+      for (i in 1 until points.size) {
+        val ang = kotlin.math.atan2((points[i].y - cy).toDouble(), (points[i].x - cx).toDouble())
+        var delta = ang - prevAngle
+        while (delta > Math.PI) delta -= 2.0 * Math.PI
+        while (delta < -Math.PI) delta += 2.0 * Math.PI
+        totalAngle += delta
+        prevAngle = ang
+      }
+      if (abs(totalAngle) >= Math.PI * 2.4 && pathLen > diag * 2.2f) {
+        return ShapeItem(
+          type = ShapeType.SPIRAL,
+          x1 = minX,
+          y1 = minY,
+          x2 = maxX,
+          y2 = maxY,
+          strokeColorHex = colorHex,
+          strokeWidthDp = strokeWidthDp.coerceIn(1.5f, 12f),
+          fillColorHex = colorHex,
+          fillAlpha = 0f,
+        )
+      }
+    }
+
+    // 1d. Open Parabola / Arc check (non-closed smooth curve)
+    if (closeDist > maxOf(34f, diag * 0.30f) && points.size >= 10) {
+      val monotonicX = (1 until points.size).count { points[it].x >= points[it - 1].x - 2f } >= (points.size * 0.85f).toInt()
+        || (1 until points.size).count { points[it].x <= points[it - 1].x + 2f } >= (points.size * 0.85f).toInt()
+      val endYDiff = abs(end.y - start.y)
+      val midPt = points[points.size / 2]
+      val sagitta = abs(midPt.y - (start.y + end.y) / 2f)
+      if (monotonicX && sagitta >= height * 0.45f && endYDiff <= height * 0.40f && width >= 30f && height >= 20f) {
+        val isInverted = midPt.y < (start.y + end.y) / 2f
+        return ShapeItem(
+          type = ShapeType.PARABOLA,
+          x1 = minX,
+          y1 = if (isInverted) maxY else minY,
+          x2 = maxX,
+          y2 = if (isInverted) minY else maxY,
+          strokeColorHex = colorHex,
+          strokeWidthDp = strokeWidthDp.coerceIn(1.5f, 12f),
+          fillColorHex = colorHex,
+          fillAlpha = 0f,
+        )
+      }
+    }
+
     // 1b. Single-stroke Arrow check (open shaft + backward-pointing barb tail)
     if (points.size >= 8) {
       var tipIdx = -1
@@ -216,10 +269,9 @@ object ShapeRecognizer {
       }
     }
 
-    // Closed-shape checks
-    val closeDist = hypot(end.x - start.x, end.y - start.y)
+    // Closed-shape checks (G-14 expanded polygon, star, diamond, pentagon, hexagon, heart, right triangle)
     if (closeDist <= maxOf(36f, diag * 0.28f) && width >= 18f && height >= 18f) {
-      val simplified = simplifyRdp(points, epsilon = (diag * 0.075f).coerceIn(8f, 26f))
+      val simplified = simplifyRdp(points, epsilon = (diag * 0.065f).coerceIn(6f, 22f))
       val vertexCount = if (simplified.size > 2 &&
         hypot(simplified.first().x - simplified.last().x, simplified.first().y - simplified.last().y) < diag * 0.2f
       ) {
@@ -228,7 +280,6 @@ object ShapeRecognizer {
         simplified.size
       }
 
-      // Check circularity vs rectangularity
       val cx = (minX + maxX) / 2f
       val cy = (minY + maxY) / 2f
       val rx = (width / 2f).coerceAtLeast(1f)
@@ -241,11 +292,40 @@ object ShapeRecognizer {
       val meanR = normalizedRadii.average().toFloat()
       val stdR = sqrt(normalizedRadii.map { (it - meanR) * (it - meanR) }.average()).toFloat()
 
+      val aspect = (width / height).coerceAtLeast(height / width)
+      val vertices = simplified.take(vertexCount)
       val type = when {
-        stdR < 0.145f && vertexCount >= 5 -> ShapeType.CIRCLE
-        vertexCount == 3 -> ShapeType.TRIANGLE
-        vertexCount == 4 || vertexCount in 5..6 -> ShapeType.RECTANGLE
-        stdR < 0.20f -> ShapeType.CIRCLE
+        // 5-pointed Star check: 8..12 vertices with high radial oscillation around mean
+        vertexCount in 8..12 && stdR >= 0.22f -> ShapeType.STAR
+        stdR < 0.145f && vertexCount >= 5 -> if (aspect <= 1.18f) ShapeType.CIRCLE else ShapeType.ELLIPSE
+        vertexCount == 3 -> {
+          val hasRightAngle = vertices.size == 3 && (0..2).any { idx ->
+            val a = vertices[(idx + 2) % 3]
+            val b = vertices[idx]
+            val c = vertices[(idx + 1) % 3]
+            val v1x = a.x - b.x; val v1y = a.y - b.y
+            val v2x = c.x - b.x; val v2y = c.y - b.y
+            val d = hypot(v1x, v1y) * hypot(v2x, v2y)
+            if (d > 1f) abs((v1x * v2x + v1y * v2y) / d) < 0.20f else false
+          }
+          if (hasRightAngle) ShapeType.RIGHT_TRIANGLE else ShapeType.TRIANGLE
+        }
+        vertexCount == 4 -> {
+          // Distinguish DIAMOND (vertices near N/E/S/W edge midpoints) vs SQUARE vs RECTANGLE vs PARALLELOGRAM
+          val nearMidEdges = vertices.count { v ->
+            val nx = abs(v.x - cx) / rx
+            val ny = abs(v.y - cy) / ry
+            (nx > 0.72f && ny < 0.35f) || (ny > 0.72f && nx < 0.35f)
+          }
+          when {
+            nearMidEdges >= 3 -> ShapeType.DIAMOND
+            aspect <= 1.16f -> ShapeType.SQUARE
+            else -> ShapeType.RECTANGLE
+          }
+        }
+        vertexCount == 5 -> ShapeType.PENTAGON
+        vertexCount == 6 -> ShapeType.HEXAGON
+        stdR < 0.20f -> if (aspect <= 1.18f) ShapeType.CIRCLE else ShapeType.ELLIPSE
         else -> ShapeType.RECTANGLE
       }
 
@@ -259,6 +339,21 @@ object ShapeRecognizer {
         strokeWidthDp = strokeWidthDp.coerceIn(1.5f, 12f),
         fillColorHex = colorHex,
         fillAlpha = 0.12f,
+      )
+    }
+
+    // Arc fallback for smooth open curved strokes
+    if (closeDist > maxOf(34f, diag * 0.28f) && pathLen / chord in 1.15f..2.2f) {
+      return ShapeItem(
+        type = ShapeType.ARC,
+        x1 = minX,
+        y1 = minY,
+        x2 = maxX,
+        y2 = maxY,
+        strokeColorHex = colorHex,
+        strokeWidthDp = strokeWidthDp.coerceIn(1.5f, 12f),
+        fillColorHex = colorHex,
+        fillAlpha = 0f,
       )
     }
 
@@ -430,6 +525,47 @@ object ShapeRecognizer {
         elapsedTimeMillis = elapsed,
         strokeUnitLengthCm = firstInput.strokeUnitLengthCm,
         pressure = pressure,
+        tiltRadians = sampleInput.tiltRadians,
+        orientationRadians = sampleInput.orientationRadians,
+      )
+    }
+    return timedStroke.copy(stroke = androidx.ink.strokes.Stroke(src.brush, batch))
+  }
+
+  /**
+   * C-31: Snaps predominantly horizontal highlighter strokes strictly flat (y = avgY)
+   * even at wider hand slopes (< ~20°) when the horizontal-snap highlighter toggle is active.
+   */
+  fun snapHighlighterHorizontal(timedStroke: TimedStroke): TimedStroke {
+    val src = timedStroke.stroke
+    val inp = src.inputs
+    if (inp.size < 3) return timedStroke
+    val pts = extractPoints(src)
+    val start = pts.first()
+    val end = pts.last()
+    val dx = abs(end.x - start.x)
+    val dy = abs(end.y - start.y)
+    if (dx < 24f || dy > dx * 0.36f) return timedStroke
+
+    val avgY = pts.map { it.y }.average().toFloat()
+    val firstInput = StrokeInput().also { inp.populate(0, it) }
+    val lastInput = StrokeInput().also { inp.populate(inp.size - 1, it) }
+    val sampleInput = StrokeInput()
+    val batch = MutableStrokeInputBatch()
+    val steps = (dx / 12f).roundToInt().coerceIn(8, 36)
+    for (step in 0..steps) {
+      val t = step.toFloat() / steps.toFloat()
+      val x = start.x + (end.x - start.x) * t
+      val sampleIdx = ((inp.size - 1) * t).roundToInt().coerceIn(0, inp.size - 1)
+      inp.populate(sampleIdx, sampleInput)
+      val elapsed = firstInput.elapsedTimeMillis + ((lastInput.elapsedTimeMillis - firstInput.elapsedTimeMillis) * t).toLong()
+      batch.add(
+        type = firstInput.toolType,
+        x = x,
+        y = avgY,
+        elapsedTimeMillis = elapsed,
+        strokeUnitLengthCm = firstInput.strokeUnitLengthCm,
+        pressure = sampleInput.pressure.coerceAtLeast(0.5f),
         tiltRadians = sampleInput.tiltRadians,
         orientationRadians = sampleInput.orientationRadians,
       )

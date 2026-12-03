@@ -29,6 +29,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerInputEventHandler
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.SuspendingPointerInputModifierNode
+import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -51,6 +52,10 @@ import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.ink.strokes.Stroke
 import com.mynote.app.data.FingerTouchMode
 import com.mynote.app.data.PenFeedbackManager
+import com.mynote.app.data.PenToolType
+import com.mynote.app.data.ShapeGuideMode
+import com.mynote.app.data.ShapeRecognizer
+import com.mynote.app.data.SnapTargetResult
 import com.mynote.app.data.StylusButtonAction
 import com.mynote.app.data.TimedStroke
 import kotlin.math.abs
@@ -66,6 +71,7 @@ enum class EditorTool(val label: String) {
   LASER("レーザー"),
   PDF_TEXT_EDIT("PDF文字"),
   PAN("移動"),
+  FILL_REGION("塗潰"),
 }
 
 data class LayerRenderData(
@@ -143,6 +149,12 @@ fun DrawingSurface(
   penSoundEnabled: Boolean = false,
   penHapticEnabled: Boolean = false,
   penFeedbackManager: PenFeedbackManager? = null,
+  inkReplayCutoffMs: Long? = null,
+  onMouseWheelScroll: (deltaY: Float) -> Unit = {},
+  onMouseWheelZoom: (deltaY: Float, pointerScreenPos: Offset) -> Unit = { _, _ -> },
+  activeShapeGuide: ShapeGuideMode? = null,
+  magneticSnapTarget: SnapTargetResult? = null,
+  onTapFloodFill: ((worldPos: Offset) -> Unit)? = null,
 ) {
   val density = LocalDensity.current.density
   val hostView = LocalView.current
@@ -223,39 +235,164 @@ fun DrawingSurface(
   val currentActiveLayerLocked by rememberUpdatedState(activeLayerLocked)
   val currentOnStrokesFinished by rememberUpdatedState(onStrokesFinished)
   val currentDensity by rememberUpdatedState(density)
+  val currentOnMouseWheelScroll by rememberUpdatedState(onMouseWheelScroll)
+  val currentOnMouseWheelZoom by rememberUpdatedState(onMouseWheelZoom)
+  val currentOnTapFloodFill by rememberUpdatedState(onTapFloodFill)
+
+  val customStrokePaint = remember {
+    android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+      style = android.graphics.Paint.Style.STROKE
+      strokeCap = android.graphics.Paint.Cap.ROUND
+      strokeJoin = android.graphics.Paint.Join.ROUND
+    }
+  }
 
   Box(modifier = modifier.fillMaxSize()) {
     // Layer 1: Dry ink across all visible layers (bottom-to-top) + Stylus Hover Cursor
     Canvas(modifier = Modifier.fillMaxSize()) {
       val nativeCanvas = drawContext.canvas.nativeCanvas
       val bounds = drawContext.size.toRect()
+      var replayTipWorld: Offset? = null
+      var replayTipMatrix: android.graphics.Matrix? = null
+
+      fun drawCustomStyledStroke(
+        timed: TimedStroke,
+        strokeMatrix: android.graphics.Matrix,
+      ): Boolean {
+        val tool = timed.effectiveToolType
+        if (!tool.usesCustomRenderPass) return false
+        val pts = ShapeRecognizer.extractPoints(timed.stroke)
+        if (pts.size < 2) return false
+        val path = android.graphics.Path().apply {
+          moveTo(pts[0].x, pts[0].y)
+          for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
+        }
+        val baseColorInt = timed.stroke.brush.colorLong.toInt()
+        val rawSize = timed.stroke.brush.size.coerceAtLeast(0.1f)
+        nativeCanvas.withSave {
+          concat(strokeMatrix)
+          customStrokePaint.pathEffect = null
+          customStrokePaint.maskFilter = null
+          customStrokePaint.clearShadowLayer()
+          customStrokePaint.strokeCap = android.graphics.Paint.Cap.ROUND
+          when (tool) {
+            PenToolType.DOTTED_PEN -> {
+              customStrokePaint.color = baseColorInt
+              customStrokePaint.strokeWidth = rawSize
+              customStrokePaint.pathEffect = android.graphics.DashPathEffect(floatArrayOf(0.5f, (rawSize * 2.4f).coerceAtLeast(2.5f)), 0f)
+              drawPath(path, customStrokePaint)
+            }
+            PenToolType.PENCIL_FINE -> {
+              val a = ((android.graphics.Color.alpha(baseColorInt)) * 0.72f).toInt().coerceIn(30, 230)
+              customStrokePaint.color = android.graphics.Color.argb(
+                a,
+                android.graphics.Color.red(baseColorInt),
+                android.graphics.Color.green(baseColorInt),
+                android.graphics.Color.blue(baseColorInt),
+              )
+              customStrokePaint.strokeWidth = rawSize.coerceAtLeast(0.1f)
+              drawPath(path, customStrokePaint)
+            }
+            PenToolType.WATERCOLOR -> {
+              val r = android.graphics.Color.red(baseColorInt)
+              val g = android.graphics.Color.green(baseColorInt)
+              val b = android.graphics.Color.blue(baseColorInt)
+              customStrokePaint.color = android.graphics.Color.argb(68, r, g, b)
+              customStrokePaint.strokeWidth = rawSize * 1.35f
+              customStrokePaint.maskFilter = android.graphics.BlurMaskFilter((rawSize * 0.35f).coerceAtLeast(1f), android.graphics.BlurMaskFilter.Blur.NORMAL)
+              drawPath(path, customStrokePaint)
+              customStrokePaint.maskFilter = null
+              customStrokePaint.color = android.graphics.Color.argb(115, r, g, b)
+              customStrokePaint.strokeWidth = rawSize * 0.85f
+              drawPath(path, customStrokePaint)
+            }
+            PenToolType.AIRBRUSH -> {
+              val a = ((android.graphics.Color.alpha(baseColorInt)) * 0.55f).toInt().coerceIn(40, 180)
+              customStrokePaint.color = android.graphics.Color.argb(
+                a,
+                android.graphics.Color.red(baseColorInt),
+                android.graphics.Color.green(baseColorInt),
+                android.graphics.Color.blue(baseColorInt),
+              )
+              customStrokePaint.strokeWidth = rawSize * 1.6f
+              customStrokePaint.maskFilter = android.graphics.BlurMaskFilter((rawSize * 0.85f).coerceAtLeast(2f), android.graphics.BlurMaskFilter.Blur.NORMAL)
+              drawPath(path, customStrokePaint)
+            }
+            PenToolType.CHISEL -> {
+              customStrokePaint.color = baseColorInt
+              customStrokePaint.strokeCap = android.graphics.Paint.Cap.SQUARE
+              customStrokePaint.strokeWidth = rawSize * 1.15f
+              drawPath(path, customStrokePaint)
+            }
+            PenToolType.OUTLINE_GEL -> {
+              customStrokePaint.color = baseColorInt
+              customStrokePaint.strokeWidth = rawSize * 1.45f
+              drawPath(path, customStrokePaint)
+              customStrokePaint.color = android.graphics.Color.WHITE
+              customStrokePaint.strokeWidth = (rawSize * 0.62f).coerceAtLeast(0.8f)
+              drawPath(path, customStrokePaint)
+            }
+            PenToolType.SHADOW_GEL -> {
+              val shOffset = (rawSize * 0.45f).coerceAtLeast(1.4f)
+              customStrokePaint.color = android.graphics.Color.argb(90, 15, 23, 42)
+              customStrokePaint.strokeWidth = rawSize
+              withSave {
+                translate(shOffset, shOffset)
+                drawPath(path, customStrokePaint)
+              }
+              customStrokePaint.color = baseColorInt
+              drawPath(path, customStrokePaint)
+            }
+            PenToolType.WIRE_PEN -> {
+              customStrokePaint.color = baseColorInt
+              customStrokePaint.strokeWidth = (rawSize / currentCamera.zoom.coerceAtLeast(0.25f)).coerceIn(0.4f, 8f)
+              drawPath(path, customStrokePaint)
+            }
+            else -> Unit
+          }
+          customStrokePaint.pathEffect = null
+          customStrokePaint.maskFilter = null
+        }
+        return true
+      }
 
       fun drawSingleStroke(
         timed: TimedStroke,
         strokeMatrix: android.graphics.Matrix,
       ) {
+        if (inkReplayCutoffMs != null && timed.timestampMs > inkReplayCutoffMs) {
+          return
+        }
+        if (inkReplayCutoffMs != null) {
+          ShapeRecognizer.extractPoints(timed.stroke).lastOrNull()?.let { lastPt ->
+            replayTipWorld = lastPt
+            replayTipMatrix = strokeMatrix
+          }
+        }
         val stroke = timed.stroke
         val isFutureDuringSync = audioSyncClipRange != null &&
           audioSyncCutoffMs != null &&
           timed.timestampMs in audioSyncClipRange &&
           timed.timestampMs > audioSyncCutoffMs
         val needsMultiply = !isFutureDuringSync &&
-          stroke.brush.family == StockBrushes.highlighter() &&
+          (stroke.brush.family == StockBrushes.highlighter() || timed.effectiveToolType == PenToolType.WATERCOLOR) &&
           !smartInversion
 
         if (isFutureDuringSync || needsMultiply) {
           val specialPaint = if (isFutureDuringSync) dimmedPaint else multiplyPaint
           drawContext.canvas.withSaveLayer(bounds, specialPaint) {
-            nativeCanvas.withSave {
-              concat(strokeMatrix)
-              canvasStrokeRenderer.draw(
-                canvas = this,
-                stroke = stroke,
-                strokeToScreenTransform = strokeMatrix,
-              )
+            if (!drawCustomStyledStroke(timed, strokeMatrix)) {
+              nativeCanvas.withSave {
+                concat(strokeMatrix)
+                canvasStrokeRenderer.draw(
+                  canvas = this,
+                  stroke = stroke,
+                  strokeToScreenTransform = strokeMatrix,
+                )
+              }
             }
           }
-        } else {
+        } else if (!drawCustomStyledStroke(timed, strokeMatrix)) {
           nativeCanvas.withSave {
             concat(strokeMatrix)
             canvasStrokeRenderer.draw(
@@ -327,6 +464,57 @@ fun DrawingSurface(
             drawLayerStrokes(combined, worldToScreenAndroidMatrix)
           }
         }
+      }
+
+      // G-28: Audio Ink Replay active nib tip
+      val rTip = replayTipWorld
+      val rMat = replayTipMatrix
+      if (inkReplayCutoffMs != null && rTip != null && rMat != null) {
+        val ptArr = floatArrayOf(rTip.x, rTip.y)
+        rMat.mapPoints(ptArr)
+        drawCircle(Color(0xFF06B6D4).copy(alpha = 0.25f), radius = 14f * density, center = Offset(ptArr[0], ptArr[1]))
+        drawCircle(Color(0xFF0284C7), radius = 5f * density, center = Offset(ptArr[0], ptArr[1]))
+      }
+
+      // G-17: 5 Precision Drafting Shape Guides overlay
+      activeShapeGuide?.let { guide ->
+        val cx = size.width * 0.5f
+        val cy = size.height * 0.5f
+        val guideColor = Color(0xFF0284C7).copy(alpha = 0.55f)
+        val strokeSt = ComposeStroke(width = 2f * density)
+        when (guide) {
+          ShapeGuideMode.LINE -> {
+            drawLine(guideColor, Offset(cx - 220f * density, cy), Offset(cx + 220f * density, cy), strokeWidth = 2.4f * density)
+          }
+          ShapeGuideMode.CIRCLE_ARC -> {
+            val r = 130f * density
+            drawArc(guideColor, startAngle = 180f, sweepAngle = 210f, useCenter = false, topLeft = Offset(cx - r, cy - r), size = androidx.compose.ui.geometry.Size(r * 2f, r * 2f), style = strokeSt)
+            drawCircle(guideColor, radius = 4f * density, center = Offset(cx, cy))
+          }
+          ShapeGuideMode.ANGLE -> {
+            val r = 145f * density
+            drawArc(guideColor, startAngle = 180f, sweepAngle = 180f, useCenter = true, topLeft = Offset(cx - r, cy - r), size = androidx.compose.ui.geometry.Size(r * 2f, r * 2f), style = strokeSt)
+            for (deg in listOf(30, 45, 60, 90, 120, 135, 150)) {
+              val rad = Math.toRadians((-deg).toDouble())
+              drawLine(guideColor.copy(alpha = 0.4f), Offset(cx, cy), Offset(cx + (r * kotlin.math.cos(rad)).toFloat(), cy + (r * kotlin.math.sin(rad)).toFloat()), strokeWidth = 1.2f * density)
+            }
+          }
+          ShapeGuideMode.ELLIPSE -> {
+            val rx = 165f * density; val ry = 100f * density
+            drawOval(guideColor, topLeft = Offset(cx - rx, cy - ry), size = androidx.compose.ui.geometry.Size(rx * 2f, ry * 2f), style = strokeSt)
+          }
+          ShapeGuideMode.RECTANGLE -> {
+            val hw = 165f * density; val hh = 110f * density
+            drawRect(guideColor, topLeft = Offset(cx - hw, cy - hh), size = androidx.compose.ui.geometry.Size(hw * 2f, hh * 2f), style = strokeSt)
+          }
+        }
+      }
+
+      // G-17: Magnetic Snap Point reticle
+      magneticSnapTarget?.let { snap ->
+        val sp = currentCamera.worldToScreenPoint(snap.point, density)
+        drawCircle(Color(0xFFF59E0B), radius = 7f * density, center = sp, style = ComposeStroke(width = 2.2f * density))
+        drawCircle(Color(0xFFFEF08A), radius = 2.5f * density, center = sp)
       }
 
       // Stylus hover cursor nib preview (Spec Item 23)
@@ -494,6 +682,18 @@ fun DrawingSurface(
         )
       }
 
+      EditorTool.FILL_REGION -> if (!activeLayerLocked) {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+              detectTapGestures { offset ->
+                currentOnTapFloodFill?.invoke(currentCamera.screenToWorldPoint(offset, density))
+              }
+            },
+        )
+      }
+
       EditorTool.PEN -> if (!activeLayerLocked) {
         InProgressStrokes(
           defaultBrush = currentBrushState,
@@ -578,6 +778,18 @@ fun DrawingSurface(
                 } else {
                   val hoverStylus = event.changes.firstOrNull { !it.pressed && it.type == PointerType.Stylus }
                   when (event.type) {
+                    PointerEventType.Scroll -> {
+                      val ch = event.changes.firstOrNull()
+                      val deltaY = ch?.scrollDelta?.y ?: 0f
+                      if (abs(deltaY) > 0.01f) {
+                        val pos = ch?.position ?: Offset.Zero
+                        if (event.keyboardModifiers.isCtrlPressed) {
+                          currentOnMouseWheelZoom(deltaY, pos)
+                        } else {
+                          currentOnMouseWheelScroll(deltaY)
+                        }
+                      }
+                    }
                     PointerEventType.Move, PointerEventType.Enter -> {
                       if (hoverStylus != null && currentActiveToolState == EditorTool.PEN) {
                         hoverScreenPos = hoverStylus.position

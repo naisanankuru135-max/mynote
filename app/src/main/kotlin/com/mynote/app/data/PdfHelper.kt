@@ -608,6 +608,36 @@ object PdfHelper {
           bmp.recycle()
         }
       }
+      // C-25: Emit clickable internal page-jump PDF annotations (PDAnnotationLink -> PDPageFitDestination)
+      for (pageIdx in document.pages.indices) {
+        val page = document.pages[pageIdx]
+        val objs = repository.loadPageObjects(document.meta.id, page.id)
+        if (objs.internalLinks.isEmpty() || pageIdx >= outDoc.numberOfPages) continue
+        val pdfPage = outDoc.getPage(pageIdx)
+        val box = pdfPage.cropBox ?: pdfPage.mediaBox
+        val sx = box.width / page.totalWidthDp.coerceAtLeast(1f)
+        val sy = box.height / page.totalHeightDp.coerceAtLeast(1f)
+        objs.internalLinks.forEach { link ->
+          val sameNotebook = link.targetNotebookId.isNullOrBlank() || link.targetNotebookId == document.meta.id
+          if (sameNotebook && link.targetPageIndex in 0 until outDoc.numberOfPages) {
+            val dest = com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitDestination().apply {
+              this.page = outDoc.getPage(link.targetPageIndex)
+            }
+            val action = com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionGoTo().apply {
+              destination = dest
+            }
+            val llx = box.lowerLeftX + link.sourceWorldX * sx
+            val urx = llx + link.widthDp * sx
+            val ury = box.upperRightY - link.sourceWorldY * sy
+            val lly = ury - link.heightDp * sy
+            val pdLink = com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink().apply {
+              setAction(action)
+              rectangle = PdfBoxRectangle(llx, lly, urx - llx, ury - lly)
+            }
+            pdfPage.annotations.add(pdLink)
+          }
+        }
+      }
       outDoc.save(outputStream)
     } finally {
       openSrcDocs.values.forEach { runCatching { it.close() } }
@@ -1084,6 +1114,41 @@ object PdfHelper {
           x += step
         }
       }
+      PaperTemplate.PERSPECTIVE_1PT,
+      PaperTemplate.PERSPECTIVE_2PT,
+      PaperTemplate.PERSPECTIVE_3PT -> {
+        val vps = when (template) {
+          PaperTemplate.PERSPECTIVE_1PT -> listOf(wPx * 0.5f to hPx * 0.44f)
+          PaperTemplate.PERSPECTIVE_2PT -> listOf(wPx * 0.14f to hPx * 0.45f, wPx * 0.86f to hPx * 0.45f)
+          else -> listOf(wPx * 0.14f to hPx * 0.40f, wPx * 0.86f to hPx * 0.40f, wPx * 0.5f to hPx * 0.94f)
+        }
+        canvas.drawLine(0f, vps.first().second, wPx, vps.first().second, accent)
+        val diag = kotlin.math.hypot(wPx, hPx) * 1.3f
+        vps.forEach { (vx, vy) ->
+          canvas.drawCircle(vx, vy, 4f * scale, accent)
+          for (deg in 0 until 360 step 15) {
+            val rad = Math.toRadians(deg.toDouble())
+            canvas.drawLine(vx, vy, vx + diag * kotlin.math.cos(rad).toFloat(), vy + diag * kotlin.math.sin(rad).toFloat(), paint)
+          }
+        }
+      }
+      PaperTemplate.ISOMETRIC, PaperTemplate.TRIANGULAR -> {
+        val dy = step * 0.57735f
+        var y = -hPx
+        while (y < hPx * 2f) {
+          canvas.drawLine(0f, y, wPx, y + wPx * 0.57735f, paint)
+          canvas.drawLine(0f, y, wPx, y - wPx * 0.57735f, paint)
+          if (template == PaperTemplate.TRIANGULAR) canvas.drawLine(0f, y, wPx, y, paint)
+          y += dy * 2f
+        }
+        if (template == PaperTemplate.ISOMETRIC) {
+          var x = 0f
+          while (x < wPx) {
+            canvas.drawLine(x, 0f, x, hPx, paint)
+            x += step * 0.866f
+          }
+        }
+      }
       PaperTemplate.BLANK -> Unit
     }
   }
@@ -1120,6 +1185,24 @@ object PdfHelper {
           style = Paint.Style.FILL
         }
         canvas.drawRoundRect(rect, 3f * scale, 3f * scale, hlPaint)
+      }
+    }
+
+    // Closed-Region Flood Fill polygons (`G-14`)
+    for (region in objects.fillRegions) {
+      if (region.points.size >= 3) {
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+          color = region.fillColorHex.toInt()
+          style = Paint.Style.FILL
+        }
+        val path = android.graphics.Path()
+        region.points.forEachIndexed { idx, pt ->
+          val sx = pt.x * scale
+          val sy = pt.y * scale
+          if (idx == 0) path.moveTo(sx, sy) else path.lineTo(sx, sy)
+        }
+        path.close()
+        canvas.drawPath(path, fillPaint)
       }
     }
 
@@ -1380,6 +1463,81 @@ object PdfHelper {
           canvas.drawOval(rect, strokePaint)
           canvas.drawOval(RectF(cx - rx, cy - ry * 0.34f, cx + rx, cy + ry * 0.34f), strokePaint)
           canvas.drawOval(RectF(cx - rx * 0.38f, cy - ry, cx + rx * 0.38f, cy + ry), strokePaint)
+        }
+        ShapeType.SQUARE -> {
+          canvas.drawRect(rect, fillPaint); canvas.drawRect(rect, strokePaint)
+        }
+        ShapeType.ROUNDED_RECT -> {
+          canvas.drawRoundRect(rect, 14f * scale, 14f * scale, fillPaint)
+          canvas.drawRoundRect(rect, 14f * scale, 14f * scale, strokePaint)
+        }
+        ShapeType.ELLIPSE -> {
+          canvas.drawOval(rect, fillPaint); canvas.drawOval(rect, strokePaint)
+        }
+        ShapeType.DOUBLE_ARROW -> {
+          val x1 = s.x1 * scale; val y1 = s.y1 * scale; val x2 = s.x2 * scale; val y2 = s.y2 * scale
+          canvas.drawLine(x1, y1, x2, y2, strokePaint)
+          val angle = Math.atan2((y2 - y1).toDouble(), (x2 - x1).toDouble())
+          val head = 12f * scale
+          canvas.drawLine(x2, y2, (x2 - head * Math.cos(angle - 0.45)).toFloat(), (y2 - head * Math.sin(angle - 0.45)).toFloat(), strokePaint)
+          canvas.drawLine(x2, y2, (x2 - head * Math.cos(angle + 0.45)).toFloat(), (y2 - head * Math.sin(angle + 0.45)).toFloat(), strokePaint)
+          canvas.drawLine(x1, y1, (x1 + head * Math.cos(angle - 0.45)).toFloat(), (y1 + head * Math.sin(angle - 0.45)).toFloat(), strokePaint)
+          canvas.drawLine(x1, y1, (x1 + head * Math.cos(angle + 0.45)).toFloat(), (y1 + head * Math.sin(angle + 0.45)).toFloat(), strokePaint)
+        }
+        ShapeType.RIGHT_TRIANGLE -> {
+          val p = android.graphics.Path().apply {
+            moveTo(rect.left, rect.top); lineTo(rect.right, rect.bottom); lineTo(rect.left, rect.bottom); close()
+          }
+          canvas.drawPath(p, fillPaint); canvas.drawPath(p, strokePaint)
+        }
+        ShapeType.PARALLELOGRAM -> {
+          val sh = rect.width() * 0.22f
+          val p = android.graphics.Path().apply {
+            moveTo(rect.left + sh, rect.top); lineTo(rect.right, rect.top); lineTo(rect.right - sh, rect.bottom); lineTo(rect.left, rect.bottom); close()
+          }
+          canvas.drawPath(p, fillPaint); canvas.drawPath(p, strokePaint)
+        }
+        ShapeType.TRAPEZOID -> {
+          val ins = rect.width() * 0.2f
+          val p = android.graphics.Path().apply {
+            moveTo(rect.left + ins, rect.top); lineTo(rect.right - ins, rect.top); lineTo(rect.right, rect.bottom); lineTo(rect.left, rect.bottom); close()
+          }
+          canvas.drawPath(p, fillPaint); canvas.drawPath(p, strokePaint)
+        }
+        ShapeType.PENTAGON, ShapeType.HEXAGON, ShapeType.STAR -> {
+          val n = when (s.type) {
+            ShapeType.PENTAGON -> 5
+            ShapeType.HEXAGON -> 6
+            else -> 10
+          }
+          val p = android.graphics.Path()
+          val rx = rect.width() / 2f; val ry = rect.height() / 2f
+          for (i in 0 until n) {
+            val ang = -Math.PI / 2.0 + (2.0 * Math.PI * i) / n
+            val rs = if (s.type == ShapeType.STAR && i % 2 == 1) 0.42f else 1f
+            val px = rect.centerX() + (rx * rs * Math.cos(ang)).toFloat()
+            val py = rect.centerY() + (ry * rs * Math.sin(ang)).toFloat()
+            if (i == 0) p.moveTo(px, py) else p.lineTo(px, py)
+          }
+          p.close(); canvas.drawPath(p, fillPaint); canvas.drawPath(p, strokePaint)
+        }
+        ShapeType.HEART, ShapeType.CLOUD -> {
+          canvas.drawOval(rect, fillPaint); canvas.drawOval(rect, strokePaint)
+        }
+        ShapeType.PARABOLA, ShapeType.ARC -> {
+          canvas.drawArc(rect, 190f, 160f, false, strokePaint)
+        }
+        ShapeType.SPIRAL -> {
+          val p = android.graphics.Path()
+          val rx = rect.width() / 2f; val ry = rect.height() / 2f
+          for (i in 0..48) {
+            val t = i / 48f
+            val ang = t * 4.5 * Math.PI
+            val px = rect.centerX() + (rx * t * Math.cos(ang)).toFloat()
+            val py = rect.centerY() + (ry * t * Math.sin(ang)).toFloat()
+            if (i == 0) p.moveTo(px, py) else p.lineTo(px, py)
+          }
+          canvas.drawPath(p, strokePaint)
         }
       }
       if (s.labelText.isNotBlank()) {

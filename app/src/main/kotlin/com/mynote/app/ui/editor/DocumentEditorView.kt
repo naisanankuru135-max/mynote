@@ -23,21 +23,31 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,10 +60,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mynote.app.data.DocumentBlock
 import com.mynote.app.data.DocumentBlockType
+import com.mynote.app.data.DocumentHistoryStack
 
 /**
- * Structured block-based editor for [NotebookMode.DOCUMENT] ("ドキュメント形式", Item 10).
- * Supports headings, paragraphs, bullet points, checklists, quotes, and editable simple tables.
+ * Structured block-based editor for [NotebookMode.DOCUMENT] ("ドキュメント形式", Item 10, N-10).
+ * Supports headings, paragraphs, bullet points, checklists, quotes, editable tables,
+ * dedicated block Undo/Redo history, and standard Markdown (.md) import/export.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -62,7 +74,17 @@ fun DocumentEditorView(
   blocks: List<DocumentBlock>,
   onUpdateBlocks: (List<DocumentBlock>) -> Unit,
   modifier: Modifier = Modifier,
+  onExportMarkdown: (() -> Unit)? = null,
+  onImportMarkdown: (() -> Unit)? = null,
 ) {
+  val history = remember(title) { DocumentHistoryStack() }
+  var historyEpoch by remember { mutableStateOf(0) }
+
+  fun commitBlocks(nextBlocks: List<DocumentBlock>) {
+    history.recordBeforeEdit(blocks)
+    historyEpoch++
+    onUpdateBlocks(nextBlocks)
+  }
   Box(
     modifier = modifier
       .fillMaxSize()
@@ -96,6 +118,55 @@ fun DocumentEditorView(
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold,
           )
+          Spacer(modifier = Modifier.height(8.dp))
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            @Suppress("UNUSED_EXPRESSION")
+            historyEpoch
+            OutlinedButton(
+              enabled = history.canUndo,
+              onClick = {
+                history.undo(blocks)?.let { prev ->
+                  historyEpoch++
+                  onUpdateBlocks(prev)
+                }
+              },
+            ) {
+              Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("元に戻す", style = MaterialTheme.typography.labelSmall)
+            }
+            OutlinedButton(
+              enabled = history.canRedo,
+              onClick = {
+                history.redo(blocks)?.let { nxt ->
+                  historyEpoch++
+                  onUpdateBlocks(nxt)
+                }
+              },
+            ) {
+              Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("やり直す", style = MaterialTheme.typography.labelSmall)
+            }
+            if (onExportMarkdown != null) {
+              FilledTonalButton(onClick = onExportMarkdown) {
+                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(".md 書出し", style = MaterialTheme.typography.labelSmall)
+              }
+            }
+            if (onImportMarkdown != null) {
+              OutlinedButton(onClick = onImportMarkdown) {
+                Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(".md 取込", style = MaterialTheme.typography.labelSmall)
+              }
+            }
+          }
           HorizontalDivider(modifier = Modifier.padding(top = 10.dp))
         }
       }
@@ -132,7 +203,7 @@ fun DocumentEditorView(
           canMoveUp = index > 0,
           canMoveDown = index < blocks.lastIndex,
           onChange = { updated ->
-            onUpdateBlocks(blocks.toMutableList().apply { set(index, updated) })
+            commitBlocks(blocks.toMutableList().apply { set(index, updated) })
           },
           onCycleType = {
             val all = DocumentBlockType.entries
@@ -145,7 +216,7 @@ fun DocumentEditorView(
             } else {
               block.copy(type = nextType)
             }
-            onUpdateBlocks(blocks.toMutableList().apply { set(index, migrated) })
+            commitBlocks(blocks.toMutableList().apply { set(index, migrated) })
           },
           onMoveUp = {
             if (index > 0) {
@@ -153,7 +224,7 @@ fun DocumentEditorView(
               val tmp = copy[index - 1]
               copy[index - 1] = copy[index]
               copy[index] = tmp
-              onUpdateBlocks(copy)
+              commitBlocks(copy)
             }
           },
           onMoveDown = {
@@ -162,11 +233,11 @@ fun DocumentEditorView(
               val tmp = copy[index + 1]
               copy[index + 1] = copy[index]
               copy[index] = tmp
-              onUpdateBlocks(copy)
+              commitBlocks(copy)
             }
           },
           onDelete = {
-            onUpdateBlocks(blocks.filterIndexed { i, _ -> i != index })
+            commitBlocks(blocks.filterIndexed { i, _ -> i != index })
           },
         )
       }
@@ -200,7 +271,7 @@ fun DocumentEditorView(
                     } else {
                       DocumentBlock(type = t, text = "")
                     }
-                    onUpdateBlocks(blocks + newBlock)
+                    commitBlocks(blocks + newBlock)
                   },
                   leadingIcon = {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))

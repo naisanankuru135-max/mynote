@@ -1,0 +1,276 @@
+package com.mynote.app.ui.home
+
+import android.media.MediaPlayer
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.mynote.app.data.FsrsRating
+import com.mynote.app.data.NotebookMeta
+import java.io.File
+
+/**
+ * G-26: Full Web Clipper dialog.
+ */
+@Composable
+fun WebClipperDialog(
+  isBusy: Boolean,
+  onClipUrl: (String) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var urlInput by remember { mutableStateOf("https://") }
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("🌐 Web Clipper（記事丸ごとノート化）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Webページの広告・ナビゲーションを自動除去し、読みやすいPDFノートとして取り込みます。", style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(
+          value = urlInput,
+          onValueChange = { urlInput = it },
+          label = { Text("Web 記事 URL") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+      }
+    },
+    confirmButton = {
+      Button(enabled = urlInput.length > 8 && !isBusy, onClick = { onClipUrl(urlInput); onDismiss() }) {
+        Text(if (isBusy) "抽出・PDF化中..." else "記事をノートとして保存")
+      }
+    },
+    dismissButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
+  )
+}
+
+/**
+ * G-33: Audio Overview Podcast Review Generator & Offline WAV Player dialog.
+ */
+@Composable
+fun AudioOverviewDialog(
+  notebooks: List<NotebookMeta>,
+  isBusy: Boolean,
+  generatedScript: String,
+  generatedWavFile: File?,
+  onGenerateOverview: (Set<String>) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val selectedIds = remember { mutableStateListOf<String>() }
+  var player by remember { mutableStateOf<MediaPlayer?>(null) }
+  var isPlaying by remember { mutableStateOf(false) }
+
+  DisposableEffect(Unit) {
+    onDispose { runCatching { player?.release() } }
+  }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("🎙 AI 音声概要（ポッドキャスト復習）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+        Text("通学中に聴いて復習したいノートを選択してください:", style = MaterialTheme.typography.bodySmall)
+        notebooks.take(12).forEach { nb ->
+          val checked = nb.id in selectedIds
+          Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Checkbox(
+              checked = checked,
+              onCheckedChange = { c ->
+                if (c) selectedIds += nb.id else selectedIds.remove(nb.id)
+              },
+            )
+            Text(nb.title, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+          }
+        }
+        Button(
+          enabled = selectedIds.isNotEmpty() && !isBusy,
+          onClick = { onGenerateOverview(selectedIds.toSet()) },
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(if (isBusy) "ポッドキャスト台本・音声を生成中..." else "音声概要を生成する")
+        }
+
+        if (generatedWavFile != null && generatedWavFile.exists()) {
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FilledTonalButton(onClick = {
+              if (isPlaying) {
+                runCatching { player?.pause() }
+                isPlaying = false
+              } else {
+                val mp = player ?: MediaPlayer().apply {
+                  setDataSource(generatedWavFile.absolutePath)
+                  prepare()
+                  setOnCompletionListener { isPlaying = false }
+                }.also { player = it }
+                mp.start()
+                isPlaying = true
+              }
+            }) { Text(if (isPlaying) "⏸ 一時停止" else "▶ ポッドキャスト再生") }
+          }
+        }
+        if (generatedScript.isNotBlank()) {
+          HorizontalDivider()
+          Text(generatedScript, style = MaterialTheme.typography.bodySmall)
+        }
+      }
+    },
+    confirmButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
+  )
+}
+
+/**
+ * G-42: Wear OS Companion Voice Memo Auto-Sync Control & Manual Watch Audio Import dialog.
+ */
+@Composable
+fun WearVoiceSyncDialog(
+  autoSyncEnabled: Boolean,
+  onToggleAutoSync: (Boolean) -> Unit,
+  onImportWatchAudioFile: () -> Unit,
+  onSimulateQuickVoiceMemo: (title: String, transcript: String) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var quickTitle by remember { mutableStateOf("") }
+  var quickTranscript by remember { mutableStateOf("") }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("⌚ スマートウォッチ (Wear OS) 音声メモ連携", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+          Text("コンパニオン受信の自動ノート保存", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+          Switch(checked = autoSyncEnabled, onCheckedChange = onToggleAutoSync)
+        }
+        Text("Wear 端末の録音音声を取り込むと、日付見出し＋AI文字起こし付きで『Wear 音声メモ』へ保存されます。", style = MaterialTheme.typography.bodySmall)
+        Button(onClick = { onImportWatchAudioFile(); onDismiss() }, modifier = Modifier.fillMaxWidth()) {
+          Text("ウォッチ録音ファイルを手動取込")
+        }
+        HorizontalDivider()
+        OutlinedTextField(value = quickTitle, onValueChange = { quickTitle = it }, label = { Text("テスト受信メモ件名") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = quickTranscript, onValueChange = { quickTranscript = it }, label = { Text("文字起こし本文") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+        FilledTonalButton(
+          enabled = quickTranscript.isNotBlank(),
+          onClick = {
+            onSimulateQuickVoiceMemo(quickTitle.ifBlank { "移動中アイデア" }, quickTranscript)
+            quickTitle = ""; quickTranscript = ""
+          },
+          modifier = Modifier.fillMaxWidth(),
+        ) { Text("ウォッチ受信ブリッジを実行") }
+      }
+    },
+    confirmButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
+  )
+}
+
+/**
+ * G-13: Screen Off Memo & Translucent Floating Mini Memo Overlay launcher dialog.
+ */
+@Composable
+fun ScreenOffAndOverlayControlDialog(
+  hasOverlayPermission: Boolean,
+  initialOpacity: Float,
+  onSaveOpacity: (Float) -> Unit,
+  onLaunchScreenOffMemo: () -> Unit,
+  onRequestOverlayPermission: () -> Unit,
+  onStartFloatingMiniMemo: () -> Unit,
+  onStopFloatingMiniMemo: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var opacity by remember(initialOpacity) { mutableFloatStateOf(initialOpacity.coerceIn(0.25f, 1f)) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("📝 オフ画面メモ ＆ 透過フローティングミニ窓", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+        Text("① ロック画面対応 AMOLED オフ画面メモ", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        Button(onClick = { onLaunchScreenOffMemo(); onDismiss() }, modifier = Modifier.fillMaxWidth()) {
+          Text("オフ画面メモ（黒画面即起動）を開く")
+        }
+        HorizontalDivider()
+        Text("② 他アプリ（YouTube / ブラウザ）上への透過ミニメモ常駐", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        Text("ミニ窓透過度: ${(opacity * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+        Slider(value = opacity, onValueChange = { opacity = it }, valueRange = 0.25f..1f, onValueChangeFinished = { onSaveOpacity(opacity) })
+        if (!hasOverlayPermission) {
+          FilledTonalButton(onClick = onRequestOverlayPermission, modifier = Modifier.fillMaxWidth()) {
+            Text("「他のアプリの上に重ねて表示」権限を許可する")
+          }
+        } else {
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(onClick = { onStartFloatingMiniMemo(); onDismiss() }, modifier = Modifier.weight(1f)) { Text("ミニメモ窓を表示") }
+            OutlinedButton(onClick = onStopFloatingMiniMemo, modifier = Modifier.weight(1f)) { Text("終了") }
+          }
+        }
+      }
+    },
+    confirmButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
+  )
+}
+
+/**
+ * N-08: 4-Rating FSRS Active Recall Review Control Bar with Retrievability % readout.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun FsrsFourRatingRow(
+  retrievabilityFraction: Float,
+  onRate: (FsrsRating) -> Unit,
+) {
+  Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+    Text(
+      "現在の記憶保持率 (Retrievability): ${(retrievabilityFraction * 100f).toInt()}%",
+      style = MaterialTheme.typography.labelMedium,
+      fontWeight = FontWeight.Bold,
+    )
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      listOf(
+        FsrsRating.AGAIN to Color(0xFFDC2626),
+        FsrsRating.HARD to Color(0xFFD97706),
+        FsrsRating.GOOD to Color(0xFF059669),
+        FsrsRating.EASY to Color(0xFF0284C7),
+      ).forEach { (rating, col) ->
+        Button(
+          onClick = { onRate(rating) },
+          colors = ButtonDefaults.buttonColors(containerColor = col),
+          shape = RoundedCornerShape(10.dp),
+        ) {
+          Text("${rating.label} (${rating.stabilityFactorHint})", style = MaterialTheme.typography.labelSmall)
+        }
+      }
+    }
+  }
+}

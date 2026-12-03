@@ -182,6 +182,41 @@ fun UnderInkObjectsLayer(
       )
     }
 
+    // 0b. Closed-Region Flood Fill swatches & area badges (`G-14`)
+    if (objects.fillRegions.isNotEmpty()) {
+      Canvas(modifier = Modifier.fillMaxSize()) {
+        objects.fillRegions.forEach { region ->
+          if (region.points.size >= 3) {
+            val path = Path()
+            region.points.forEachIndexed { idx, pt ->
+              val sp = camera.worldToScreenPoint(Offset(pt.x, pt.y), density)
+              if (idx == 0) path.moveTo(sp.x, sp.y) else path.lineTo(sp.x, sp.y)
+            }
+            path.close()
+            drawPath(path, Color(region.fillColorHex))
+          }
+        }
+      }
+      objects.fillRegions.forEach { region ->
+        if (region.areaCm2 > 0.05f && region.points.isNotEmpty()) {
+          val cx = region.points.map { it.x }.average().toFloat()
+          val cy = region.points.map { it.y }.average().toFloat()
+          val sp = camera.worldToScreenPoint(Offset(cx, cy), density)
+          Surface(
+            shape = RoundedCornerShape(4.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+            modifier = Modifier.offset { IntOffset((sp.x - 24f * density).roundToInt(), (sp.y - 10f * density).roundToInt()) },
+          ) {
+            Text(
+              String.format("%.1f cm²", region.areaCm2),
+              style = MaterialTheme.typography.labelSmall,
+              modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+            )
+          }
+        }
+      }
+    }
+
     // 4. Text Boxes
     objects.textBoxes.forEach { tb ->
       TextBoxVisualItem(
@@ -430,15 +465,20 @@ internal fun DrawScope.drawShapeItem(
 
   when (s.type) {
     ShapeType.LINE -> drawLine(strokeColor, p1, p2, strokeWidth = strokeWidthPx, cap = StrokeCap.Round)
-    ShapeType.RECTANGLE -> {
+    ShapeType.RECTANGLE, ShapeType.SQUARE -> {
       drawRect(fillColor, topLeft = tl, size = sz)
       drawRect(strokeColor, topLeft = tl, size = sz, style = ComposeStroke(width = strokeWidthPx))
     }
-    ShapeType.CIRCLE -> {
+    ShapeType.ROUNDED_RECT -> {
+      val cr = CornerRadius(14f * camera.zoom * density)
+      drawRoundRect(fillColor, topLeft = tl, size = sz, cornerRadius = cr)
+      drawRoundRect(strokeColor, topLeft = tl, size = sz, cornerRadius = cr, style = ComposeStroke(width = strokeWidthPx))
+    }
+    ShapeType.CIRCLE, ShapeType.ELLIPSE -> {
       drawOval(fillColor, topLeft = tl, size = sz)
       drawOval(strokeColor, topLeft = tl, size = sz, style = ComposeStroke(width = strokeWidthPx))
     }
-    ShapeType.ARROW -> {
+    ShapeType.ARROW, ShapeType.DOUBLE_ARROW -> {
       drawLine(strokeColor, p1, p2, strokeWidth = strokeWidthPx, cap = StrokeCap.Round)
       val angle = atan2((p2.y - p1.y).toDouble(), (p2.x - p1.x).toDouble())
       val head = (14f * camera.zoom * density).coerceAtLeast(10f)
@@ -446,6 +486,12 @@ internal fun DrawScope.drawShapeItem(
       val a2 = Offset((p2.x - head * cos(angle + 0.45)).toFloat(), (p2.y - head * sin(angle + 0.45)).toFloat())
       drawLine(strokeColor, p2, a1, strokeWidth = strokeWidthPx, cap = StrokeCap.Round)
       drawLine(strokeColor, p2, a2, strokeWidth = strokeWidthPx, cap = StrokeCap.Round)
+      if (s.type == ShapeType.DOUBLE_ARROW) {
+        val b1 = Offset((p1.x + head * cos(angle - 0.45)).toFloat(), (p1.y + head * sin(angle - 0.45)).toFloat())
+        val b2 = Offset((p1.x + head * cos(angle + 0.45)).toFloat(), (p1.y + head * sin(angle + 0.45)).toFloat())
+        drawLine(strokeColor, p1, b1, strokeWidth = strokeWidthPx, cap = StrokeCap.Round)
+        drawLine(strokeColor, p1, b2, strokeWidth = strokeWidthPx, cap = StrokeCap.Round)
+      }
     }
     ShapeType.TRIANGLE -> {
       val path = Path().apply {
@@ -453,6 +499,99 @@ internal fun DrawScope.drawShapeItem(
         lineTo(right, bottom)
         lineTo(left, bottom)
         close()
+      }
+      drawPath(path, fillColor)
+      drawPath(path, strokeColor, style = ComposeStroke(width = strokeWidthPx))
+    }
+    ShapeType.RIGHT_TRIANGLE -> {
+      val path = Path().apply {
+        moveTo(left, top)
+        lineTo(right, bottom)
+        lineTo(left, bottom)
+        close()
+      }
+      drawPath(path, fillColor)
+      drawPath(path, strokeColor, style = ComposeStroke(width = strokeWidthPx))
+    }
+    ShapeType.PARALLELOGRAM -> {
+      val shift = sz.width * 0.22f
+      val path = Path().apply {
+        moveTo(left + shift, top); lineTo(right, top); lineTo(right - shift, bottom); lineTo(left, bottom); close()
+      }
+      drawPath(path, fillColor)
+      drawPath(path, strokeColor, style = ComposeStroke(width = strokeWidthPx))
+    }
+    ShapeType.TRAPEZOID -> {
+      val inset = sz.width * 0.2f
+      val path = Path().apply {
+        moveTo(left + inset, top); lineTo(right - inset, top); lineTo(right, bottom); lineTo(left, bottom); close()
+      }
+      drawPath(path, fillColor)
+      drawPath(path, strokeColor, style = ComposeStroke(width = strokeWidthPx))
+    }
+    ShapeType.PENTAGON, ShapeType.HEXAGON, ShapeType.STAR -> {
+      val nPts = when (s.type) {
+        ShapeType.PENTAGON -> 5
+        ShapeType.HEXAGON -> 6
+        else -> 10
+      }
+      val cx = (left + right) / 2f; val cy = (top + bottom) / 2f
+      val rx = sz.width / 2f; val ry = sz.height / 2f
+      val path = Path()
+      for (i in 0 until nPts) {
+        val ang = -Math.PI / 2.0 + (2.0 * Math.PI * i) / nPts
+        val rScale = if (s.type == ShapeType.STAR && i % 2 == 1) 0.42f else 1f
+        val px = cx + (rx * rScale * cos(ang)).toFloat()
+        val py = cy + (ry * rScale * sin(ang)).toFloat()
+        if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+      }
+      path.close()
+      drawPath(path, fillColor)
+      drawPath(path, strokeColor, style = ComposeStroke(width = strokeWidthPx))
+    }
+    ShapeType.HEART -> {
+      val cx = (left + right) / 2f
+      val path = Path().apply {
+        moveTo(cx, bottom)
+        cubicTo(left - sz.width * 0.1f, top + sz.height * 0.55f, left, top, cx, top + sz.height * 0.28f)
+        cubicTo(right, top, right + sz.width * 0.1f, top + sz.height * 0.55f, cx, bottom)
+        close()
+      }
+      drawPath(path, fillColor)
+      drawPath(path, strokeColor, style = ComposeStroke(width = strokeWidthPx))
+    }
+    ShapeType.PARABOLA -> {
+      val path = Path().apply {
+        moveTo(p1.x, p1.y)
+        val midX = (p1.x + p2.x) / 2f
+        val ctrlY = if (s.y2 >= s.y1) bottom + sz.height * 0.5f else top - sz.height * 0.5f
+        quadraticTo(midX, ctrlY, p2.x, p1.y)
+      }
+      drawPath(path, strokeColor, style = ComposeStroke(width = strokeWidthPx))
+    }
+    ShapeType.ARC -> {
+      drawArc(strokeColor, startAngle = 190f, sweepAngle = 160f, useCenter = false, topLeft = tl, size = sz, style = ComposeStroke(width = strokeWidthPx))
+    }
+    ShapeType.SPIRAL -> {
+      val cx = (left + right) / 2f; val cy = (top + bottom) / 2f
+      val maxRx = sz.width / 2f; val maxRy = sz.height / 2f
+      val path = Path()
+      val steps = 48
+      for (i in 0..steps) {
+        val t = i.toFloat() / steps
+        val ang = t * 4.5 * Math.PI
+        val px = cx + (maxRx * t * cos(ang)).toFloat()
+        val py = cy + (maxRy * t * sin(ang)).toFloat()
+        if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+      }
+      drawPath(path, strokeColor, style = ComposeStroke(width = strokeWidthPx))
+    }
+    ShapeType.CLOUD -> {
+      val cy = (top + bottom) / 2f
+      val path = Path().apply {
+        addOval(androidx.compose.ui.geometry.Rect(left, cy - sz.height * 0.2f, left + sz.width * 0.45f, bottom))
+        addOval(androidx.compose.ui.geometry.Rect(left + sz.width * 0.22f, top, left + sz.width * 0.72f, top + sz.height * 0.75f))
+        addOval(androidx.compose.ui.geometry.Rect(left + sz.width * 0.50f, cy - sz.height * 0.25f, right, bottom))
       }
       drawPath(path, fillColor)
       drawPath(path, strokeColor, style = ComposeStroke(width = strokeWidthPx))
