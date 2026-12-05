@@ -1,6 +1,7 @@
 package com.mynote.app.ui.editor
 
 import android.annotation.SuppressLint
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -51,6 +52,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -62,6 +64,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -177,7 +180,7 @@ fun PdfMindMapSidePanel(
     Column(
       modifier = Modifier
         .fillMaxSize()
-        .padding(top = 68.dp, start = 12.dp, end = 12.dp, bottom = 14.dp),
+        .padding(top = 12.dp, start = 12.dp, end = 12.dp, bottom = 14.dp),
     ) {
       Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.AccountTree, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -360,6 +363,7 @@ fun MiniBrowserSidePanel(
   var urlInput by remember(initialQueryOrUrl) { mutableStateOf(normalizeTarget(initialQueryOrUrl)) }
   var currentUrl by remember(initialQueryOrUrl) { mutableStateOf(normalizeTarget(initialQueryOrUrl)) }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
+  var loadProgress by remember { mutableIntStateOf(100) }
 
   Surface(
     tonalElevation = 3.dp,
@@ -414,17 +418,11 @@ fun MiniBrowserSidePanel(
         }
       }
 
-      DisposableEffect(Unit) {
-        onDispose {
-          webViewRef?.apply {
-            stopLoading()
-            loadUrl("about:blank")
-            clearHistory()
-            removeAllViews()
-            destroy()
-          }
-          webViewRef = null
-        }
+      if (loadProgress in 1..99) {
+        LinearProgressIndicator(
+          progress = { loadProgress / 100f },
+          modifier = Modifier.fillMaxWidth().height(2.dp),
+        )
       }
 
       AndroidView(
@@ -434,6 +432,15 @@ fun MiniBrowserSidePanel(
             settings.domStorageEnabled = true
             settings.allowFileAccess = false
             settings.allowContentAccess = false
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            settings.builtInZoomControls = true
+            settings.displayZoomControls = false
+            webChromeClient = object : WebChromeClient() {
+              override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                loadProgress = newProgress
+              }
+            }
             webViewClient = object : WebViewClient() {
               override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val u = request?.url?.toString().orEmpty()
@@ -455,6 +462,14 @@ fun MiniBrowserSidePanel(
             loadUrl(currentUrl)
             webViewRef = this
           }
+        },
+        onRelease = { wv ->
+          wv.stopLoading()
+          wv.loadUrl("about:blank")
+          wv.clearHistory()
+          wv.removeAllViews()
+          wv.destroy()
+          if (webViewRef === wv) webViewRef = null
         },
         modifier = Modifier
           .fillMaxWidth()

@@ -1,6 +1,7 @@
 package com.mynote.app.ui.editor
 
 import android.annotation.SuppressLint
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -35,6 +36,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -43,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -86,6 +89,7 @@ fun WikipediaSidebarPanel(
   var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
   var summary by remember { mutableStateOf<WikipediaArticleSummary?>(null) }
   var isBusy by remember { mutableStateOf(false) }
+  var loadProgress by remember { mutableIntStateOf(100) }
 
   fun runLookup(term: String, chosenLang: WikiLang = lang) {
     val clean = term.trim()
@@ -258,11 +262,29 @@ fun WikipediaSidebarPanel(
 
       HorizontalDivider()
 
+      if (loadProgress in 1..99) {
+        LinearProgressIndicator(
+          progress = { loadProgress / 100f },
+          modifier = Modifier.fillMaxWidth().height(2.dp),
+        )
+      }
+
       AndroidView(
         factory = { ctx ->
           WebView(ctx).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            settings.builtInZoomControls = true
+            settings.displayZoomControls = false
+            webChromeClient = object : WebChromeClient() {
+              override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                loadProgress = newProgress
+              }
+            }
             webViewClient = object : WebViewClient() {
               override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
               override fun onPageFinished(view: WebView?, url: String?) {
@@ -279,6 +301,7 @@ fun WikipediaSidebarPanel(
                 )
               }
             }
+            tag = targetUrl
             loadUrl(targetUrl)
             webViewRef = this
           }
@@ -289,6 +312,14 @@ fun WikipediaSidebarPanel(
             wv.tag = targetUrl
             wv.loadUrl(targetUrl)
           }
+        },
+        onRelease = { wv ->
+          wv.stopLoading()
+          wv.loadUrl("about:blank")
+          wv.clearHistory()
+          wv.removeAllViews()
+          wv.destroy()
+          if (webViewRef === wv) webViewRef = null
         },
         modifier = Modifier
           .fillMaxWidth()

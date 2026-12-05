@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -91,6 +92,7 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Waves
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.AlertDialog
@@ -1316,7 +1318,10 @@ private fun SingleEditorPane(
             stripPages = emptyList(),
             strokeRenderGeneration = uiState.strokeRenderGeneration,
             onPdfTextTap = viewModel::onPdfCanvasTap,
-            onPointerDownOnCanvas = viewModel::clearSelectedObject,
+            onPointerDownOnCanvas = {
+              viewModel.clearSelectedObject()
+              viewModel.clearLassoSelection()
+            },
             hideAllAnnotations = uiState.hideAllAnnotations,
             onEraseDragWithPressure = { sx, sy, p -> viewModel.eraseDrag(sx, sy, density, p) },
             onFourFingerTap = viewModel::toggleFocusMode,
@@ -1802,7 +1807,10 @@ private fun SingleEditorPane(
           stripPages = visibleStripStrokePages,
           strokeRenderGeneration = uiState.strokeRenderGeneration,
           onPdfTextTap = viewModel::onPdfCanvasTap,
-          onPointerDownOnCanvas = viewModel::clearSelectedObject,
+          onPointerDownOnCanvas = {
+            viewModel.clearSelectedObject()
+            viewModel.clearLassoSelection()
+          },
           hideAllAnnotations = uiState.hideAllAnnotations,
           onEraseDragWithPressure = { sx, sy, p -> viewModel.eraseDrag(sx, sy, density, p) },
           onFourFingerTap = viewModel::toggleFocusMode,
@@ -2601,7 +2609,10 @@ private fun SingleEditorPane(
           modifier = Modifier
             .align(Alignment.CenterEnd)
             .widthIn(min = 290.dp, max = 380.dp)
-            .navigationBarsPadding(),
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(top = 64.dp),
         )
       }
 
@@ -2616,7 +2627,10 @@ private fun SingleEditorPane(
           modifier = Modifier
             .align(Alignment.CenterEnd)
             .widthIn(min = 300.dp, max = 420.dp)
-            .navigationBarsPadding(),
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(top = 64.dp),
         )
       }
 
@@ -2630,7 +2644,9 @@ private fun SingleEditorPane(
           modifier = Modifier
             .align(Alignment.CenterEnd)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(top = 64.dp),
         )
       }
 
@@ -2667,7 +2683,9 @@ private fun SingleEditorPane(
           modifier = Modifier
             .align(Alignment.CenterEnd)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(top = 64.dp),
         )
       }
 
@@ -2683,9 +2701,11 @@ private fun SingleEditorPane(
           onSummarizeHighlights = viewModel::summarizeAllHighlightsWithAi,
           onClose = viewModel::toggleAnnotationsSidebar,
           modifier = Modifier
-            .align(Alignment.CenterStart)
+            .align(Alignment.CenterEnd)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(top = 64.dp),
         )
       }
 
@@ -4152,7 +4172,7 @@ private fun EditorToolBar(
       ToolChip(activeTool == EditorTool.PDF_TEXT_EDIT, Icons.Default.TextFields, "PDF文字", showLabels) { onSelectTool(EditorTool.PDF_TEXT_EDIT) }
     }
     ToolChip(activeTool == EditorTool.FILL_REGION, Icons.Default.FormatColorFill, "塗り潰し", showLabels) { onSelectTool(EditorTool.FILL_REGION) }
-    ToolChip(activeTool == EditorTool.NUDGE, Icons.Default.Gesture, "押し曲げ", showLabels) { onSelectTool(EditorTool.NUDGE) }
+    ToolChip(activeTool == EditorTool.NUDGE, Icons.Default.Waves, "押し曲げ", showLabels) { onSelectTool(EditorTool.NUDGE) }
     ToolChip(activeTool == EditorTool.PAN, Icons.Default.PanTool, "移動", showLabels) { onSelectTool(EditorTool.PAN) }
 
     if (activeLayerLocked) {

@@ -158,7 +158,8 @@ object GeminiApiClient {
             transcript = obj.optString("transcript", cleaned),
             summary = obj.optString("summary", ""),
           )
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+          android.util.Log.w("GeminiApiClient", "Non-JSON audio summary response, using raw text", e)
           AudioAiResult(transcript = rawText, summary = "")
         }
       }
@@ -544,7 +545,8 @@ object GeminiApiClient {
         setRequestProperty("x-goog-api-key", apiKey)
       }
       conn.responseCode
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+      android.util.Log.w("GeminiApiClient", "Failed to delete uploaded Gemini temp file $fileName", e)
     } finally {
       conn?.disconnect()
     }
@@ -608,7 +610,8 @@ object GeminiApiClient {
       } else {
         Result.success(finalStr)
       }
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+      android.util.Log.w("GeminiApiClient", "SSE streaming failed, falling back to non-streaming Gemini call", e)
       callGemini(cleanKey, model, parts).onSuccess { onChunk(it) }
     } finally {
       conn?.disconnect()
@@ -701,7 +704,8 @@ object GeminiApiClient {
   private fun extractErrorMessage(responseText: String, httpCode: Int): String {
     return try {
       JSONObject(responseText).optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+      android.util.Log.w("GeminiApiClient", "Failed to parse Gemini error JSON (HTTP $httpCode)", e)
       null
     } ?: "HTTP $httpCode"
   }

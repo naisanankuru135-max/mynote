@@ -9,6 +9,8 @@ import android.view.View
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.sin
@@ -105,11 +107,15 @@ class PenFeedbackManager {
           .build()
         track.write(scaled, 0, scaled.size)
         track.play()
-        Thread.sleep(32)
+        delay(32)
         track.stop()
         track.release()
       }
     }
+  }
+
+  fun release() {
+    scope.cancel()
   }
 
   companion object {

@@ -64,6 +64,10 @@ import com.mynote.app.data.NotebookMode
 import com.mynote.app.data.PaperTemplate
 import com.mynote.app.data.PenToolType
 import com.mynote.app.data.TimedStroke
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
@@ -71,6 +75,8 @@ import kotlinx.coroutines.launch
  * Lets the user sketch/jot immediately and save strokes straight into the "オフ画面メモ" notebook.
  */
 class ScreenOffMemoActivity : ComponentActivity() {
+
+  private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -87,7 +93,7 @@ class ScreenOffMemoActivity : ComponentActivity() {
       )
     }
 
-    val repository = FileNotebookRepository(applicationContext)
+    val repository = FileNotebookRepository.getInstance(applicationContext)
     setContent {
       MaterialTheme(colorScheme = darkColorScheme()) {
         ScreenOffMemoScreen(
@@ -114,7 +120,7 @@ class ScreenOffMemoActivity : ComponentActivity() {
       return
     }
     val density = resources.displayMetrics.density.coerceAtLeast(1f)
-    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+    activityScope.launch {
       val settings = repository.loadSettings()
       val preferredId = settings.screenOffMemoDefaultNotebookId
       val all = repository.listNotebooks()
@@ -159,6 +165,11 @@ class ScreenOffMemoActivity : ComponentActivity() {
       repository.saveDocument(doc.copy(meta = doc.meta.copy(updatedAtMs = System.currentTimeMillis())))
       onDone()
     }
+  }
+
+  override fun onDestroy() {
+    activityScope.cancel()
+    super.onDestroy()
   }
 }
 

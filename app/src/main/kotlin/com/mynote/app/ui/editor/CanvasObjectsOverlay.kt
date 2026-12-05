@@ -12,6 +12,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.automirrored.filled.WrapText
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Close
@@ -47,6 +49,8 @@ import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -76,10 +80,12 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.mynote.app.data.ActionEntityDetector
 import com.mynote.app.data.BackgroundDecorItem
@@ -290,6 +296,8 @@ fun CanvasObjectsOverlay(
   val currentOnMoveCompass by rememberUpdatedState(onMoveCompass)
   val currentOnResizeCompass by rememberUpdatedState(onResizeCompass)
   val currentOnScaleRotateLasso by rememberUpdatedState(onScaleRotateLassoSelection)
+  val currentOnReflowLassoToWidth by rememberUpdatedState(onReflowLassoToWidth)
+  val currentSelectedBounds by rememberUpdatedState(selectedStrokeBoundsWorld)
   val currentOnCommitMove by rememberUpdatedState(onMoveTableEnd)
 
   val dispatchMove: (CanvasObjectKind, String, Float, Float) -> Unit = { kind, id, dx, dy ->
@@ -338,7 +346,7 @@ fun CanvasObjectsOverlay(
 
   val currentDispatchMove by rememberUpdatedState(dispatchMove)
 
-  Box(
+  BoxWithConstraints(
     modifier = modifier
       .fillMaxSize()
       .clipToBounds()
@@ -853,119 +861,173 @@ fun CanvasObjectsOverlay(
       }
     }
 
-    // 8. Lasso Selection Drag, Resize/Rotate Handles & Action Bar (R2-10, R2-11, R4-02)
-    if (activeTool == EditorTool.LASSO && selectedStrokeBoundsWorld != null) {
+    // 8. Lasso Selection Drag, Resize/Rotate Handles & Action Bar (Stylus + Finger via Initial pass)
+    if (selectedStrokeBoundsWorld != null && !isReadingMode) {
       val tl = camera.worldToScreenPoint(Offset(selectedStrokeBoundsWorld.left, selectedStrokeBoundsWorld.top), density)
       val br = camera.worldToScreenPoint(Offset(selectedStrokeBoundsWorld.right, selectedStrokeBoundsWorld.bottom), density)
       val boxW = (br.x - tl.x).coerceAtLeast(48f)
       val boxH = (br.y - tl.y).coerceAtLeast(48f)
 
+      // Selection body drag (both Stylus and Touch consumed on Initial pass so DrawingSurface never inks underneath)
       Box(
         modifier = Modifier
           .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
           .size(width = (boxW / density).dp, height = (boxH / density).dp)
           .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
           .pointerInput(Unit) {
-            detectDragGestures(
-              onDragEnd = { currentOnMoveLassoEnd() },
-              onDragCancel = { currentOnMoveLassoEnd() },
-              onDrag = { change, dragAmount ->
-                change.consume()
-                currentOnMoveLasso(dragAmount.x / currentScale, dragAmount.y / currentScale)
-              },
-            )
+            awaitEachGesture {
+              val down = awaitFirstDown(requireUnconsumed = true, pass = PointerEventPass.Initial)
+              down.consume()
+              while (true) {
+                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                if (!ch.pressed) {
+                  ch.consume()
+                  break
+                }
+                val delta = ch.positionChange()
+                if (delta != Offset.Zero) {
+                  currentOnMoveLasso(delta.x / currentScale, delta.y / currentScale)
+                }
+                ch.consume()
+              }
+              currentOnMoveLassoEnd()
+            }
           },
-      ) {
-        // Bottom-right Scale Handle (R2-11, R4-02)
-        Surface(
-          shape = CircleShape,
-          color = MaterialTheme.colorScheme.primaryContainer,
-          border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
-          modifier = Modifier
-            .align(Alignment.BottomEnd)
-            .offset(x = 10.dp, y = 10.dp)
-            .size(26.dp)
-            .pointerInput(Unit) {
-              detectDragGestures(
-                onDragEnd = { currentOnMoveLassoEnd() },
-                onDragCancel = { currentOnMoveLassoEnd() },
-                onDrag = { change, drag ->
-                  change.consume()
+      )
+
+      // Bottom-right Scale Handle (sibling on top of body)
+      Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+        modifier = Modifier
+          .offset { IntOffset((tl.x + boxW - 13f * density).roundToInt(), (tl.y + boxH - 13f * density).roundToInt()) }
+          .size(26.dp)
+          .pointerInput(Unit) {
+            awaitEachGesture {
+              val down = awaitFirstDown(requireUnconsumed = true, pass = PointerEventPass.Initial)
+              down.consume()
+              while (true) {
+                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                if (!ch.pressed) {
+                  ch.consume()
+                  break
+                }
+                val drag = ch.positionChange()
+                if (drag != Offset.Zero) {
                   val delta = (drag.x + drag.y) / (2f * currentScale * 120f)
                   currentOnScaleRotateLasso((1f + delta).coerceIn(0.85f, 1.15f), 0f)
-                },
-              )
-            },
-        ) {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(Icons.Default.OpenInFull, contentDescription = "拡縮", modifier = Modifier.size(14.dp))
-          }
-        }
-        // Top-right Rotate Handle (R2-11, R4-02)
-        Surface(
-          shape = CircleShape,
-          color = MaterialTheme.colorScheme.secondaryContainer,
-          border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.secondary),
-          modifier = Modifier
-            .align(Alignment.TopEnd)
-            .offset(x = 10.dp, y = (-10).dp)
-            .size(26.dp)
-            .pointerInput(Unit) {
-              detectDragGestures(
-                onDragEnd = { currentOnMoveLassoEnd() },
-                onDragCancel = { currentOnMoveLassoEnd() },
-                onDrag = { change, drag ->
-                  change.consume()
-                  val rad = (drag.x / currentScale) * 0.012f
-                  currentOnScaleRotateLasso(1f, rad)
-                },
-              )
-            },
-        ) {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "回転", modifier = Modifier.size(14.dp))
-          }
-        }
-        // Middle-Right Smart Ink Reflow Width Handle (`G-02`)
-        var liveReflowWidthDp by remember(selectedStrokeBoundsWorld) { mutableStateOf(selectedStrokeBoundsWorld.width) }
-        Surface(
-          shape = RoundedCornerShape(10.dp),
-          color = Color(0xFF06B6D4),
-          border = BorderStroke(1.5.dp, Color.White),
-          modifier = Modifier
-            .align(Alignment.CenterEnd)
-            .offset(x = 18.dp)
-            .pointerInput(selectedStrokeBoundsWorld) {
-              detectDragGestures(
-                onDrag = { change, drag ->
-                  change.consume()
-                  liveReflowWidthDp = (liveReflowWidthDp + drag.x / currentScale).coerceIn(140f, 900f)
-                },
-                onDragEnd = {
-                  onReflowLassoToWidth(liveReflowWidthDp)
-                },
-              )
-            },
-        ) {
-          Text(
-            "⇄ 幅",
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.White,
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-          )
+                }
+                ch.consume()
+              }
+              currentOnMoveLassoEnd()
+            }
+          },
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(Icons.Default.OpenInFull, contentDescription = "拡縮", modifier = Modifier.size(14.dp))
         }
       }
+
+      // Top-right Rotate Handle (sibling on top of body)
+      Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.secondary),
+        modifier = Modifier
+          .offset { IntOffset((tl.x + boxW - 13f * density).roundToInt(), (tl.y - 13f * density).roundToInt()) }
+          .size(26.dp)
+          .pointerInput(Unit) {
+            awaitEachGesture {
+              val down = awaitFirstDown(requireUnconsumed = true, pass = PointerEventPass.Initial)
+              down.consume()
+              while (true) {
+                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                if (!ch.pressed) {
+                  ch.consume()
+                  break
+                }
+                val drag = ch.positionChange()
+                if (drag != Offset.Zero) {
+                  val rad = (drag.x / currentScale) * 0.012f
+                  currentOnScaleRotateLasso(1f, rad)
+                }
+                ch.consume()
+              }
+              currentOnMoveLassoEnd()
+            }
+          },
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "回転", modifier = Modifier.size(14.dp))
+        }
+      }
+
+      // Middle-Right Smart Ink Reflow Width Handle (`G-02`, sibling on top of body)
+      Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Color(0xFF06B6D4),
+        border = BorderStroke(1.5.dp, Color.White),
+        modifier = Modifier
+          .offset { IntOffset((tl.x + boxW - 4f * density).roundToInt(), (tl.y + boxH / 2f - 12f * density).roundToInt()) }
+          .pointerInput(Unit) {
+            awaitEachGesture {
+              val down = awaitFirstDown(requireUnconsumed = true, pass = PointerEventPass.Initial)
+              down.consume()
+              var liveReflowWidthDp = currentSelectedBounds?.width ?: 320f
+              while (true) {
+                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                if (!ch.pressed) {
+                  ch.consume()
+                  break
+                }
+                val drag = ch.positionChange()
+                if (drag != Offset.Zero) {
+                  liveReflowWidthDp = (liveReflowWidthDp + drag.x / currentScale).coerceIn(140f, 900f)
+                }
+                ch.consume()
+              }
+              currentOnReflowLassoToWidth(liveReflowWidthDp)
+            }
+          },
+      ) {
+        Text(
+          "⇄ 幅",
+          style = MaterialTheme.typography.labelSmall,
+          color = Color.White,
+          modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+        )
+      }
+
+      var actionBarSizePx by remember { mutableStateOf(IntSize.Zero) }
+      var showAiMenu by remember { mutableStateOf(false) }
 
       Surface(
         shape = RoundedCornerShape(18.dp),
         tonalElevation = 6.dp,
         shadowElevation = 6.dp,
-        modifier = Modifier.offset {
-          IntOffset(
-            x = tl.x.roundToInt().coerceIn(12, 500),
-            y = (tl.y - 54f * density).roundToInt().coerceAtLeast(16),
-          )
-        },
+        modifier = Modifier
+          .widthIn(max = (maxWidth - 24.dp).coerceAtLeast(180.dp))
+          .onSizeChanged { actionBarSizePx = it }
+          .offset {
+            val padPx = 12f * density
+            val topSafePx = 116f * density
+            val containerW = constraints.maxWidth.toFloat()
+            val containerH = constraints.maxHeight.toFloat()
+            val barW = actionBarSizePx.width.toFloat().coerceAtLeast(240f * density)
+            val barH = actionBarSizePx.height.toFloat().coerceAtLeast(48f * density)
+            val clampedX = tl.x.coerceIn(padPx, (containerW - barW - padPx).coerceAtLeast(padPx))
+            val aboveY = tl.y - barH - padPx
+            val belowY = br.y + padPx
+            val rawY = if (aboveY >= topSafePx) aboveY else belowY
+            val clampedY = rawY.coerceIn(topSafePx, (containerH - barH - padPx).coerceAtLeast(topSafePx))
+            IntOffset(clampedX.roundToInt(), clampedY.roundToInt())
+          }
+          .pointerInput(Unit) {},
       ) {
         Row(
           modifier = Modifier
@@ -973,85 +1035,6 @@ fun CanvasObjectsOverlay(
             .padding(horizontal = 6.dp, vertical = 2.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          TextButton(onClick = onConvertLassoToText) {
-            Icon(Icons.Default.TextFields, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(3.dp))
-            Text("活字化", style = MaterialTheme.typography.labelSmall)
-          }
-          TextButton(onClick = onAlignLasso) {
-            Icon(Icons.AutoMirrored.Filled.FormatAlignLeft, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(2.dp))
-            Text("整列", style = MaterialTheme.typography.labelSmall)
-          }
-          TextButton(onClick = onReflowLasso) {
-            Icon(Icons.AutoMirrored.Filled.WrapText, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(2.dp))
-            Text("折返", style = MaterialTheme.typography.labelSmall)
-          }
-          IconButton(onClick = onRestyleLasso, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Default.Brush, contentDescription = "選択ペン色で変更", modifier = Modifier.size(18.dp))
-          }
-          IconButton(onClick = onSpellCheckLasso, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Default.Spellcheck, contentDescription = "スペルチェック", modifier = Modifier.size(18.dp))
-          }
-          IconButton(onClick = onTranslateLasso, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Default.Translate, contentDescription = "日本語翻訳", modifier = Modifier.size(18.dp))
-          }
-          IconButton(onClick = onExtractLassoToMindMap, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Default.AccountTree, contentDescription = "マップへ抜粋", modifier = Modifier.size(18.dp))
-          }
-          TextButton(onClick = { onAnalyzeLassoWithAi("この選択範囲の手書き・図解をわかりやすく解説してください。") }) {
-            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(3.dp))
-            Text("理解を深める", style = MaterialTheme.typography.labelSmall)
-          }
-          IconButton(onClick = { onAnalyzeLassoWithAi("この手書き数式・記号をLaTeX形式に変換して説明してください。") }, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Default.Functions, contentDescription = "LaTeX変換", modifier = Modifier.size(18.dp))
-          }
-          TextButton(onClick = onCopyLassoMathLatex) {
-            Text("LaTeX", style = MaterialTheme.typography.labelSmall)
-          }
-          TextButton(onClick = onBeautifyLasso) {
-            Text("美文字", style = MaterialTheme.typography.labelSmall)
-          }
-          TextButton(onClick = onSearchLassoInWikipedia) {
-            Text("Wiki", style = MaterialTheme.typography.labelSmall)
-          }
-          TextButton(onClick = onSolveLassoInStem) {
-            Text("STEM", style = MaterialTheme.typography.labelSmall)
-          }
-          TextButton(onClick = onBeautifyDiagram) {
-            Text("図解清書", style = MaterialTheme.typography.labelSmall)
-          }
-          TextButton(onClick = {
-            // Apply subtle 8% top-pinch perspective warp preview or trigger warp
-            val b = selectedStrokeBoundsWorld
-            val src = listOf(
-              Offset(b.left, b.top),
-              Offset(b.right, b.top),
-              Offset(b.right, b.bottom),
-              Offset(b.left, b.bottom),
-            )
-            val dx = b.width * 0.12f
-            val dst = listOf(
-              Offset(b.left + dx, b.top),
-              Offset(b.right - dx, b.top),
-              Offset(b.right, b.bottom),
-              Offset(b.left, b.bottom),
-            )
-            onApplyLassoPerspectiveWarp(src, dst)
-          }) {
-            Text("遠近変形", style = MaterialTheme.typography.labelSmall)
-          }
-          IconButton(onClick = onSearchLassoInGoogle, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Default.Search, contentDescription = "Google検索", modifier = Modifier.size(18.dp))
-          }
-          IconButton(onClick = onSaveLassoAsStamp, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Default.Star, contentDescription = "マイ図形登録", modifier = Modifier.size(18.dp))
-          }
-          TextButton(onClick = onGenerateLassoQuiz) {
-            Text("クイズ", style = MaterialTheme.typography.labelSmall)
-          }
           IconButton(onClick = { onCopyLassoSelection(false) }, modifier = Modifier.size(32.dp)) {
             Icon(Icons.Default.ContentCopy, contentDescription = "コピー", modifier = Modifier.size(18.dp))
           }
@@ -1063,6 +1046,123 @@ fun CanvasObjectsOverlay(
           }
           IconButton(onClick = onDeleteLassoSelection, modifier = Modifier.size(32.dp)) {
             Icon(Icons.Default.Delete, contentDescription = "削除", modifier = Modifier.size(18.dp))
+          }
+          IconButton(onClick = onRestyleLasso, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Default.Brush, contentDescription = "選択ペン色で変更", modifier = Modifier.size(18.dp))
+          }
+          TextButton(onClick = onConvertLassoToText) {
+            Icon(Icons.Default.TextFields, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(3.dp))
+            Text("活字化", style = MaterialTheme.typography.labelSmall)
+          }
+          Box {
+            TextButton(onClick = { showAiMenu = true }) {
+              Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(3.dp))
+              Text("AI・加工", style = MaterialTheme.typography.labelSmall)
+              Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp))
+            }
+            DropdownMenu(
+              expanded = showAiMenu,
+              onDismissRequest = { showAiMenu = false },
+            ) {
+              DropdownMenuItem(
+                text = { Text("美文字") },
+                onClick = { showAiMenu = false; onBeautifyLasso() },
+              )
+              DropdownMenuItem(
+                text = { Text("整列") },
+                leadingIcon = { Icon(Icons.AutoMirrored.Filled.FormatAlignLeft, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                onClick = { showAiMenu = false; onAlignLasso() },
+              )
+              DropdownMenuItem(
+                text = { Text("折返") },
+                leadingIcon = { Icon(Icons.AutoMirrored.Filled.WrapText, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                onClick = { showAiMenu = false; onReflowLasso() },
+              )
+              DropdownMenuItem(
+                text = { Text("スペルチェック") },
+                leadingIcon = { Icon(Icons.Default.Spellcheck, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                onClick = { showAiMenu = false; onSpellCheckLasso() },
+              )
+              DropdownMenuItem(
+                text = { Text("日本語翻訳") },
+                leadingIcon = { Icon(Icons.Default.Translate, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                onClick = { showAiMenu = false; onTranslateLasso() },
+              )
+              DropdownMenuItem(
+                text = { Text("理解を深める (AI解説)") },
+                leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                onClick = {
+                  showAiMenu = false
+                  onAnalyzeLassoWithAi("この選択範囲の手書き・図解をわかりやすく解説してください。")
+                },
+              )
+              DropdownMenuItem(
+                text = { Text("LaTeX 変換 (AI)") },
+                leadingIcon = { Icon(Icons.Default.Functions, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                onClick = {
+                  showAiMenu = false
+                  onAnalyzeLassoWithAi("この手書き数式・記号をLaTeX形式に変換して説明してください。")
+                },
+              )
+              DropdownMenuItem(
+                text = { Text("LaTeX コピー") },
+                onClick = { showAiMenu = false; onCopyLassoMathLatex() },
+              )
+              DropdownMenuItem(
+                text = { Text("STEM 数理ソルバー") },
+                onClick = { showAiMenu = false; onSolveLassoInStem() },
+              )
+              DropdownMenuItem(
+                text = { Text("Wikipedia 検索") },
+                onClick = { showAiMenu = false; onSearchLassoInWikipedia() },
+              )
+              DropdownMenuItem(
+                text = { Text("Google 検索") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                onClick = { showAiMenu = false; onSearchLassoInGoogle() },
+              )
+              DropdownMenuItem(
+                text = { Text("図解清書") },
+                onClick = { showAiMenu = false; onBeautifyDiagram() },
+              )
+              DropdownMenuItem(
+                text = { Text("遠近変形") },
+                onClick = {
+                  showAiMenu = false
+                  val b = selectedStrokeBoundsWorld
+                  val src = listOf(
+                    Offset(b.left, b.top),
+                    Offset(b.right, b.top),
+                    Offset(b.right, b.bottom),
+                    Offset(b.left, b.bottom),
+                  )
+                  val dx = b.width * 0.12f
+                  val dst = listOf(
+                    Offset(b.left + dx, b.top),
+                    Offset(b.right - dx, b.top),
+                    Offset(b.right, b.bottom),
+                    Offset(b.left, b.bottom),
+                  )
+                  onApplyLassoPerspectiveWarp(src, dst)
+                },
+              )
+              DropdownMenuItem(
+                text = { Text("マップへ抜粋") },
+                leadingIcon = { Icon(Icons.Default.AccountTree, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                onClick = { showAiMenu = false; onExtractLassoToMindMap() },
+              )
+              DropdownMenuItem(
+                text = { Text("マイ図形登録") },
+                leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                onClick = { showAiMenu = false; onSaveLassoAsStamp() },
+              )
+              DropdownMenuItem(
+                text = { Text("クイズ生成") },
+                onClick = { showAiMenu = false; onGenerateLassoQuiz() },
+              )
+            }
           }
           IconButton(onClick = onClearLassoSelection, modifier = Modifier.size(32.dp)) {
             Icon(Icons.Default.Close, contentDescription = "選択解除", modifier = Modifier.size(18.dp))

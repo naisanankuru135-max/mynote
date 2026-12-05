@@ -433,7 +433,8 @@ class EditorViewModel(
           withContext(NonCancellable) {
             task()
           }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+          android.util.Log.w("EditorViewModel", "Persistence task failed", e)
         }
       }
     }
@@ -2755,10 +2756,10 @@ class EditorViewModel(
     viewModelScope.launch {
       HandwritingRecognizer.recognizeStrokes(selected, "ja")
         .onSuccess { text ->
-          _uiState.update { it.copy(webSearchInitialQuery = text) }
+          _uiState.update { it.closeAllSidePanels().copy(webSearchInitialQuery = text) }
         }
         .onFailure {
-          _uiState.update { it.copy(webSearchInitialQuery = state.meta?.title ?: "検索") }
+          _uiState.update { it.closeAllSidePanels().copy(webSearchInitialQuery = state.meta?.title ?: "検索") }
         }
     }
   }
@@ -3332,7 +3333,8 @@ class EditorViewModel(
             }
           }
           dest.exists() && dest.length() > 0L
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+          android.util.Log.w("EditorViewModel", "Failed to load dropped/picked image", e)
           false
         }
       }
@@ -4641,7 +4643,8 @@ class EditorViewModel(
           } finally {
             runCatching { mmr.release() }
           }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+          android.util.Log.w("EditorViewModel", "Failed to import audio file", e)
           -1L
         }
       }
@@ -5143,7 +5146,7 @@ class EditorViewModel(
   }
 
   fun openWebSearch(query: String) {
-    _uiState.update { it.copy(webSearchInitialQuery = query.ifBlank { _uiState.value.meta?.title ?: "" }) }
+    _uiState.update { it.closeAllSidePanels().copy(webSearchInitialQuery = query.ifBlank { _uiState.value.meta?.title ?: "" }) }
   }
 
   // --- Export: Markdown, Anki CSV, Timelapse GIF/MP4 (Spec Items 24, 34) ---
@@ -6375,7 +6378,7 @@ class EditorViewModel(
         parentId = null,
         sourceWorldY = bounds.top,
       )
-      _uiState.update { it.copy(showMindMapPanel = true, statusMessage = "マインドマップへ抜粋カードを追加しました") }
+      _uiState.update { it.closeAllSidePanels().copy(showMindMapPanel = true, statusMessage = "マインドマップへ抜粋カードを追加しました") }
     }
   }
 
@@ -6583,7 +6586,11 @@ class EditorViewModel(
   }
 
   fun toggleMindMapPanel() {
-    _uiState.update { it.copy(showMindMapPanel = !it.showMindMapPanel) }
+    _uiState.update { cur ->
+      val opening = !cur.showMindMapPanel
+      if (opening) cur.closeAllSidePanels().copy(showMindMapPanel = true)
+      else cur.copy(showMindMapPanel = false)
+    }
   }
 
   fun addMindMapNode(
@@ -7073,7 +7080,7 @@ class EditorViewModel(
         parentId = null,
         sourceWorldY = item.rectTopDp,
       )
-      _uiState.update { it.copy(activePdfHighlightPopup = null, showMindMapPanel = true, statusMessage = "マインドマップへ抜粋しました") }
+      _uiState.update { it.closeAllSidePanels().copy(activePdfHighlightPopup = null, showMindMapPanel = true, statusMessage = "マインドマップへ抜粋しました") }
       return
     }
     viewModelScope.launch {
@@ -7793,10 +7800,19 @@ class EditorViewModel(
     updateSettingsInline { it.copy(penHapticsEnabled = next) }
   }
 
+  private fun EditorUiState.closeAllSidePanels(): EditorUiState = copy(
+    showAiWorkspacePanel = false,
+    showWikipediaSidebar = false,
+    webSearchInitialQuery = null,
+    showMindMapPanel = false,
+    showAnnotationsSidebar = false,
+  )
+
   fun toggleAiWorkspacePanel(tab: AiWorkspaceTab? = null) {
     _uiState.update { cur ->
       val opening = if (tab != null) true else !cur.showAiWorkspacePanel
-      cur.copy(
+      val base = if (opening) cur.closeAllSidePanels() else cur
+      base.copy(
         showAiWorkspacePanel = opening,
         aiWorkspaceTab = tab ?: cur.aiWorkspaceTab,
       )
@@ -7804,7 +7820,7 @@ class EditorViewModel(
   }
 
   fun setAiWorkspaceTab(tab: AiWorkspaceTab) {
-    _uiState.update { it.copy(aiWorkspaceTab = tab, showAiWorkspacePanel = true) }
+    _uiState.update { it.closeAllSidePanels().copy(aiWorkspaceTab = tab, showAiWorkspacePanel = true) }
   }
 
   fun setHermesMode(mode: HermesMode) {
@@ -7843,7 +7859,11 @@ class EditorViewModel(
   }
 
   fun toggleAnnotationsSidebar() {
-    _uiState.update { it.copy(showAnnotationsSidebar = !it.showAnnotationsSidebar) }
+    _uiState.update { cur ->
+      val opening = !cur.showAnnotationsSidebar
+      if (opening) cur.closeAllSidePanels().copy(showAnnotationsSidebar = true)
+      else cur.copy(showAnnotationsSidebar = false)
+    }
   }
 
   fun summarizeAllHighlightsWithAi() {
@@ -7864,7 +7884,7 @@ class EditorViewModel(
       return
     }
     viewModelScope.launch {
-      _uiState.update { it.copy(aiBusy = true, showAiWorkspacePanel = true, aiWorkspaceTab = AiWorkspaceTab.API_CHAT) }
+      _uiState.update { it.closeAllSidePanels().copy(aiBusy = true, showAiWorkspacePanel = true, aiWorkspaceTab = AiWorkspaceTab.API_CHAT) }
       GeminiApiClient.generateText(
         apiKey = st.settings.geminiApiKey,
         model = st.settings.geminiModel,
@@ -8836,7 +8856,7 @@ class EditorViewModel(
   }
 
   fun openWikipediaSidebar(query: String = "") {
-    _uiState.update { it.copy(showWikipediaSidebar = true, wikipediaInitialQuery = query.ifBlank { it.wikipediaInitialQuery }) }
+    _uiState.update { it.closeAllSidePanels().copy(showWikipediaSidebar = true, wikipediaInitialQuery = query.ifBlank { it.wikipediaInitialQuery }) }
   }
 
   fun closeWikipediaSidebar() {
@@ -9011,6 +9031,7 @@ class EditorViewModel(
     persistenceQueue.close()
     ambientSoundEngine.stop()
     liveSpeechTranscriber.stop()
+    penFeedbackManager.release()
     immersiveReaderManager.shutdown()
     // audioSyncManager is shared via GlobalAudioSessionHolder so recordings continue across tab switches (C-06).
     liveMathJob?.cancel()

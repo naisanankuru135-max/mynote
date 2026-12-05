@@ -2,6 +2,7 @@ package com.mynote.app.ui.editor
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -60,6 +61,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -703,6 +705,7 @@ fun InAppGoogleSearchPanel(
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
   var currentUrl by remember { mutableStateOf("https://www.google.com/search?q=${URLEncoder.encode(initialQuery, "UTF-8")}") }
   var currentTitle by remember { mutableStateOf(initialQuery.ifBlank { "Google検索" }) }
+  var loadProgress by remember { mutableIntStateOf(100) }
 
   Surface(
     modifier = modifier
@@ -781,25 +784,29 @@ fun InAppGoogleSearchPanel(
         }
       }
 
-      DisposableEffect(Unit) {
-        onDispose {
-          webViewRef?.apply {
-            stopLoading()
-            loadUrl("about:blank")
-            clearHistory()
-            removeAllViews()
-            destroy()
-          }
-          webViewRef = null
-        }
+      if (loadProgress in 1..99) {
+        LinearProgressIndicator(
+          progress = { loadProgress / 100f },
+          modifier = Modifier.fillMaxWidth().height(2.dp),
+        )
       }
 
       AndroidView(
         factory = { ctx ->
           WebView(ctx).apply {
             settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
             settings.allowFileAccess = false
             settings.allowContentAccess = false
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            settings.builtInZoomControls = true
+            settings.displayZoomControls = false
+            webChromeClient = object : WebChromeClient() {
+              override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                loadProgress = newProgress
+              }
+            }
             webViewClient = object : WebViewClient() {
               override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val url = request?.url?.toString().orEmpty()
@@ -814,6 +821,14 @@ fun InAppGoogleSearchPanel(
             loadUrl(currentUrl)
             webViewRef = this
           }
+        },
+        onRelease = { wv ->
+          wv.stopLoading()
+          wv.loadUrl("about:blank")
+          wv.clearHistory()
+          wv.removeAllViews()
+          wv.destroy()
+          if (webViewRef === wv) webViewRef = null
         },
         modifier = Modifier
           .fillMaxWidth()

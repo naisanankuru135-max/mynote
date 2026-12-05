@@ -220,33 +220,34 @@ object OfficeAndEpubConverter {
     val safeSections = sections.ifEmpty { listOf(ExtractedSection("インポート文書", listOf("(テキスト抽出対象が空でした)"))) }
 
     var currentPage: PdfDocument.Page? = null
-    var canvas: Canvas? = null
     var cursorY = margin
 
-    fun startNewPage() {
+    fun startNewPage(): Canvas {
       currentPage?.let { pdf.finishPage(it) }
       pageCount++
       val info = PdfDocument.PageInfo.Builder(pageW, pageH, pageCount).create()
-      currentPage = pdf.startPage(info)
-      canvas = currentPage!!.canvas
-      canvas!!.drawColor(Color.WHITE)
+      val newPage = pdf.startPage(info)
+      currentPage = newPage
       cursorY = margin
+      return newPage.canvas.also { it.drawColor(Color.WHITE) }
     }
 
-    startNewPage()
+    var activeCanvas = startNewPage()
     for (section in safeSections) {
       if (landscapeSlides && cursorY > margin + 20f) {
-        startNewPage()
+        activeCanvas = startNewPage()
       }
       val hLayout = StaticLayout.Builder.obtain(section.heading, 0, section.heading.length, headingPaint, contentW)
         .setAlignment(Layout.Alignment.ALIGN_NORMAL)
         .setLineSpacing(2f, 1.15f)
         .build()
-      if (cursorY + hLayout.height > pageH - margin) startNewPage()
-      canvas!!.save()
-      canvas!!.translate(margin, cursorY)
-      hLayout.draw(canvas!!)
-      canvas!!.restore()
+      if (cursorY + hLayout.height > pageH - margin) {
+        activeCanvas = startNewPage()
+      }
+      activeCanvas.save()
+      activeCanvas.translate(margin, cursorY)
+      hLayout.draw(activeCanvas)
+      activeCanvas.restore()
       cursorY += hLayout.height + 10f
 
       for (para in section.bodyParagraphs) {
@@ -254,11 +255,13 @@ object OfficeAndEpubConverter {
           .setAlignment(Layout.Alignment.ALIGN_NORMAL)
           .setLineSpacing(2f, 1.2f)
           .build()
-        if (cursorY + pLayout.height > pageH - margin) startNewPage()
-        canvas!!.save()
-        canvas!!.translate(margin, cursorY)
-        pLayout.draw(canvas!!)
-        canvas!!.restore()
+        if (cursorY + pLayout.height > pageH - margin) {
+          activeCanvas = startNewPage()
+        }
+        activeCanvas.save()
+        activeCanvas.translate(margin, cursorY)
+        pLayout.draw(activeCanvas)
+        activeCanvas.restore()
         cursorY += pLayout.height + 7f
       }
       cursorY += 12f

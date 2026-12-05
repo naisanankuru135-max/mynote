@@ -33,6 +33,8 @@ import com.mynote.app.data.PenToolType
 import com.mynote.app.data.TimedStroke
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
@@ -44,6 +46,7 @@ class FloatingMiniMemoService : Service() {
 
   private var windowManager: WindowManager? = null
   private var overlayRoot: LinearLayout? = null
+  private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
   companion object {
     const val EXTRA_TARGET_NOTEBOOK_ID = "target_notebook_id"
@@ -206,8 +209,8 @@ class FloatingMiniMemoService : Service() {
     density: Float,
     onDone: () -> Unit,
   ) {
-    val repo = FileNotebookRepository(applicationContext)
-    CoroutineScope(Dispatchers.Main).launch {
+    val repo = FileNotebookRepository.getInstance(applicationContext)
+    serviceScope.launch {
       val all = repo.listNotebooks()
       val meta = (targetNotebookId.takeIf { it.isNotBlank() }?.let { id -> all.firstOrNull { it.id == id } })
         ?: all.firstOrNull { it.title == "フローティングメモ" }
@@ -245,6 +248,7 @@ class FloatingMiniMemoService : Service() {
   }
 
   override fun onDestroy() {
+    serviceScope.cancel()
     overlayRoot?.let { root -> runCatching { windowManager?.removeView(root) } }
     overlayRoot = null
     super.onDestroy()

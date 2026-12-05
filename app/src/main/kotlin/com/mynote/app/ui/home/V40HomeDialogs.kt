@@ -168,7 +168,8 @@ fun EinkAndCompanionDialog(
           Text(if (isServerRunning) "コンパニオンサーバーを停止" else "コンパニオンサーバーを起動")
         }
         if (isServerRunning) {
-          val companionUrl = "$serverUrl/companion"
+          val pin = com.mynote.app.data.LocalHttpMirrorServer.sessionToken
+          val companionUrl = "$serverUrl/companion?token=$pin"
           Surface(
             color = MaterialTheme.colorScheme.secondaryContainer,
             shape = RoundedCornerShape(8.dp),
@@ -176,7 +177,7 @@ fun EinkAndCompanionDialog(
               .fillMaxWidth()
               .clickable { clipboard.setText(AnnotatedString(companionUrl)) },
           ) {
-            Text("PC/Web URL (タップでコピー):\n$companionUrl", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
+            Text("PC/Web URL (認証PIN: $pin / タップでコピー):\n$companionUrl", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
           }
         }
       }

@@ -1,7 +1,9 @@
 package com.mynote.app.ui.editor
 
 import android.annotation.SuppressLint
+import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -40,6 +42,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -50,10 +53,14 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,6 +113,21 @@ fun AiWorkspaceSidePanel(
     mutableStateOf(if (isSpeechListening && liveSpeechTranscript.isNotBlank()) liveSpeechTranscript else "")
   }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
+  val tabWebViews = remember { mutableMapOf<AiWorkspaceTab, WebView>() }
+
+  DisposableEffect(Unit) {
+    onDispose {
+      tabWebViews.values.forEach { wv ->
+        wv.stopLoading()
+        wv.loadUrl("about:blank")
+        wv.clearHistory()
+        wv.removeAllViews()
+        wv.destroy()
+      }
+      tabWebViews.clear()
+      webViewRef = null
+    }
+  }
 
   Surface(
     shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp),
@@ -354,39 +376,84 @@ fun AiWorkspaceSidePanel(
                   }
                 }
 
-                AndroidView(
-                  factory = { ctx ->
-                    WebView(ctx).apply {
-                      CookieManager.getInstance().setAcceptCookie(true)
-                      CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                      settings.javaScriptEnabled = true
-                      settings.domStorageEnabled = true
-                      settings.databaseEnabled = true
-                      settings.cacheMode = WebSettings.LOAD_DEFAULT
-                      webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                          super.onPageFinished(view, url)
-                          if (activeTab == AiWorkspaceTab.HERMES) {
-                            view?.evaluateJavascript(hideCssJs, null)
+                val latestActiveTab by rememberUpdatedState(activeTab)
+                val latestHideCssJs by rememberUpdatedState(hideCssJs)
+                var loadProgress by remember(activeTab) { mutableIntStateOf(100) }
+
+                if (loadProgress in 1..99) {
+                  LinearProgressIndicator(
+                    progress = { loadProgress / 100f },
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                  )
+                }
+
+                key(activeTab) {
+                  AndroidView(
+                    factory = { ctx ->
+                      val existing = tabWebViews[activeTab]
+                      if (existing != null) {
+                        (existing.parent as? ViewGroup)?.removeView(existing)
+                        existing.apply {
+                          webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                              loadProgress = newProgress
+                            }
                           }
+                          webViewRef = this
+                        }
+                      } else {
+                        WebView(ctx).apply {
+                          CookieManager.getInstance().setAcceptCookie(true)
+                          CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                          settings.javaScriptEnabled = true
+                          settings.domStorageEnabled = true
+                          settings.allowFileAccess = false
+                          settings.allowContentAccess = false
+                          settings.useWideViewPort = true
+                          settings.loadWithOverviewMode = true
+                          settings.builtInZoomControls = true
+                          settings.displayZoomControls = false
+                          settings.cacheMode = WebSettings.LOAD_DEFAULT
+                          settings.userAgentString = settings.userAgentString
+                            .replace("; wv", "")
+                            .replace("Version/4.0 ", "")
+                          webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                              loadProgress = newProgress
+                            }
+                          }
+                          webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                              super.onPageFinished(view, url)
+                              if (latestActiveTab == AiWorkspaceTab.HERMES) {
+                                view?.evaluateJavascript(latestHideCssJs, null)
+                              }
+                            }
+                          }
+                          tag = targetUrl
+                          loadUrl(targetUrl)
+                          tabWebViews[activeTab] = this
+                          webViewRef = this
                         }
                       }
-                      loadUrl(targetUrl)
-                      webViewRef = this
-                    }
-                  },
-                  update = { view ->
-                    webViewRef = view
-                    if (view.url != targetUrl && view.url?.startsWith(targetUrl.substringBefore("?")) != true) {
-                      view.loadUrl(targetUrl)
-                    }
-                    if (activeTab == AiWorkspaceTab.HERMES) {
-                      view.evaluateJavascript(hideCssJs, null)
-                    }
-                  },
-                  modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
+                    },
+                    update = { view ->
+                      webViewRef = view
+                      if (view.tag != targetUrl) {
+                        view.tag = targetUrl
+                        view.loadUrl(targetUrl)
+                      }
+                      if (activeTab == AiWorkspaceTab.HERMES) {
+                        view.evaluateJavascript(hideCssJs, null)
+                      }
+                    },
+                    onRelease = { view ->
+                      (view.parent as? ViewGroup)?.removeView(view)
+                    },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                  )
+                }
               }
             }
           }

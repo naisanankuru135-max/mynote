@@ -156,8 +156,9 @@ object EmailToNoteManager {
     val map = LinkedHashMap<String, String>()
     var lastKey: String? = null
     raw.lines().forEach { line ->
-      if ((line.startsWith(" ") || line.startsWith("\t")) && lastKey != null) {
-        map[lastKey!!] = (map[lastKey!!].orEmpty() + " " + line.trim()).trim()
+      val prevKey = lastKey
+      if ((line.startsWith(" ") || line.startsWith("\t")) && prevKey != null) {
+        map[prevKey] = (map[prevKey].orEmpty() + " " + line.trim()).trim()
       } else {
         val idx = line.indexOf(':')
         if (idx > 0) {

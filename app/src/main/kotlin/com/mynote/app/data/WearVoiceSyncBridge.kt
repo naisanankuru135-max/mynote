@@ -157,7 +157,7 @@ class WearVoiceSyncReceiver : BroadcastReceiver() {
 
     CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
       try {
-        val repo = FileNotebookRepository(context.applicationContext)
+        val repo = FileNotebookRepository.getInstance(context.applicationContext)
         val settings = repo.loadSettings()
         if (settings.wearSyncAutoCreateNotebook) {
           WearVoiceSyncManager.ingestWearMemoIntoNotebook(

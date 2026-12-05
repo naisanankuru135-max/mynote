@@ -106,7 +106,7 @@
 
         <receiver
             android:name=".data.WearVoiceSyncReceiver"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="com.mynote.app.ACTION_WEAR_VOICE_MEMO" />
             </intent-filter>

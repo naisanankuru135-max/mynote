@@ -93,9 +93,15 @@ fun AudioOverviewDialog(
   val selectedIds = remember { mutableStateListOf<String>() }
   var player by remember { mutableStateOf<MediaPlayer?>(null) }
   var isPlaying by remember { mutableStateOf(false) }
+  var isPrepared by remember(generatedWavFile) { mutableStateOf(false) }
 
-  DisposableEffect(Unit) {
-    onDispose { runCatching { player?.release() } }
+  DisposableEffect(generatedWavFile) {
+    onDispose {
+      runCatching { player?.release() }
+      player = null
+      isPlaying = false
+      isPrepared = false
+    }
   }
 
   AlertDialog(
@@ -130,14 +136,29 @@ fun AudioOverviewDialog(
               if (isPlaying) {
                 runCatching { player?.pause() }
                 isPlaying = false
+              } else if (isPrepared && player != null) {
+                runCatching {
+                  player?.start()
+                  isPlaying = true
+                }
               } else {
-                val mp = player ?: MediaPlayer().apply {
+                isPrepared = false
+                runCatching { player?.release() }
+                player = MediaPlayer().apply {
                   setDataSource(generatedWavFile.absolutePath)
-                  prepare()
+                  setOnPreparedListener { mp ->
+                    isPrepared = true
+                    mp.start()
+                    isPlaying = true
+                  }
                   setOnCompletionListener { isPlaying = false }
-                }.also { player = it }
-                mp.start()
-                isPlaying = true
+                  setOnErrorListener { _, _, _ ->
+                    isPlaying = false
+                    isPrepared = false
+                    true
+                  }
+                  prepareAsync()
+                }
               }
             }) { Text(if (isPlaying) "⏸ 一時停止" else "▶ ポッドキャスト再生") }
           }

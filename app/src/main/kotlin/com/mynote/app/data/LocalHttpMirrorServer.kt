@@ -18,6 +18,7 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.security.SecureRandom
 import java.util.Locale
 
 /**
@@ -30,8 +31,10 @@ object LocalHttpMirrorServer {
     val method: String,
     val path: String,
     val queryParams: Map<String, String>,
+    val headers: Map<String, String> = emptyMap(),
   )
 
+  private val secureRandom = SecureRandom()
   private var serverSocket: ServerSocket? = null
   private var acceptJob: Job? = null
   private val serverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -43,6 +46,13 @@ object LocalHttpMirrorServer {
   @Volatile
   var boundPort: Int = 8765
     private set
+
+  @Volatile
+  var sessionToken: String = generateSessionToken()
+    private set
+
+  private fun generateSessionToken(): String =
+    String.format(Locale.US, "%06d", secureRandom.nextInt(1_000_000))
 
   @Volatile
   private var boundRepository: NotebookRepository? = null
@@ -89,8 +99,24 @@ object LocalHttpMirrorServer {
       "Content-Length: $contentLength\r\n" +
       "Access-Control-Allow-Origin: *\r\n" +
       "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
-      "Access-Control-Allow-Headers: Content-Type\r\n" +
+      "Access-Control-Allow-Headers: Content-Type, X-MyNote-Token\r\n" +
       "Connection: close\r\n\r\n"
+
+  fun getAuthenticatedMirrorUrl(): String = "${getMirrorUrl()}/?token=$sessionToken"
+
+  fun getAuthenticatedCompanionUrl(): String = "${getMirrorUrl()}/companion?token=$sessionToken"
+
+  fun isAuthorized(req: HttpRequestParsed): Boolean {
+    if (req.path.startsWith("/share/") || req.path == "/api/collab/auth") return true
+    val tokenMatch = req.queryParams["token"] == sessionToken ||
+      req.headers["x-mynote-token"] == sessionToken
+    if (tokenMatch) return true
+    if (req.path == "/api/page.png" || req.path == "/api/collab/ops") {
+      val shareTok = req.queryParams["shareToken"]
+      if (!shareTok.isNullOrBlank() && CollabRoomHub.resolveShareToken(shareTok) != null) return true
+    }
+    return false
+  }
 
   fun detectLocalLanIpAddress(): String = runCatching {
     val ifaces = NetworkInterface.getNetworkInterfaces()
@@ -118,6 +144,7 @@ object LocalHttpMirrorServer {
     if (isRunning && serverSocket != null) return getMirrorUrl()
 
     stop()
+    sessionToken = generateSessionToken()
     var sock: ServerSocket? = null
     for (p in preferredPort..(preferredPort + 10)) {
       sock = runCatching { ServerSocket(p) }.getOrNull()
@@ -183,9 +210,16 @@ object LocalHttpMirrorServer {
     val firstLine = lines.firstOrNull()?.takeIf { it.isNotBlank() } ?: return null
     val parsed = parseRequestLine(firstLine)
     var contentLen = 0
+    val headersMap = LinkedHashMap<String, String>()
     lines.drop(1).forEach { ln ->
-      if (ln.lowercase(Locale.US).startsWith("content-length:")) {
-        contentLen = ln.substringAfter(':').trim().toIntOrNull()?.coerceIn(0, 512 * 1024) ?: 0
+      val colon = ln.indexOf(':')
+      if (colon > 0) {
+        val hName = ln.substring(0, colon).trim().lowercase(Locale.US)
+        val hVal = ln.substring(colon + 1).trim()
+        headersMap[hName] = hVal
+        if (hName == "content-length") {
+          contentLen = hVal.toIntOrNull()?.coerceIn(0, 512 * 1024) ?: 0
+        }
       }
     }
     val body = if (contentLen > 0) {
@@ -198,10 +232,32 @@ object LocalHttpMirrorServer {
       }
       if (readTotal == contentLen) buf else buf.copyOf(readTotal)
     } else ByteArray(0)
-    return parsed to body
+    return parsed.copy(headers = headersMap) to body
   }
 
   private fun dispatchRequest(req: HttpRequestParsed, body: ByteArray, out: OutputStream) {
+    if (!isAuthorized(req)) {
+      if (req.path.startsWith("/api/")) {
+        val json = """{"error":"unauthorized","message":"URLに ?token=<6桁PIN> を指定してください"}"""
+        writeResponse(out, 401, "Unauthorized", "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
+      } else {
+        val safePath = req.path.replace("\"", "").ifBlank { "/" }
+        val html = """
+          <!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+          <title>MyNote PIN 認証</title>
+          <style>body{font-family:sans-serif;text-align:center;padding:36px;background:#f8fafc}input{font-size:18px;padding:8px 12px;width:180px;text-align:center}button{font-size:16px;padding:9px 18px;margin-left:8px}</style>
+          </head><body>
+          <h2>MyNote セッション認証</h2>
+          <p>アプリ画面に表示されている 6 桁 PIN を入力してください</p>
+          <form onsubmit="location.href='$safePath?token='+encodeURIComponent(document.getElementById('pin').value);return false;">
+          <input id="pin" inputmode="numeric" maxlength="6" placeholder="6桁PIN" autofocus />
+          <button type="submit">接続</button></form>
+          </body></html>
+        """.trimIndent()
+        writeResponse(out, 401, "Unauthorized", "text/html; charset=utf-8", html.toByteArray(Charsets.UTF_8))
+      }
+      return
+    }
     val repo = boundRepository
     when {
       req.path == "/" || req.path == "/mirror" -> {
@@ -328,12 +384,14 @@ object LocalHttpMirrorServer {
     <title>MyNote Live Browser Mirror</title>
     <style>body{margin:0;font-family:sans-serif;background:#fff;color:#000;text-align:center}header{padding:10px;border-bottom:2px solid #000;display:flex;gap:8px;justify-content:center;align-items:center;flex-wrap:wrap}img{max-width:98vw;max-height:84vh;border:1px solid #000;margin-top:8px}a,button,select{padding:6px 12px;border:1.5px solid #000;background:#fff;color:#000;text-decoration:none;font-weight:bold;border-radius:6px;cursor:pointer}</style>
     </head><body>
-    <header><strong>MyNote ライブミラー</strong><select id="nb"></select><button onclick="p=Math.max(0,p-1);loadImg()">◀ 前</button><span id="lbl">P.1</span><button onclick="p++;loadImg()">次 ▶</button><a id="pdf" href="#">PDF取得</a><a href="/companion">PC/Webコンパニオンを開く</a></header>
+    <header><strong>MyNote ライブミラー</strong><select id="nb"></select><button onclick="p=Math.max(0,p-1);loadImg()">◀ 前</button><span id="lbl">P.1</span><button onclick="p++;loadImg()">次 ▶</button><a id="pdf" href="#">PDF取得</a><a id="compLink" href="/companion">PC/Webコンパニオンを開く</a></header>
     <img id="img" alt="Live Page" />
     <script>
+      const TOKEN=new URLSearchParams(location.search).get('token')||'';
+      document.getElementById('compLink').href='/companion?token='+encodeURIComponent(TOKEN);
       let p=$initialPage, nbId=${if (nbIdParam != null) "\"$nbIdParam\"" else "null"};
       async function init(){
-        const list=await (await fetch('/api/notebooks')).json();
+        const list=await (await fetch('/api/notebooks?token='+encodeURIComponent(TOKEN))).json();
         const sel=document.getElementById('nb');
         list.forEach(x=>{const o=document.createElement('option');o.value=x.id;o.textContent=x.title;sel.appendChild(o);});
         if(!nbId && list.length>0) nbId=list[0].id;
@@ -344,8 +402,8 @@ object LocalHttpMirrorServer {
       function loadImg(){
         if(!nbId) return;
         document.getElementById('lbl').textContent='P.'+(p+1);
-        document.getElementById('img').src='/api/page.png?notebookId='+encodeURIComponent(nbId)+'&page='+p+'&t='+Date.now();
-        document.getElementById('pdf').href='/api/notebook.pdf?notebookId='+encodeURIComponent(nbId);
+        document.getElementById('img').src='/api/page.png?notebookId='+encodeURIComponent(nbId)+'&page='+p+'&token='+encodeURIComponent(TOKEN)+'&t='+Date.now();
+        document.getElementById('pdf').href='/api/notebook.pdf?notebookId='+encodeURIComponent(nbId)+'&token='+encodeURIComponent(TOKEN);
       }
       init();
     </script></body></html>
@@ -357,18 +415,19 @@ object LocalHttpMirrorServer {
     <style>body{margin:0;font-family:system-ui,sans-serif;display:flex;flex-direction:column;height:100vh}header{padding:10px 14px;background:#0f766e;color:#fff;display:flex;gap:10px;align-items:center}main{display:flex;flex:1;min-height:0}aside{width:260px;border-right:1px solid #cbd5e1;overflow:auto;padding:10px}.nb{padding:8px;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:6px;cursor:pointer}.nb.sel{background:#ccfbf1;border-color:#0f766e}.stage{flex:1;padding:12px;overflow:auto;text-align:center}.wrap{position:relative;display:inline-block}img{max-height:76vh;border:1px solid #94a3b8}canvas{position:absolute;left:0;top:0;width:100%;height:100%;touch-action:none}</style>
     </head><body>
     <header><strong>MyNote Web Companion</strong><input id="q" placeholder="検索..." oninput="search()"><span id="msg">接続済み</span></header>
-    <main><aside id="list"></aside><div class="stage"><div style="margin-bottom:8px"><button onclick="p=Math.max(0,p-1);draw()">◀</button> <span id="pi">P.1</span> <button onclick="p++;draw()">▶</button> <button onclick="comment()">💬 コメント</button> <button onclick="window.open('/api/notebook.pdf?notebookId='+nb)">PDF保存</button></div><div class="wrap"><img id="im"><canvas id="cv"></canvas></div></div></main>
+    <main><aside id="list"></aside><div class="stage"><div style="margin-bottom:8px"><button onclick="p=Math.max(0,p-1);draw()">◀</button> <span id="pi">P.1</span> <button onclick="p++;draw()">▶</button> <button onclick="comment()">💬 コメント</button> <button onclick="window.open('/api/notebook.pdf?notebookId='+encodeURIComponent(nb)+'&token='+encodeURIComponent(TOKEN))">PDF保存</button></div><div class="wrap"><img id="im"><canvas id="cv"></canvas></div></div></main>
     <script>
+      const TOKEN=new URLSearchParams(location.search).get('token')||'';
       let nb=null,p=0,all=[],dr=false,pts=[];
-      async function load(){all=await (await fetch('/api/notebooks')).json();render(all);if(all[0]){nb=all[0].id;draw();}}
-      async function search(){const q=document.getElementById('q').value;const r=await (await fetch('/api/search?q='+encodeURIComponent(q))).json();render(r);}
+      async function load(){all=await (await fetch('/api/notebooks?token='+encodeURIComponent(TOKEN))).json();render(all);if(all[0]){nb=all[0].id;draw();}}
+      async function search(){const q=document.getElementById('q').value;const r=await (await fetch('/api/search?q='+encodeURIComponent(q)+'&token='+encodeURIComponent(TOKEN))).json();render(r);}
       function render(l){const a=document.getElementById('list');a.innerHTML='';l.forEach(x=>{const d=document.createElement('div');d.className='nb'+(x.id===nb?' sel':'');d.textContent=x.title+' ('+x.pageCount+'P)';d.onclick=()=>{nb=x.id;p=0;draw();render(l);};a.appendChild(d);});}
-      function draw(){if(!nb)return;document.getElementById('pi').textContent='P.'+(p+1);const im=document.getElementById('im');im.onload=()=>{cv.width=im.clientWidth;cv.height=im.clientHeight;};im.src='/api/page.png?notebookId='+encodeURIComponent(nb)+'&page='+p+'&t='+Date.now();}
+      function draw(){if(!nb)return;document.getElementById('pi').textContent='P.'+(p+1);const im=document.getElementById('im');im.onload=()=>{cv.width=im.clientWidth;cv.height=im.clientHeight;};im.src='/api/page.png?notebookId='+encodeURIComponent(nb)+'&page='+p+'&token='+encodeURIComponent(TOKEN)+'&t='+Date.now();}
       const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
       cv.onpointerdown=e=>{dr=true;pts=[{x:e.offsetX/cv.width*794,y:e.offsetY/cv.height*1123}];ctx.beginPath();ctx.moveTo(e.offsetX,e.offsetY);};
       cv.onpointermove=e=>{if(!dr)return;ctx.lineWidth=2.5;ctx.strokeStyle='#0f766e';ctx.lineTo(e.offsetX,e.offsetY);ctx.stroke();pts.push({x:e.offsetX/cv.width*794,y:e.offsetY/cv.height*1123});};
-      cv.onpointerup=async()=>{if(!dr||!nb)return;dr=false;await fetch('/api/collab/ops?notebookId='+encodeURIComponent(nb),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({author:'Web',pageIndex:p,kind:'ADD_STROKE_POINTS',payloadJson:JSON.stringify({points:pts,colorHex:0xFF0F766E,sizeDp:2.8})})});setTimeout(draw,300);};
-      async function comment(){const t=prompt('コメント入力:');if(!t||!nb)return;await fetch('/api/collab/ops?notebookId='+encodeURIComponent(nb),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({author:'Web',pageIndex:p,kind:'ADD_COMMENT',payloadJson:JSON.stringify({x:120,y:120,text:t})})});setTimeout(draw,300);}
+      cv.onpointerup=async()=>{if(!dr||!nb)return;dr=false;await fetch('/api/collab/ops?notebookId='+encodeURIComponent(nb)+'&token='+encodeURIComponent(TOKEN),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({author:'Web',pageIndex:p,kind:'ADD_STROKE_POINTS',payloadJson:JSON.stringify({points:pts,colorHex:0xFF0F766E,sizeDp:2.8})})});setTimeout(draw,300);};
+      async function comment(){const t=prompt('コメント入力:');if(!t||!nb)return;await fetch('/api/collab/ops?notebookId='+encodeURIComponent(nb)+'&token='+encodeURIComponent(TOKEN),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({author:'Web',pageIndex:p,kind:'ADD_COMMENT',payloadJson:JSON.stringify({x:120,y:120,text:t})})});setTimeout(draw,300);}
       load(); setInterval(draw, 3500);
     </script></body></html>
   """.trimIndent()
@@ -389,19 +448,19 @@ object LocalHttpMirrorServer {
         <div class="wrap"><img id="im"><canvas id="cv"></canvas></div>
       </div>
       <script>
-        let nb="$notebookId", p=0, editable=${cfg.allowGuestEdit}, dr=false, pts=[];
+        let nb="$notebookId", shareTok="$token", p=0, editable=${cfg.allowGuestEdit}, dr=false, pts=[];
         async function unlock(){
-          const r=await fetch('/api/collab/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:"$token",password:document.getElementById('pw').value})});
+          const r=await fetch('/api/collab/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:shareTok,password:document.getElementById('pw').value})});
           if(r.ok){document.getElementById('gate').style.display='none';document.getElementById('room').style.display='block';loadImg();}else alert('パスワードが一致しません');
         }
-        function loadImg(){document.getElementById('pl').textContent='P.'+(p+1);const im=document.getElementById('im');im.onload=()=>{cv.width=im.clientWidth;cv.height=im.clientHeight;};im.src='/api/page.png?notebookId='+encodeURIComponent(nb)+'&page='+p+'&t='+Date.now();}
+        function loadImg(){document.getElementById('pl').textContent='P.'+(p+1);const im=document.getElementById('im');im.onload=()=>{cv.width=im.clientWidth;cv.height=im.clientHeight;};im.src='/api/page.png?notebookId='+encodeURIComponent(nb)+'&page='+p+'&shareToken='+encodeURIComponent(shareTok)+'&t='+Date.now();}
         const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
         if(editable){
           cv.onpointerdown=e=>{dr=true;pts=[{x:e.offsetX/cv.width*794,y:e.offsetY/cv.height*1123}];ctx.beginPath();ctx.moveTo(e.offsetX,e.offsetY);};
           cv.onpointermove=e=>{if(!dr)return;ctx.strokeStyle='#dc2626';ctx.lineWidth=2.5;ctx.lineTo(e.offsetX,e.offsetY);ctx.stroke();pts.push({x:e.offsetX/cv.width*794,y:e.offsetY/cv.height*1123});};
-          cv.onpointerup=async()=>{if(!dr)return;dr=false;await fetch('/api/collab/ops?notebookId='+encodeURIComponent(nb),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({author:'Guest',pageIndex:p,kind:'ADD_STROKE_POINTS',payloadJson:JSON.stringify({points:pts,colorHex:0xFFDC2626,sizeDp:2.8})})});setTimeout(loadImg,300);};
+          cv.onpointerup=async()=>{if(!dr)return;dr=false;await fetch('/api/collab/ops?notebookId='+encodeURIComponent(nb)+'&shareToken='+encodeURIComponent(shareTok),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({author:'Guest',pageIndex:p,kind:'ADD_STROKE_POINTS',payloadJson:JSON.stringify({points:pts,colorHex:0xFFDC2626,sizeDp:2.8})})});setTimeout(loadImg,300);};
         }
-        async function sendComment(){const t=prompt('コメント:');if(!t)return;await fetch('/api/collab/ops?notebookId='+encodeURIComponent(nb),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({author:'Guest',pageIndex:p,kind:'ADD_COMMENT',payloadJson:JSON.stringify({x:160,y:160,text:t})})});setTimeout(loadImg,300);}
+        async function sendComment(){const t=prompt('コメント:');if(!t)return;await fetch('/api/collab/ops?notebookId='+encodeURIComponent(nb)+'&shareToken='+encodeURIComponent(shareTok),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({author:'Guest',pageIndex:p,kind:'ADD_COMMENT',payloadJson:JSON.stringify({x:160,y:160,text:t})})});setTimeout(loadImg,300);}
         if(!${needsPw}){loadImg();setInterval(loadImg,2500);}
       </script></body></html>
     """.trimIndent()

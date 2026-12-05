@@ -187,7 +187,8 @@ class AudioSyncManager(
     } catch (e: Exception) {
       try {
         mediaRecorder.release()
-      } catch (_: Exception) {
+      } catch (releaseEx: Exception) {
+        android.util.Log.w("AudioSyncManager", "Failed to release MediaRecorder after start error", releaseEx)
       }
       throw e
     }
@@ -263,10 +264,12 @@ class AudioSyncManager(
       active.stop()
       ok = true
       active.release()
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+      android.util.Log.w("AudioSyncManager", "Failed to stop MediaRecorder cleanly", e)
       try {
         active.release()
-      } catch (_: Exception) {
+      } catch (releaseEx: Exception) {
+        android.util.Log.w("AudioSyncManager", "Failed to release MediaRecorder on stop failure", releaseEx)
       }
     } finally {
       recorder = null
@@ -285,10 +288,12 @@ class AudioSyncManager(
           mp.setDataSource(file.absolutePath)
           mp.prepare()
           mp
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+          android.util.Log.w("AudioSyncManager", "Failed to prepare MediaPlayer for clip $clipId", e)
           try {
             mp.release()
-          } catch (_: Exception) {
+          } catch (releaseEx: Exception) {
+            android.util.Log.w("AudioSyncManager", "Failed to release failed MediaPlayer", releaseEx)
           }
           null
         }
@@ -297,7 +302,8 @@ class AudioSyncManager(
       if (!isActive) {
         try {
           prepared.release()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+          android.util.Log.w("AudioSyncManager", "Failed to release cancelled MediaPlayer", e)
         }
         return@launch
       }
@@ -401,7 +407,8 @@ class AudioSyncManager(
         if (isPlaying) stop()
         release()
       }
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+      android.util.Log.w("AudioSyncManager", "Error while stopping audio playback", e)
     } finally {
       player = null
       abandonPlaybackFocus()
@@ -538,7 +545,8 @@ class AudioSyncManager(
         }
         val arr = ShortArray(collected.size) { collected[it] }
         findSilentSpans(arr, sampleRate, channels)
-      } catch (_: Exception) {
+      } catch (e: Exception) {
+        android.util.Log.w("AudioSyncManager", "Silent-span PCM decode failed", e)
         emptyList()
       } finally {
         runCatching { codec?.stop() }

@@ -566,18 +566,24 @@ fun CollabAndMirrorDialog(
 
         HorizontalDivider()
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+          val pin = com.mynote.app.data.LocalHttpMirrorServer.sessionToken
           Column(modifier = Modifier.weight(1f)) {
             Text("ローカル HTTP ミラー / Web コンパニオン", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-            Text(if (isServerRunning) serverUrl else "停止中（同一Wi-FiのPC/Macブラウザから閲覧・共同筆記）", style = MaterialTheme.typography.bodySmall)
+            Text(
+              if (isServerRunning) "$serverUrl/?token=$pin\n認証 PIN: $pin"
+              else "停止中（同一Wi-FiのPC/Macブラウザから閲覧・共同筆記）",
+              style = MaterialTheme.typography.bodySmall,
+            )
           }
           FilledTonalButton(onClick = onToggleServer) {
             Text(if (isServerRunning) "停止" else "起動")
           }
         }
         if (isServerRunning) {
+          val pin = com.mynote.app.data.LocalHttpMirrorServer.sessionToken
           Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedButton(onClick = { clipboard.setText(AnnotatedString(serverUrl)) }) { Text("ミラーURLコピー") }
-            OutlinedButton(onClick = { clipboard.setText(AnnotatedString("$serverUrl/companion")) }) { Text("PC連携URLコピー") }
+            OutlinedButton(onClick = { clipboard.setText(AnnotatedString("$serverUrl/?token=$pin")) }) { Text("ミラーURLコピー") }
+            OutlinedButton(onClick = { clipboard.setText(AnnotatedString("$serverUrl/companion?token=$pin")) }) { Text("PC連携URLコピー") }
           }
         }
 
