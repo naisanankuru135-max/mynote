@@ -1,5 +1,6 @@
 package com.mynote.app
 
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -16,9 +17,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mynote.app.data.FileNotebookRepository
+import com.mynote.app.data.HandwritingAiEngine
+import com.mynote.app.ui.editor.UiBitmapCache
 import com.mynote.app.ui.theme.MyNoteTheme
 import com.mynote.app.widget.MyNoteHomeWidgetProvider
 import kotlinx.coroutines.flow.MutableStateFlow
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 sealed interface IncomingAppAction {
   data class ImportPdf(val uri: Uri) : IncomingAppAction
@@ -32,10 +39,37 @@ sealed interface IncomingAppAction {
 
 class MainActivity : FragmentActivity() {
 
+  companion object {
+    @Volatile
+    private var crashHandlerInstalled = false
+
+    private fun installCrashLogger(appContext: android.content.Context) {
+      synchronized(this) {
+        if (crashHandlerInstalled) return
+        crashHandlerInstalled = true
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+          runCatching {
+            val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS Z", Locale.US).format(Date())
+            val report = buildString {
+              appendLine("Timestamp: $timestamp")
+              appendLine("Thread: ${thread.name}")
+              appendLine()
+              append(throwable.stackTraceToString())
+            }
+            File(appContext.filesDir, "last_crash.txt").writeText(report)
+          }
+          previousHandler?.uncaughtException(thread, throwable)
+        }
+      }
+    }
+  }
+
   private val incomingActionFlow = MutableStateFlow<IncomingAppAction?>(null)
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    installCrashLogger(applicationContext)
     com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(applicationContext)
     handleIncomingIntent(intent)
 
@@ -58,6 +92,17 @@ class MainActivity : FragmentActivity() {
           )
         }
       }
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+      level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+    ) {
+      UiBitmapCache.clearAll()
+      HandwritingAiEngine.clearDictionaryCache()
     }
   }
 

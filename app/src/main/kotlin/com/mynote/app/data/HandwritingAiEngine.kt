@@ -116,43 +116,34 @@ object HandwritingAiEngine {
     return timedStroke.copy(stroke = Stroke(brush = src.brush, inputs = batch))
   }
 
+  private const val MAX_DICTIONARY_WORDS = 15_000
+
   private class SymSpellIndex {
-    val freqMap = HashMap<String, Long>(90_000)
-    val deletesMap = HashMap<String, MutableList<String>>(260_000)
+    val freqMap = HashMap<String, Long>(16_384)
+    val deletesMap = HashMap<String, MutableList<String>>(32_768)
 
     fun loadFromPlainLines(reader: BufferedReader) {
-      val topDeletes1Limit = 45_000
-      val topDeletes2Limit = 10_000
       var count = 0
-      reader.forEachLine { line ->
+      while (count < MAX_DICTIONARY_WORDS) {
+        val line = reader.readLine() ?: break
         val spaceIdx = line.indexOf(' ')
-        if (spaceIdx <= 0) return@forEachLine
+        if (spaceIdx <= 0) continue
         val word = line.substring(0, spaceIdx).trim().lowercase()
         val freq = line.substring(spaceIdx + 1).trim().toLongOrNull() ?: 1L
-        if (word.isEmpty()) return@forEachLine
+        if (word.isEmpty()) continue
         freqMap[word] = freq
         count++
-        if (count <= topDeletes1Limit && word.length in 2..20) {
-          addDeletes(word, maxDist = if (count <= topDeletes2Limit && word.length <= 12) 2 else 1)
+        if (word.length in 2..16) {
+          addDeletes1(word)
         }
       }
     }
 
-    private fun addDeletes(word: String, maxDist: Int) {
+    private fun addDeletes1(word: String) {
       val seen = HashSet<String>()
-      val d1 = generateDeletes1(word)
-      for (del in d1) {
+      for (del in generateDeletes1(word)) {
         if (seen.add(del)) {
           deletesMap.getOrPut(del) { ArrayList(2) }.add(word)
-        }
-      }
-      if (maxDist >= 2) {
-        for (del in d1) {
-          for (del2 in generateDeletes1(del)) {
-            if (seen.add(del2)) {
-              deletesMap.getOrPut(del2) { ArrayList(2) }.add(word)
-            }
-          }
         }
       }
     }
@@ -161,14 +152,9 @@ object HandwritingAiEngine {
       val low = query.lowercase()
       val seen = HashSet<String>()
       val qDel1 = generateDeletes1(low)
-      val probeKeys = ArrayList<String>(1 + qDel1.size * 6)
+      val probeKeys = ArrayList<String>(1 + qDel1.size)
       probeKeys.add(low)
       probeKeys.addAll(qDel1)
-      for (d1 in qDel1) {
-        if (d1.length >= 2) {
-          probeKeys.addAll(generateDeletes1(d1))
-        }
-      }
       for (key in probeKeys) {
         if (key in freqMap) seen.add(key)
         deletesMap[key]?.let { seen.addAll(it) }
@@ -196,6 +182,12 @@ object HandwritingAiEngine {
   private val symSpellLock = Any()
 
   fun isDictionaryLoaded(): Boolean = symSpellIndex != null
+
+  fun clearDictionaryCache() {
+    synchronized(symSpellLock) {
+      symSpellIndex = null
+    }
+  }
 
   /**
    * Lazily loads the bundled MIT-licensed SymSpell English frequency dictionary (`frequency_dictionary_en_82_765.txt.gz`).

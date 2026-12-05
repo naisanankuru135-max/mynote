@@ -374,7 +374,7 @@ class EditorViewModel(
   private val liveSpeechTranscriber = LiveSpeechTranscriber(application.applicationContext)
   val penFeedbackManager = PenFeedbackManager()
   private val immersiveReaderManager = ImmersiveReaderManager(application.applicationContext)
-  private val historyManager = EditorHistoryManager(maxHistorySize = 50)
+  private val historyManager = EditorHistoryManager(maxHistorySize = 25)
   private var liveMathJob: Job? = null
 
   private var previousErasePoint: MutableVec? = null
@@ -410,9 +410,6 @@ class EditorViewModel(
       immersiveReaderManager.state.collect { readerState ->
         _uiState.update { it.copy(immersiveReaderState = readerState) }
       }
-    }
-    viewModelScope.launch {
-      HandwritingAiEngine.ensureDictionaryLoaded(getApplication())
     }
   }
 
@@ -9022,6 +9019,14 @@ class EditorViewModel(
     timerJob?.cancel()
     laserTickerJob?.cancel()
     convertToTextJob?.cancel()
+    _uiState.update {
+      it.copy(
+        pdfBitmap = null,
+        spreadNextPdfBitmap = null,
+        stripPdfBitmaps = emptyMap(),
+        foldComparePdfBitmap = null,
+      )
+    }
     super.onCleared()
   }
 

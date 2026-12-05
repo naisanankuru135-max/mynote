@@ -1,5 +1,6 @@
 package com.mynote.app.ui.editor
 
+import android.content.ComponentCallbacks2
 import android.graphics.Typeface
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
@@ -25,6 +26,19 @@ object UiBitmapCache {
   private val fontCache = object : LruCache<String, FontFamily>(32) {}
 
   fun getCached(key: String): ImageBitmap? = bitmapCache.get(key)
+
+  fun clearAll() {
+    bitmapCache.evictAll()
+  }
+
+  @Suppress("DEPRECATION")
+  fun trimMemory(level: Int) {
+    if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+      level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+    ) {
+      clearAll()
+    }
+  }
 
   suspend fun loadFileBitmap(file: File): ImageBitmap? {
     if (!file.exists()) return null
