@@ -334,6 +334,14 @@ data class EditorUiState(
   val videoAiAnalysis: VideoAiAnalysisResult? = null,
   val deviceCalendars: List<DeviceCalendarInfo> = emptyList(),
   val todayCalendarEvents: List<CalendarAgendaEvent> = emptyList(),
+  val showWikipediaSidebar: Boolean = false,
+  val wikipediaInitialQuery: String = "",
+  val isMirrorServerRunning: Boolean = false,
+  val mirrorServerUrl: String = "",
+  val activeShareLink: com.mynote.app.data.SharedWebLinkConfig? = null,
+  val stemSolverInitialInput: String = "",
+  val activeCommentThreadId: String? = null,
+  val lastDrawnStrokeSpanDp: Float? = null,
   val statusMessage: String? = null,
   val errorMessage: String? = null,
 ) {
@@ -1396,6 +1404,19 @@ class EditorViewModel(
             }
           }
         }
+        state.eraserMode == EraserMode.ZERO_WIDTH_SLICE -> {
+          val prevW = paneCamera.screenToWorldPoint(Offset(prev.x, prev.y), density)
+          val currW = paneCamera.screenToWorldPoint(Offset(screenX, screenY), density)
+          working.flatMap { item ->
+            if ((!skipHighlighter || item.stroke.brush.family != StockBrushes.highlighter()) &&
+              item.stroke.shape.intersects(eraserBox, meshToEraser)
+            ) {
+              com.mynote.app.data.StrokePostEditEngine.sliceTimedStrokeBySegment(item, prevW, currW) ?: listOf(item)
+            } else {
+              listOf(item)
+            }
+          }
+        }
         else -> working.filterNot { item ->
           (!skipHighlighter || item.stroke.brush.family != StockBrushes.highlighter()) &&
             item.stroke.shape.intersects(eraserBox, meshToEraser)
@@ -1727,7 +1748,12 @@ class EditorViewModel(
       } else {
         rawStroke
       }
-      val raw = TimedStroke(rulerSnapped, now, toolTypeOverride = activeSlot.toolType)
+      val raw = TimedStroke(
+        rulerSnapped,
+        now,
+        toolTypeOverride = activeSlot.toolType,
+        customBrushId = state.settings.activeCustomBrushId,
+      )
       val straightened = when {
         state.settings.highlighterAutoHorizontalSnap && rulerSnapped.brush.family == StockBrushes.highlighter() ->
           ShapeRecognizer.snapHighlighterHorizontal(raw)
@@ -2041,6 +2067,19 @@ class EditorViewModel(
             item.stroke.shape.intersects(eraserBox, meshToEraser)
           ) {
             StrokeTransform.erasePartialSegment(item, worldPt.x, worldPt.y, radiusDp)
+          } else {
+            listOf(item)
+          }
+        }
+      }
+      state.eraserMode == EraserMode.ZERO_WIDTH_SLICE -> {
+        val prevW = pageCam.screenToWorldPoint(Offset(prev.x, prev.y), density)
+        val currW = pageCam.screenToWorldPoint(Offset(screenX, screenY), density)
+        working.flatMap { item ->
+          if ((!skipHighlighter || item.stroke.brush.family != StockBrushes.highlighter()) &&
+            item.stroke.shape.intersects(eraserBox, meshToEraser)
+          ) {
+            com.mynote.app.data.StrokePostEditEngine.sliceTimedStrokeBySegment(item, prevW, currW) ?: listOf(item)
           } else {
             listOf(item)
           }
@@ -8538,6 +8577,419 @@ class EditorViewModel(
       }
       reportStatus("クリーンベクター SVG (.svg) を書き出しました")
     }
+  }
+
+  // --- v4.0 Next-Gen Tools & Workflows ---
+
+  fun beautifySelectedStrokes() {
+    val st = _uiState.value
+    val indices = st.selectedStrokeIndices
+    val pageId = st.currentPage?.id ?: return
+    val layerId = st.activeLayerId
+    val strokes = st.layerStrokes[layerId].orEmpty()
+    if (indices.isEmpty()) {
+      reportStatus("美文字化する手書き文字をなげなわで囲んでください")
+      return
+    }
+    val selected = indices.sorted().mapNotNull { strokes.getOrNull(it) }
+    val beautified = com.mynote.app.data.HandwritingBeautifier.beautifyStrokes(selected, strength = 0.7f)
+    var pos = 0
+    val nextStrokes = strokes.mapIndexed { idx, orig ->
+      if (idx in indices) beautified.getOrNull(pos++) ?: orig else orig
+    }
+    _uiState.update { cur ->
+      val nextMap = cur.layerStrokes + (layerId to nextStrokes)
+      cur.copy(
+        layerStrokes = nextMap,
+        stripLayerStrokes = cur.stripLayerStrokes + (pageId to nextMap),
+        strokeRenderGeneration = cur.strokeRenderGeneration + 1L,
+        statusMessage = "選択文字を美文字整列しました",
+      )
+    }
+    pushCurrentPageSnapshot()
+    persistLayer(pageId, layerId, nextStrokes)
+  }
+
+  fun reflowSelectedStrokesToWidth(targetWidthDp: Float) {
+    val st = _uiState.value
+    val indices = st.selectedStrokeIndices
+    val pageId = st.currentPage?.id ?: return
+    val layerId = st.activeLayerId
+    val strokes = st.layerStrokes[layerId].orEmpty()
+    if (indices.isEmpty()) return
+    val selected = indices.sorted().mapNotNull { strokes.getOrNull(it) }
+    val reflowed = com.mynote.app.data.SmartInkReflowEngine.reflowTimedStrokes(selected, targetWidthDp)
+    var pos = 0
+    val nextStrokes = strokes.mapIndexed { idx, orig ->
+      if (idx in indices) reflowed.getOrNull(pos++) ?: orig else orig
+    }
+    _uiState.update { cur ->
+      val nextMap = cur.layerStrokes + (layerId to nextStrokes)
+      cur.copy(
+        layerStrokes = nextMap,
+        stripLayerStrokes = cur.stripLayerStrokes + (pageId to nextMap),
+        strokeRenderGeneration = cur.strokeRenderGeneration + 1L,
+        statusMessage = "幅 ${targetWidthDp.toInt()} dp に手書きリフローしました",
+      )
+    }
+    pushCurrentPageSnapshot()
+    persistLayer(pageId, layerId, nextStrokes)
+  }
+
+  fun saveAndSelectCustomBrush(profile: com.mynote.app.data.CustomBrushProfile) {
+    updateSettingsInline { cur ->
+      val existing = cur.customBrushes.filterNot { it.id == profile.id }
+      cur.copy(
+        customBrushes = listOf(profile) + existing,
+        activeCustomBrushId = profile.id,
+      )
+    }
+    reportStatus("カスタムブラシ「${profile.name}」を適用しました")
+  }
+
+  fun clearActiveCustomBrush() {
+    updateSettingsInline { it.copy(activeCustomBrushId = null) }
+    reportStatus("標準ブラシに戻しました")
+  }
+
+  fun importCustomBrushJson(rawJson: String) {
+    com.mynote.app.data.CustomBrushEngine.importBrushProfileJson(rawJson)
+      .onSuccess { saveAndSelectCustomBrush(it) }
+      .onFailure { reportStatus("カスタムブラシ JSON の形式が正しくありません") }
+  }
+
+  private var nudgeWorkingStrokes: List<TimedStroke>? = null
+
+  fun nudgeStrokesAt(worldPos: Offset, deltaWorld: Offset, radiusDp: Float) {
+    val st = _uiState.value
+    val pageId = st.currentPage?.id ?: return
+    val layerId = st.activeLayerId
+    if (layerId.isEmpty() || st.activeLayer?.isLocked == true) return
+    val working = nudgeWorkingStrokes ?: st.layerStrokes[layerId].orEmpty()
+    var changed = false
+    val nextList = working.map { item ->
+      val nudged = com.mynote.app.data.StrokePostEditEngine.nudgeTimedStroke(item, worldPos, deltaWorld, radiusDp)
+      if (nudged != null) {
+        changed = true
+        nudged
+      } else {
+        item
+      }
+    }
+    if (changed) {
+      nudgeWorkingStrokes = nextList
+      _uiState.update { cur ->
+        val nextMap = cur.layerStrokes + (layerId to nextList)
+        cur.copy(
+          layerStrokes = nextMap,
+          stripLayerStrokes = cur.stripLayerStrokes + (pageId to nextMap),
+          strokeRenderGeneration = cur.strokeRenderGeneration + 1L,
+        )
+      }
+    }
+  }
+
+  fun commitNudge() {
+    val finalList = nudgeWorkingStrokes ?: return
+    nudgeWorkingStrokes = null
+    val pageId = _uiState.value.currentPage?.id ?: return
+    val layerId = _uiState.value.activeLayerId
+    pushCurrentPageSnapshot()
+    persistLayer(pageId, layerId, finalList)
+  }
+
+  fun computeLastDrawnSpanDp(): Float? {
+    val st = _uiState.value
+    val lastShape = st.pageObjects.shapes.lastOrNull()
+    if (lastShape != null) {
+      return kotlin.math.hypot(lastShape.x2 - lastShape.x1, lastShape.y2 - lastShape.y1)
+    }
+    val lastStroke = st.layerStrokes[st.activeLayerId]?.lastOrNull()?.stroke ?: return null
+    val pts = ShapeRecognizer.extractPoints(lastStroke)
+    if (pts.size < 2) return null
+    return kotlin.math.hypot(pts.last().x - pts.first().x, pts.last().y - pts.first().y)
+  }
+
+  fun updatePageScaleConfig(cfg: com.mynote.app.data.PageScaleConfig) {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    val nextPages = st.pages.map { p -> if (p.id == page.id) p.copy(scaleConfig = cfg) else p }
+    _uiState.update { it.copy(pages = nextPages, statusMessage = if (cfg.enabled) "CAD縮尺 (${cfg.scaleRatioLabel} / ${cfg.unit.symbol}) を適用" else "CAD縮尺表示をオフにしました") }
+    viewModelScope.launch { persistDocument() }
+  }
+
+  fun setInfiniteTileGuide(tileSize: com.mynote.app.data.InfiniteTileSize) {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    val nextPages = st.pages.map { p -> if (p.id == page.id) p.copy(infiniteTileGuide = tileSize) else p }
+    _uiState.update { it.copy(pages = nextPages, statusMessage = "タイルガイド: ${tileSize.displayName}") }
+    viewModelScope.launch { persistDocument() }
+  }
+
+  fun exportInfiniteTiledPdf(
+    context: Context,
+    tileSize: com.mynote.app.data.InfiniteTileSize,
+    outputStream: OutputStream,
+  ) {
+    val doc = snapshotCurrentDocument() ?: return
+    viewModelScope.launch {
+      reportStatus("タイルPDF分割書き出し中...")
+      val count = com.mynote.app.data.InfiniteCanvasTilingExporter.exportInfiniteCanvasTiledPdf(
+        repository = repository,
+        notebookId = notebookId,
+        document = doc,
+        tileSize = tileSize,
+        outputStream = outputStream,
+        context = context,
+      )
+      reportStatus("${tileSize.displayName} タイル PDF (${count}ページ) を書き出しました")
+    }
+  }
+
+  fun exportNotebookAnkiApkg(context: Context, outputStream: OutputStream) {
+    val st = _uiState.value
+    val doc = snapshotCurrentDocument() ?: return
+    viewModelScope.launch {
+      val objectsMap = withContext(Dispatchers.IO) {
+        doc.pages.associate { p ->
+          p.id to (if (p.id == st.currentPage?.id) st.pageObjects else repository.loadPageObjects(notebookId, p.id))
+        }
+      }
+      val specs = com.mynote.app.data.AnkiApkgExporter.buildCardSpecsFromNotebook(doc.meta.title, doc.pages, objectsMap)
+      val written = com.mynote.app.data.AnkiApkgExporter.exportNotebookToAnkiApkg(context, doc.meta.title, specs, outputStream)
+      reportStatus("Anki デッキ (${written}カード .apkg) を書き出しました")
+    }
+  }
+
+  fun prepareStemSolverFromSelection(): String {
+    val st = _uiState.value
+    val activeId = st.activeLayerId
+    val selected = if (st.selectedStrokeIndices.isNotEmpty()) {
+      val list = st.layerStrokes[activeId].orEmpty()
+      st.selectedStrokeIndices.mapNotNull { list.getOrNull(it) }
+    } else {
+      st.layerStrokes[activeId].orEmpty().takeLast(6)
+    }
+    return selected.let { list ->
+      if (list.isEmpty()) "" else st.extractedLatexCode.ifBlank { "" }
+    }
+  }
+
+  fun openStemSolverWithSelection(onReady: () -> Unit) {
+    val st = _uiState.value
+    val activeId = st.activeLayerId
+    val selected = if (st.selectedStrokeIndices.isNotEmpty()) {
+      val list = st.layerStrokes[activeId].orEmpty()
+      st.selectedStrokeIndices.mapNotNull { list.getOrNull(it) }
+    } else emptyList()
+    if (selected.isEmpty()) {
+      _uiState.update { it.copy(stemSolverInitialInput = st.extractedLatexCode) }
+      onReady()
+      return
+    }
+    viewModelScope.launch {
+      val ocr = HandwritingRecognizer.recognizeStrokes(selected, "en").getOrNull().orEmpty()
+      _uiState.update { it.copy(stemSolverInitialInput = ocr) }
+      onReady()
+    }
+  }
+
+  fun insertStemResultToPage(summary: String, latex: String) {
+    val text = if (latex.isNotBlank()) "$summary\nLaTeX: $latex" else summary
+    addTextBox(text, Offset(72f, 180f))
+    reportStatus("STEM 計算結果＋LaTeX を貼付しました")
+  }
+
+  fun beautifyDiagramOnCurrentPage() {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    val layerId = st.activeLayerId
+    val strokes = st.layerStrokes[layerId].orEmpty()
+    val res = com.mynote.app.data.DiagramBeautifierAndPptxExporter.beautifyDiagramFromShapesAndStrokes(
+      existingShapes = st.pageObjects.shapes,
+      strokes = strokes,
+      defaultColorHex = st.currentSlot.colorHex,
+    )
+    if (res.nodes.isEmpty() && res.connectors.isEmpty()) {
+      reportStatus("清書対象の図形・フロー矢印が見つかりませんでした")
+      return
+    }
+    pushCurrentPageSnapshot()
+    val combinedShapes = res.nodes + res.connectors
+    val nextObjs = st.pageObjects.copy(shapes = combinedShapes, textBoxes = st.pageObjects.textBoxes + res.labels)
+    updateAndPersistObjects(page.id, nextObjs)
+    reportStatus("図解を清書しました（ノード ${res.nodes.size} / 接続矢印 ${res.connectors.size}）")
+  }
+
+  fun exportEditableDiagramPptx(outputStream: OutputStream) {
+    val st = _uiState.value
+    val meta = st.meta ?: return
+    val page = st.currentPage ?: return
+    viewModelScope.launch {
+      com.mynote.app.data.DiagramBeautifierAndPptxExporter.exportEditableDiagramPptx(
+        title = "${meta.title} 図解",
+        shapes = st.pageObjects.shapes,
+        textBoxes = st.pageObjects.textBoxes,
+        pageWidthDp = page.totalWidthDp,
+        pageHeightDp = page.totalHeightDp,
+        outputStream = outputStream,
+      )
+      reportStatus("編集可能 PowerPoint 図形 (.pptx) を書き出しました")
+    }
+  }
+
+  fun openWikipediaSidebar(query: String = "") {
+    _uiState.update { it.copy(showWikipediaSidebar = true, wikipediaInitialQuery = query.ifBlank { it.wikipediaInitialQuery }) }
+  }
+
+  fun closeWikipediaSidebar() {
+    _uiState.update { it.copy(showWikipediaSidebar = false) }
+  }
+
+  fun searchLassoInWikipedia() {
+    val st = _uiState.value
+    val list = st.layerStrokes[st.activeLayerId].orEmpty()
+    val selected = st.selectedStrokeIndices.sorted().mapNotNull { list.getOrNull(it) }
+    if (selected.isEmpty()) {
+      openWikipediaSidebar("")
+      return
+    }
+    viewModelScope.launch {
+      val txt = HandwritingRecognizer.recognizeStrokes(selected, "ja").getOrNull().orEmpty().trim()
+      openWikipediaSidebar(txt)
+    }
+  }
+
+  fun insertWikipediaCitedText(title: String, excerpt: String, pageUrl: String) {
+    val formatted = com.mynote.app.data.WikipediaApiClient.formatCitationExcerpt(title, excerpt, pageUrl)
+    addTextBox(formatted, Offset(64f, 160f))
+    reportStatus("Wikipedia 出典付き抜粋をノートへ貼付しました")
+  }
+
+  fun insertWikipediaCitedImageBytes(bytes: ByteArray, caption: String) {
+    insertImageBytesToCurrentPage(bytes, caption)
+  }
+
+  fun openCommentThread(threadId: String?) {
+    _uiState.update { it.copy(activeCommentThreadId = threadId) }
+  }
+
+  fun addPageComment(text: String, worldPos: Offset = Offset(110f, 120f)) {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    val thread = com.mynote.app.data.PageCommentThread(
+      x = worldPos.x,
+      y = worldPos.y,
+      author = st.settings.collabDisplayName.ifBlank { "自分" },
+      body = text.trim(),
+    )
+    updateAndPersistObjects(page.id, st.pageObjects.copy(comments = st.pageObjects.comments + thread))
+    reportStatus("コメントスレッドを追加しました")
+  }
+
+  fun replyPageComment(threadId: String, replyText: String) {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    val author = st.settings.collabDisplayName.ifBlank { "自分" }
+    val next = st.pageObjects.comments.map { th ->
+      if (th.id == threadId) th.copy(replies = th.replies + com.mynote.app.data.PageCommentReply(author = author, text = replyText.trim()))
+      else th
+    }
+    updateAndPersistObjects(page.id, st.pageObjects.copy(comments = next))
+  }
+
+  fun toggleResolveComment(threadId: String) {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    val next = st.pageObjects.comments.map { th ->
+      if (th.id == threadId) th.copy(isResolved = !th.isResolved) else th
+    }
+    updateAndPersistObjects(page.id, st.pageObjects.copy(comments = next))
+  }
+
+  fun deleteCommentThread(threadId: String) {
+    val st = _uiState.value
+    val page = st.currentPage ?: return
+    val next = st.pageObjects.comments.filterNot { it.id == threadId }
+    updateAndPersistObjects(page.id, st.pageObjects.copy(comments = next))
+  }
+
+  fun toggleMirrorServer() {
+    if (com.mynote.app.data.LocalHttpMirrorServer.isRunning) {
+      com.mynote.app.data.LocalHttpMirrorServer.stop()
+      com.mynote.app.data.LocalHttpMirrorServer.setIncomingCollabOpListener(null)
+      _uiState.update { it.copy(isMirrorServerRunning = false, mirrorServerUrl = "", statusMessage = "ローカルHTTPミラーを停止しました") }
+    } else {
+      val url = com.mynote.app.data.LocalHttpMirrorServer.start(repository)
+      com.mynote.app.data.LocalHttpMirrorServer.setIncomingCollabOpListener { targetNbId, op ->
+        if (targetNbId == notebookId) {
+          applyIncomingCollabOp(op)
+        }
+      }
+      _uiState.update { it.copy(isMirrorServerRunning = true, mirrorServerUrl = url, statusMessage = "HTTPミラー起動: $url") }
+    }
+  }
+
+  fun createCollabShareLink(password: String, allowGuestEdit: Boolean) {
+    if (!com.mynote.app.data.LocalHttpMirrorServer.isRunning) {
+      toggleMirrorServer()
+    }
+    val cfg = com.mynote.app.data.CollabRoomHub.createShareLink(notebookId, password, allowGuestEdit)
+    _uiState.update { it.copy(activeShareLink = cfg, statusMessage = "共有ホワイトボードリンクを発行しました") }
+  }
+
+  private fun applyIncomingCollabOp(op: com.mynote.app.data.CollabOp) {
+    viewModelScope.launch {
+      val jsonParser = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+      when (op.kind) {
+        com.mynote.app.data.CollabOpKind.ADD_COMMENT -> {
+          val p = runCatching { jsonParser.decodeFromString(com.mynote.app.data.CollabCommentPayload.serializer(), op.payloadJson) }.getOrNull() ?: return@launch
+          val page = _uiState.value.pages.getOrNull(op.pageIndex) ?: _uiState.value.currentPage ?: return@launch
+          val thread = com.mynote.app.data.PageCommentThread(x = p.x, y = p.y, author = op.author, body = p.text)
+          val objs = if (page.id == _uiState.value.currentPage?.id) _uiState.value.pageObjects else repository.loadPageObjects(notebookId, page.id)
+          val nextObjs = objs.copy(comments = objs.comments + thread)
+          if (page.id == _uiState.value.currentPage?.id) {
+            updateAndPersistObjects(page.id, nextObjs)
+          } else {
+            repository.savePageObjects(notebookId, page.id, nextObjs)
+          }
+        }
+        com.mynote.app.data.CollabOpKind.ADD_STROKE_POINTS -> {
+          val p = runCatching { jsonParser.decodeFromString(com.mynote.app.data.CollabStrokePayload.serializer(), op.payloadJson) }.getOrNull() ?: return@launch
+          if (p.points.size < 2) return@launch
+          val brush = androidx.ink.brush.Brush.createWithColorLong(StockBrushes.pressurePen(), p.colorHex, p.sizeDp.coerceIn(0.5f, 24f), 0.1f)
+          val batch = androidx.ink.strokes.MutableStrokeInputBatch()
+          p.points.forEachIndexed { idx, pt ->
+            batch.add(androidx.ink.brush.InputToolType.STYLUS, pt.x, pt.y, idx * 12L)
+          }
+          val ts = TimedStroke(Stroke(brush = brush, inputs = batch), timestampMs = op.timestampMs)
+          val page = _uiState.value.pages.getOrNull(op.pageIndex) ?: _uiState.value.currentPage ?: return@launch
+          val layerId = page.layers.firstOrNull()?.id ?: _uiState.value.activeLayerId
+          if (page.id == _uiState.value.currentPage?.id) {
+            val nextList = _uiState.value.layerStrokes[layerId].orEmpty() + ts
+            _uiState.update { cur ->
+              val nextMap = cur.layerStrokes + (layerId to nextList)
+              cur.copy(layerStrokes = nextMap, stripLayerStrokes = cur.stripLayerStrokes + (page.id to nextMap), strokeRenderGeneration = cur.strokeRenderGeneration + 1L)
+            }
+            persistLayer(page.id, layerId, nextList)
+          } else {
+            val nextList = repository.loadLayerStrokes(notebookId, page.id, layerId) + ts
+            repository.saveLayerStrokes(notebookId, page.id, layerId, nextList)
+          }
+        }
+        else -> Unit
+      }
+    }
+  }
+
+  fun toggleEinkMode(enabled: Boolean) {
+    updateSettingsInline {
+      it.copy(
+        einkModeEnabled = enabled,
+        themePreset = if (enabled) com.mynote.app.data.AppThemePreset.EINK_HIGH_CONTRAST else com.mynote.app.data.AppThemePreset.TEAL,
+      )
+    }
+    reportStatus(if (enabled) "E-Ink 高コントラスト＆アニメ停止を有効化しました" else "通常カラー表示に戻しました")
   }
 
   override fun onCleared() {

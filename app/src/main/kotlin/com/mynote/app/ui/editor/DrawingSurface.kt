@@ -72,6 +72,7 @@ enum class EditorTool(val label: String) {
   PDF_TEXT_EDIT("PDF文字"),
   PAN("移動"),
   FILL_REGION("塗潰"),
+  NUDGE("押し曲げ"),
 }
 
 data class LayerRenderData(
@@ -155,6 +156,10 @@ fun DrawingSurface(
   activeShapeGuide: ShapeGuideMode? = null,
   magneticSnapTarget: SnapTargetResult? = null,
   onTapFloodFill: ((worldPos: Offset) -> Unit)? = null,
+  customBrushes: List<com.mynote.app.data.CustomBrushProfile> = emptyList(),
+  nudgeRadiusDp: Float = 36f,
+  onNudgeDrag: (worldPos: Offset, deltaWorld: Offset, radiusDp: Float) -> Unit = { _, _, _ -> },
+  onNudgeEnd: () -> Unit = {},
 ) {
   val density = LocalDensity.current.density
   val hostView = LocalView.current
@@ -238,6 +243,9 @@ fun DrawingSurface(
   val currentOnMouseWheelScroll by rememberUpdatedState(onMouseWheelScroll)
   val currentOnMouseWheelZoom by rememberUpdatedState(onMouseWheelZoom)
   val currentOnTapFloodFill by rememberUpdatedState(onTapFloodFill)
+  val currentCustomBrushes by rememberUpdatedState(customBrushes)
+  val currentOnNudgeDrag by rememberUpdatedState(onNudgeDrag)
+  val currentOnNudgeEnd by rememberUpdatedState(onNudgeEnd)
 
   val customStrokePaint = remember {
     android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
@@ -259,6 +267,46 @@ fun DrawingSurface(
         timed: TimedStroke,
         strokeMatrix: android.graphics.Matrix,
       ): Boolean {
+        val customProf = timed.customBrushId?.let { cid -> currentCustomBrushes.firstOrNull { it.id == cid } }
+        if (customProf != null) {
+          val pts = ShapeRecognizer.extractPoints(timed.stroke)
+          if (pts.size < 2) return false
+          val baseColorInt = timed.stroke.brush.colorLong.toInt()
+          val r = android.graphics.Color.red(baseColorInt)
+          val g = android.graphics.Color.green(baseColorInt)
+          val b = android.graphics.Color.blue(baseColorInt)
+          nativeCanvas.withSave {
+            concat(strokeMatrix)
+            customStrokePaint.style = android.graphics.Paint.Style.FILL
+            customStrokePaint.pathEffect = null
+            customStrokePaint.maskFilter = null
+            pts.forEachIndexed { idx, pt ->
+              val pFrac = kotlin.math.sin((idx.toFloat() / pts.lastIndex.coerceAtLeast(1)) * Math.PI).toFloat().coerceIn(0.2f, 1f)
+              val dab = com.mynote.app.data.CustomBrushEngine.computeDabStyle(
+                profile = customProf,
+                pressure01 = pFrac,
+                tiltRad = 0.25f,
+                speedDpPerSec = 500f,
+                pointIndex = idx,
+              )
+              val grainFactor = when (customProf.textureKind) {
+                com.mynote.app.data.BrushTextureKind.DOT_SCREEN -> if (idx % 2 == 0) 1f else 0.35f
+                com.mynote.app.data.BrushTextureKind.CHARCOAL_GRAIN -> 0.72f
+                else -> 1f
+              }
+              customStrokePaint.color = android.graphics.Color.argb((dab.alpha * grainFactor * 255f).toInt().coerceIn(12, 255), r, g, b)
+              val cx = pt.x + dab.offsetX
+              val cy = pt.y + dab.offsetY
+              when (customProf.stampShape) {
+                com.mynote.app.data.BrushStampShape.SQUARE -> drawRect(cx - dab.radiusDp, cy - dab.radiusDp, cx + dab.radiusDp, cy + dab.radiusDp, customStrokePaint)
+                com.mynote.app.data.BrushStampShape.ELLIPSE -> drawOval(cx - dab.radiusDp * 1.3f, cy - dab.radiusDp * 0.7f, cx + dab.radiusDp * 1.3f, cy + dab.radiusDp * 0.7f, customStrokePaint)
+                else -> drawCircle(cx, cy, dab.radiusDp, customStrokePaint)
+              }
+            }
+            customStrokePaint.style = android.graphics.Paint.Style.STROKE
+          }
+          return true
+        }
         val tool = timed.effectiveToolType
         if (!tool.usesCustomRenderPass) return false
         val pts = ShapeRecognizer.extractPoints(timed.stroke)
@@ -690,6 +738,25 @@ fun DrawingSurface(
               detectTapGestures { offset ->
                 currentOnTapFloodFill?.invoke(currentCamera.screenToWorldPoint(offset, density))
               }
+            },
+        )
+      }
+
+      EditorTool.NUDGE -> if (!activeLayerLocked) {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+              detectDragGestures(
+                onDrag = { change, drag ->
+                  change.consume()
+                  val wPos = currentCamera.screenToWorldPoint(change.position, density)
+                  val s = (currentCamera.zoom * density).coerceAtLeast(0.1f)
+                  currentOnNudgeDrag(wPos, Offset(drag.x / s, drag.y / s), nudgeRadiusDp)
+                },
+                onDragEnd = { currentOnNudgeEnd() },
+                onDragCancel = { currentOnNudgeEnd() },
+              )
             },
         )
       }

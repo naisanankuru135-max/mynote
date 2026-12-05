@@ -49,7 +49,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.runtime.CompositionLocalProvider
 import com.mynote.app.data.ImageItem
+import com.mynote.app.data.CadMeasurementEngine
 import com.mynote.app.data.PageObjects
+import com.mynote.app.data.PageScaleConfig
 import com.mynote.app.data.PdfHighlightStyle
 import com.mynote.app.data.ShapeItem
 import com.mynote.app.data.ShapeType
@@ -76,6 +78,7 @@ fun UnderInkObjectsLayer(
   modifier: Modifier = Modifier,
   showTranslationOverlay: Boolean = true,
   hideAllAnnotations: Boolean = false,
+  scaleConfig: PageScaleConfig = PageScaleConfig(),
 ) {
   if (hideAllAnnotations) return
   val density = LocalDensity.current.density
@@ -166,6 +169,25 @@ fun UnderInkObjectsLayer(
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
               modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+          }
+        }
+        if (scaleConfig.enabled && scaleConfig.showDynamicDimensions) {
+          val dimLabel = CadMeasurementEngine.measureShapeLabel(shape, scaleConfig)
+          val topWorld = Offset(minOf(shape.x1, shape.x2), minOf(shape.y1, shape.y2) - 18f)
+          val sp = camera.worldToScreenPoint(topWorld, density)
+          Surface(
+            shape = RoundedCornerShape(5.dp),
+            color = Color(0xFF0F766E).copy(alpha = 0.88f),
+            modifier = Modifier.offset { IntOffset(sp.x.roundToInt(), sp.y.roundToInt()) },
+          ) {
+            Text(
+              text = "${scaleConfig.scaleRatioLabel}  $dimLabel",
+              style = MaterialTheme.typography.labelSmall,
+              color = Color.White,
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
+              modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
             )
           }
         }

@@ -215,6 +215,8 @@ fun NotebookListScreen(
   var showAudioOverviewDialog by remember { mutableStateOf(false) }
   var showWearVoiceDialog by remember { mutableStateOf(false) }
   var showScreenOffOverlayDialog by remember { mutableStateOf(false) }
+  var showEmailToNoteDialog by remember { mutableStateOf(false) }
+  var showEinkCompanionDialog by remember { mutableStateOf(false) }
   var showFsrsDialog by remember { mutableStateOf(false) }
   var showCreateFolderDialog by remember { mutableStateOf(false) }
   var showSettingsDialog by remember { mutableStateOf(false) }
@@ -357,6 +359,12 @@ fun NotebookListScreen(
     ActivityResultContracts.OpenDocument(),
   ) { uri ->
     if (uri != null) viewModel.importWearVoiceAudioFile(context, uri)
+  }
+
+  val emlPickerLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) viewModel.importEmlUri(context, uri, onOpenNotebook)
   }
 
   val allBundleSaveLauncher = rememberLauncherForActivityResult(
@@ -1086,6 +1094,8 @@ fun NotebookListScreen(
       onOpenWearVoiceSync = { showWearVoiceDialog = true },
       onOpenScreenOffOverlay = { showScreenOffOverlayDialog = true },
       onOpenCitationAsk = { showCitationAskDialog = true },
+      onOpenEmailToNote = { showEmailToNoteDialog = true },
+      onOpenEinkCompanion = { showEinkCompanionDialog = true },
     )
   }
 
@@ -1271,6 +1281,35 @@ fun NotebookListScreen(
         onOpenNotebookAtPage(targetNbId, pageIdx)
       },
       onDismiss = { showCitationAskDialog = false },
+    )
+  }
+
+  if (showEmailToNoteDialog) {
+    EmailToNoteDialog(
+      config = uiState.settings.emailToNoteConfig,
+      isBusy = uiState.isV35Busy,
+      onSaveConfig = viewModel::saveEmailToNoteConfig,
+      onFetchImapNow = { cfg, pwd ->
+        viewModel.fetchEmailsOverImap(context, cfg, pwd) { nbId ->
+          showEmailToNoteDialog = false
+          onOpenNotebook(nbId)
+        }
+      },
+      onImportEmlFile = {
+        emlPickerLauncher.launch(arrayOf("message/rfc822", "text/plain", "*/*"))
+      },
+      onDismiss = { showEmailToNoteDialog = false },
+    )
+  }
+
+  if (showEinkCompanionDialog) {
+    EinkAndCompanionDialog(
+      einkEnabled = uiState.settings.einkModeEnabled,
+      isServerRunning = uiState.isCompanionRunning,
+      serverUrl = uiState.companionUrl,
+      onToggleEinkMode = viewModel::toggleEinkMode,
+      onToggleCompanionServer = viewModel::toggleCompanionServer,
+      onDismiss = { showEinkCompanionDialog = false },
     )
   }
 

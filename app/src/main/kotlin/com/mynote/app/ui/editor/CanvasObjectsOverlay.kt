@@ -55,7 +55,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -247,6 +250,12 @@ fun CanvasObjectsOverlay(
   onCopyLassoMathLatex: () -> Unit = {},
   onApplyLassoPerspectiveWarp: (srcCornersWorld: List<Offset>, dstCornersWorld: List<Offset>) -> Unit = { _, _ -> },
   onGradeTapeRating: ((String, FsrsRating) -> Unit)? = null,
+  onBeautifyLasso: () -> Unit = {},
+  onReflowLassoToWidth: (targetWidthDp: Float) -> Unit = {},
+  onSearchLassoInWikipedia: () -> Unit = {},
+  onSolveLassoInStem: () -> Unit = {},
+  onBeautifyDiagram: () -> Unit = {},
+  onTapCommentThread: (com.mynote.app.data.PageCommentThread) -> Unit = {},
 ) {
   @Suppress("UNUSED_EXPRESSION")
   resolveMediaFile
@@ -694,6 +703,27 @@ fun CanvasObjectsOverlay(
           }
         }
       }
+
+      // 4f. Co-Authoring Comment Pins (`G-38`)
+      if (objects.comments.isNotEmpty() && activeTool != EditorTool.ERASER && !isReadingMode) {
+        objects.comments.forEach { comment ->
+          val sp = camera.worldToScreenPoint(Offset(comment.x, comment.y), density)
+          Surface(
+            onClick = { onTapCommentThread(comment) },
+            shape = RoundedCornerShape(12.dp),
+            color = if (comment.isResolved) Color(0xFF64748B).copy(alpha = 0.85f) else Color(0xFFF59E0B),
+            shadowElevation = 4.dp,
+            modifier = Modifier.offset { IntOffset(sp.x.roundToInt(), sp.y.roundToInt()) },
+          ) {
+            Text(
+              text = if (comment.isResolved) "✓" else "💬 ${comment.body.take(10)}",
+              style = MaterialTheme.typography.labelSmall,
+              color = Color.White,
+              modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+            )
+          }
+        }
+      }
     }
 
     // 5. PDF Hyperlinks (clickable even in PEN mode via finger tap, margin-compensated for R1-20 & C-02)
@@ -896,6 +926,34 @@ fun CanvasObjectsOverlay(
             Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "回転", modifier = Modifier.size(14.dp))
           }
         }
+        // Middle-Right Smart Ink Reflow Width Handle (`G-02`)
+        var liveReflowWidthDp by remember(selectedStrokeBoundsWorld) { mutableStateOf(selectedStrokeBoundsWorld.width) }
+        Surface(
+          shape = RoundedCornerShape(10.dp),
+          color = Color(0xFF06B6D4),
+          border = BorderStroke(1.5.dp, Color.White),
+          modifier = Modifier
+            .align(Alignment.CenterEnd)
+            .offset(x = 18.dp)
+            .pointerInput(selectedStrokeBoundsWorld) {
+              detectDragGestures(
+                onDrag = { change, drag ->
+                  change.consume()
+                  liveReflowWidthDp = (liveReflowWidthDp + drag.x / currentScale).coerceIn(140f, 900f)
+                },
+                onDragEnd = {
+                  onReflowLassoToWidth(liveReflowWidthDp)
+                },
+              )
+            },
+        ) {
+          Text(
+            "⇄ 幅",
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+          )
+        }
       }
 
       Surface(
@@ -952,6 +1010,18 @@ fun CanvasObjectsOverlay(
           }
           TextButton(onClick = onCopyLassoMathLatex) {
             Text("LaTeX", style = MaterialTheme.typography.labelSmall)
+          }
+          TextButton(onClick = onBeautifyLasso) {
+            Text("美文字", style = MaterialTheme.typography.labelSmall)
+          }
+          TextButton(onClick = onSearchLassoInWikipedia) {
+            Text("Wiki", style = MaterialTheme.typography.labelSmall)
+          }
+          TextButton(onClick = onSolveLassoInStem) {
+            Text("STEM", style = MaterialTheme.typography.labelSmall)
+          }
+          TextButton(onClick = onBeautifyDiagram) {
+            Text("図解清書", style = MaterialTheme.typography.labelSmall)
           }
           TextButton(onClick = {
             // Apply subtle 8% top-pinch perspective warp preview or trigger warp

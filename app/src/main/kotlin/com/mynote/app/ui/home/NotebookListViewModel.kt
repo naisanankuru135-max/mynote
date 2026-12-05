@@ -120,6 +120,8 @@ data class NotebookListUiState(
   val audioOverviewScript: String = "",
   val audioOverviewWavFile: File? = null,
   val citationAnswer: AskNotesCitationResult? = null,
+  val isCompanionRunning: Boolean = com.mynote.app.data.LocalHttpMirrorServer.isRunning,
+  val companionUrl: String = com.mynote.app.data.LocalHttpMirrorServer.getMirrorUrl(),
   val isLoading: Boolean = true,
   val statusMessage: String? = null,
 ) {
@@ -162,6 +164,8 @@ private data class HomeRemoteState(
   val audioOverviewScript: String = "",
   val audioOverviewWavFile: File? = null,
   val citationAnswer: AskNotesCitationResult? = null,
+  val isCompanionRunning: Boolean = com.mynote.app.data.LocalHttpMirrorServer.isRunning,
+  val companionUrl: String = com.mynote.app.data.LocalHttpMirrorServer.getMirrorUrl(),
   val isReady: Boolean = false,
   val statusMessage: String? = null,
 )
@@ -268,6 +272,8 @@ class NotebookListViewModel(
       audioOverviewScript = rs.audioOverviewScript,
       audioOverviewWavFile = rs.audioOverviewWavFile,
       citationAnswer = rs.citationAnswer,
+      isCompanionRunning = rs.isCompanionRunning,
+      companionUrl = rs.companionUrl,
       isLoading = !rs.isReady,
       statusMessage = rs.statusMessage,
     ).let { st ->
@@ -1711,6 +1717,92 @@ class NotebookListViewModel(
         remoteState.update { it.copy(isV35Busy = false) }
         reportStatus(err.message ?: "メモ追記に失敗しました")
       }
+    }
+  }
+
+  // --- v4.0 Home Actions (E-Ink, PC/Web Companion, Email-to-Note) ---
+
+  fun toggleEinkMode(enabled: Boolean) {
+    viewModelScope.launch {
+      repository.saveSettings(
+        uiState.value.settings.copy(
+          einkModeEnabled = enabled,
+          themePreset = if (enabled) com.mynote.app.data.AppThemePreset.EINK_HIGH_CONTRAST else com.mynote.app.data.AppThemePreset.TEAL,
+        ),
+      )
+      reportStatus(if (enabled) "E-Ink 高コントラストモードを有効化しました" else "通常カラーテーマに戻しました")
+    }
+  }
+
+  fun toggleCompanionServer() {
+    if (com.mynote.app.data.LocalHttpMirrorServer.isRunning) {
+      com.mynote.app.data.LocalHttpMirrorServer.stop()
+      remoteState.update { it.copy(isCompanionRunning = false, companionUrl = "") }
+      reportStatus("PC / Web コンパニオンサーバーを停止しました")
+    } else {
+      val url = com.mynote.app.data.LocalHttpMirrorServer.start(repository)
+      remoteState.update { it.copy(isCompanionRunning = true, companionUrl = url) }
+      reportStatus("PC / Web コンパニオン起動: $url/companion")
+    }
+  }
+
+  fun saveEmailToNoteConfig(cfg: com.mynote.app.data.EmailToNoteConfig) {
+    viewModelScope.launch {
+      repository.saveSettings(uiState.value.settings.copy(emailToNoteConfig = cfg))
+      reportStatus("メール取込設定を保存しました")
+    }
+  }
+
+  fun importEmlUri(context: Context, uri: Uri, onOpenNotebook: (String) -> Unit) {
+    val folderId = uiState.value.selectedFolderId
+    viewModelScope.launch {
+      remoteState.update { it.copy(isV35Busy = true) }
+      val rawText = withContext(Dispatchers.IO) {
+        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+      }
+      val parsed = com.mynote.app.data.EmailToNoteManager.parseRawEmail(rawText)
+      com.mynote.app.data.EmailToNoteManager.ingestParsedEmailIntoRepository(context, repository, parsed, folderId)
+        .onSuccess { nbId ->
+          remoteState.update { it.copy(isV35Busy = false) }
+          reportStatus("メール「${parsed.subject}」を取り込みました")
+          onOpenNotebook(nbId)
+        }
+        .onFailure { err ->
+          remoteState.update { it.copy(isV35Busy = false) }
+          reportStatus(err.message ?: ".eml メールの読込に失敗しました")
+        }
+    }
+  }
+
+  fun fetchEmailsOverImap(
+    context: Context,
+    config: com.mynote.app.data.EmailToNoteConfig,
+    password: String,
+    onOpenNotebook: (String) -> Unit,
+  ) {
+    val folderId = uiState.value.selectedFolderId
+    viewModelScope.launch {
+      repository.saveSettings(uiState.value.settings.copy(emailToNoteConfig = config))
+      remoteState.update { it.copy(isV35Busy = true) }
+      com.mynote.app.data.EmailToNoteManager.fetchUnseenEmailsOverImap(config, password)
+        .onSuccess { messages ->
+          if (messages.isEmpty()) {
+            remoteState.update { it.copy(isV35Busy = false) }
+            reportStatus("一致する新規未読メールはありませんでした")
+          } else {
+            var lastId: String? = null
+            messages.forEach { msg ->
+              lastId = com.mynote.app.data.EmailToNoteManager.ingestParsedEmailIntoRepository(context, repository, msg, folderId).getOrNull()
+            }
+            remoteState.update { it.copy(isV35Busy = false) }
+            reportStatus("メール ${messages.size}件を取り込みました")
+            lastId?.let(onOpenNotebook)
+          }
+        }
+        .onFailure { err ->
+          remoteState.update { it.copy(isV35Busy = false) }
+          reportStatus(err.message ?: "IMAP 受信に失敗しました")
+        }
     }
   }
 

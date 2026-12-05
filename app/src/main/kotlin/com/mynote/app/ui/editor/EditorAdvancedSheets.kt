@@ -947,6 +947,21 @@ fun EditorMoreMenuSheet(
       }
 
       HorizontalDivider()
+      Text("v4.0 次世代プロツール", style = MaterialTheme.typography.labelLarge)
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("brush_studio") }) { Text("カスタムブラシスタジオ") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("cad_scale") }) { Text("CAD実寸縮尺") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("stem_solver") }) { Text("STEM数式・化学・単位") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("diagram_pptx") }) { Text("図解清書＆PPTX図形") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("tile_anki") }) { Text("A4タイルPDF・Anki(.apkg)") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("collab_mirror") }) { Text("共同編集・ミラー・PC連携") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("wikipedia") }) { Text("Wikipedia 事典") }
+        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("eink_toggle") }) {
+          Text(if (uiState.settings.einkModeEnabled) "E-Inkモード解除" else "E-Ink高コントラスト")
+        }
+      }
+
+      HorizontalDivider()
 
       // Stylus / Finger Touch Mode & Dedicated Text-Conversion Pen & Eraser Mode
       Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

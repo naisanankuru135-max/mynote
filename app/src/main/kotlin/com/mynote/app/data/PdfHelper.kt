@@ -785,7 +785,7 @@ object PdfHelper {
     }
   }
 
-  private suspend fun drawPageOntoCanvas(
+  suspend fun drawPageOntoCanvas(
     canvas: Canvas,
     repository: NotebookRepository,
     notebookId: String,

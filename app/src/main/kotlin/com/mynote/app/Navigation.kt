@@ -144,6 +144,15 @@ fun MainNavigation(
         }
         backStack.add(Editor(created.id))
       }
+      is IncomingAppAction.ImportEmail -> {
+        val raw = withContext(Dispatchers.IO) {
+          context.contentResolver.openInputStream(action.uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+        }
+        val parsed = com.mynote.app.data.EmailToNoteManager.parseRawEmail(raw)
+        com.mynote.app.data.EmailToNoteManager.ingestParsedEmailIntoRepository(context, repository, parsed).getOrNull()?.let { nbId ->
+          backStack.add(Editor(nbId))
+        }
+      }
     }
     onConsumeIncomingAction()
   }

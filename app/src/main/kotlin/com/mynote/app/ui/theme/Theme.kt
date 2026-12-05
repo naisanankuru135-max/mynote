@@ -54,6 +54,21 @@ private fun lightSchemeFor(preset: AppThemePreset): ColorScheme = when (preset) 
     secondary = Color(0xFF4B5563),
     tertiary = Color(0xFF6B7280),
   )
+  AppThemePreset.EINK_HIGH_CONTRAST -> lightColorScheme(
+    primary = Color(0xFF000000),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFFFFFFF),
+    onPrimaryContainer = Color(0xFF000000),
+    secondary = Color(0xFF000000),
+    onSecondary = Color(0xFFFFFFFF),
+    background = Color(0xFFFFFFFF),
+    onBackground = Color(0xFF000000),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF000000),
+    surfaceVariant = Color(0xFFF3F4F6),
+    onSurfaceVariant = Color(0xFF000000),
+    outline = Color(0xFF000000),
+  )
 }
 
 private fun darkSchemeFor(preset: AppThemePreset): ColorScheme = when (preset) {
@@ -89,6 +104,19 @@ private fun darkSchemeFor(preset: AppThemePreset): ColorScheme = when (preset) {
     primaryContainer = Color(0xFF374151),
     secondary = Color(0xFF9CA3AF),
   )
+  AppThemePreset.EINK_HIGH_CONTRAST -> darkColorScheme(
+    primary = Color(0xFFFFFFFF),
+    onPrimary = Color(0xFF000000),
+    primaryContainer = Color(0xFF000000),
+    onPrimaryContainer = Color(0xFFFFFFFF),
+    secondary = Color(0xFFFFFFFF),
+    onSecondary = Color(0xFF000000),
+    background = Color(0xFF000000),
+    onBackground = Color(0xFFFFFFFF),
+    surface = Color(0xFF000000),
+    onSurface = Color(0xFFFFFFFF),
+    outline = Color(0xFFFFFFFF),
+  )
 }
 
 @Composable
@@ -97,10 +125,40 @@ fun MyNoteTheme(
   themePreset: AppThemePreset = AppThemePreset.TEAL,
   content: @Composable () -> Unit,
 ) {
-  val colorScheme = if (darkTheme) darkSchemeFor(themePreset) else lightSchemeFor(themePreset)
+  val effectiveDark = if (themePreset == AppThemePreset.EINK_HIGH_CONTRAST) false else darkTheme
+  val colorScheme = if (effectiveDark) darkSchemeFor(themePreset) else lightSchemeFor(themePreset)
   MaterialTheme(
     colorScheme = colorScheme,
     typography = Typography,
     content = content,
   )
+}
+
+/**
+ * C-26: Returns a high-contrast Japanese color label so E-Ink monochrome displays clearly distinguish ink colors.
+ */
+fun einkColorDisplayName(colorHex: Long): String {
+  val r = ((colorHex ushr 16) and 0xFF).toInt()
+  val g = ((colorHex ushr 8) and 0xFF).toInt()
+  val b = (colorHex and 0xFF).toInt()
+  val maxC = maxOf(r, g, b)
+  val minC = minOf(r, g, b)
+  if (maxC - minC < 26) {
+    return when {
+      maxC < 55 -> "黒"
+      maxC > 225 -> "白"
+      else -> "灰"
+    }
+  }
+  return when {
+    r >= 220 && g >= 200 && b < 110 -> "黄"
+    r >= 210 && g in 110..195 && b < 90 -> "橙"
+    r >= 210 && b >= 145 && g < 165 -> "桃"
+    r > g + 50 && r > b + 50 -> "赤"
+    g > r + 40 && g > b + 35 -> "緑"
+    b >= 180 && g >= 165 && r < 110 -> "水"
+    b > r + 45 && r > 110 && g < 110 -> "紫"
+    b >= r + 35 && b >= g -> "青"
+    else -> "濃"
+  }
 }

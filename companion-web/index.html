@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <link rel="manifest" href="manifest.json" />
+  <title>MyNote Companion — PC / Mac / Web クライアント</title>
+  <style>
+    :root { --bg:#f8fafc; --fg:#0f172a; --card:#ffffff; --accent:#0f766e; --border:#cbd5e1; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--fg); display:flex; flex-direction:column; height:100vh; }
+    header { display:flex; align-items:center; gap:10px; padding:10px 16px; background:var(--card); border-bottom:1px solid var(--border); flex-wrap:wrap; }
+    header h1 { margin:0; font-size:17px; color:var(--accent); }
+    input,button,select { font:inherit; padding:6px 10px; border-radius:8px; border:1px solid var(--border); }
+    button { background:var(--accent); color:#fff; border:none; cursor:pointer; font-weight:600; }
+    button.sec { background:#e2e8f0; color:#0f172a; }
+    main { display:flex; flex:1; min-height:0; }
+    aside { width:290px; border-right:1px solid var(--border); background:var(--card); overflow:auto; padding:12px; }
+    .nb { padding:9px 10px; border:1px solid var(--border); border-radius:10px; margin-bottom:8px; cursor:pointer; }
+    .nb.active { border-color:var(--accent); background:#ccfbf1; }
+    section.stage { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:12px; position:relative; overflow:auto; }
+    .canvasWrap { position:relative; box-shadow:0 6px 24px rgba(0,0,0,0.12); background:#fff; border-radius:6px; overflow:hidden; }
+    #pageImg { display:block; max-width:100%; max-height:76vh; user-select:none; }
+    #drawCanvas { position:absolute; left:0; top:0; width:100%; height:100%; touch-action:none; cursor:crosshair; }
+    .bar { display:flex; gap:8px; margin-bottom:8px; align-items:center; flex-wrap:wrap; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>MyNote Companion</h1>
+    <input id="serverUrl" type="url" placeholder="http://192.168.x.x:8765" style="min-width:220px" />
+    <button onclick="connectServer()">LAN接続</button>
+    <input id="searchBox" type="search" placeholder="全ノート検索..." oninput="searchNotes()" />
+    <span id="status" style="font-size:13px;color:#475569">待機中（同一Wi-FiのMyNote URLを入力、またはローカル.md/.jsonを読込）</span>
+    <input type="file" id="localFile" accept=".md,.txt,.json" style="display:none" onchange="openLocalFile(event)" />
+    <button class="sec" onclick="document.getElementById('localFile').click()">ローカルファイルを開く</button>
+  </header>
+  <main>
+    <aside id="nbList"><div style="color:#64748b;font-size:13px">ノート一覧がここに表示されます</div></aside>
+    <section class="stage">
+      <div class="bar">
+        <button class="sec" onclick="changePage(-1)">◀ 前ページ</button>
+        <span id="pageInfo">P.1</span>
+        <button class="sec" onclick="changePage(1)">次ページ ▶</button>
+        <input id="penColor" type="color" value="#1565c0" title="インク色" />
+        <button onclick="addCommentPrompt()">💬 コメント</button>
+        <button class="sec" onclick="downloadPdf()">PDFダウンロード</button>
+      </div>
+      <div class="canvasWrap" id="canvasWrap">
+        <img id="pageImg" alt="Page Preview" />
+        <canvas id="drawCanvas"></canvas>
+      </div>
+      <pre id="localPreview" style="display:none;max-width:780px;white-space:pre-wrap;background:#fff;padding:18px;border-radius:10px;border:1px solid #cbd5e1"></pre>
+    </section>
+  </main>
+  <script>
+    let base = (location.protocol.startsWith('http') && location.host) ? location.origin : '';
+    if (base) document.getElementById('serverUrl').value = base;
+    let notebooks = [], activeNb = null, pageIndex = 0, drawing = false, pts = [];
+
+    async function connectServer() {
+      base = document.getElementById('serverUrl').value.trim().replace(/\/+$/, '');
+      if (!base) return;
+      try {
+        const res = await fetch(base + '/api/notebooks');
+        notebooks = await res.json();
+        renderList(notebooks);
+        document.getElementById('status').textContent = '接続完了 (' + notebooks.length + '冊)';
+        if (notebooks.length > 0) selectNotebook(notebooks[0].id);
+      } catch (e) {
+        document.getElementById('status').textContent = '接続エラー: ' + e;
+      }
+    }
+
+    async function searchNotes() {
+      const q = document.getElementById('searchBox').value.trim();
+      if (!base) return;
+      const res = await fetch(base + '/api/search?q=' + encodeURIComponent(q));
+      renderList(await res.json());
+    }
+
+    function renderList(list) {
+      const el = document.getElementById('nbList');
+      el.innerHTML = '';
+      list.forEach(nb => {
+        const d = document.createElement('div');
+        d.className = 'nb' + (activeNb === nb.id ? ' active' : '');
+        d.innerHTML = '<strong>' + nb.title + '</strong><br><small>' + (nb.pageCount || 1) + 'P</small>';
+        d.onclick = () => selectNotebook(nb.id);
+        el.appendChild(d);
+      });
+    }
+
+    function selectNotebook(id) {
+      activeNb = id; pageIndex = 0;
+      document.getElementById('localPreview').style.display = 'none';
+      document.getElementById('canvasWrap').style.display = 'block';
+      refreshPage();
+      renderList(notebooks);
+    }
+
+    function changePage(delta) {
+      pageIndex = Math.max(0, pageIndex + delta);
+      refreshPage();
+    }
+
+    function refreshPage() {
+      if (!base || !activeNb) return;
+      document.getElementById('pageInfo').textContent = 'P.' + (pageIndex + 1);
+      const img = document.getElementById('pageImg');
+      img.onload = () => {
+        const c = document.getElementById('drawCanvas');
+        c.width = img.clientWidth; c.height = img.clientHeight;
+      };
+      img.src = base + '/api/page.png?notebookId=' + encodeURIComponent(activeNb) + '&page=' + pageIndex + '&t=' + Date.now();
+    }
+
+    function downloadPdf() {
+      if (!base || !activeNb) return;
+      window.open(base + '/api/notebook.pdf?notebookId=' + encodeURIComponent(activeNb), '_blank');
+    }
+
+    const cv = document.getElementById('drawCanvas');
+    const ctx = cv.getContext('2d');
+    cv.addEventListener('pointerdown', e => {
+      if (!activeNb || !base) return;
+      drawing = true; pts = [{ x: e.offsetX / cv.width, y: e.offsetY / cv.height }];
+      ctx.beginPath(); ctx.moveTo(e.offsetX, e.offsetY);
+    });
+    cv.addEventListener('pointermove', e => {
+      if (!drawing) return;
+      ctx.strokeStyle = document.getElementById('penColor').value;
+      ctx.lineWidth = 2.5;
+      ctx.lineTo(e.offsetX, e.offsetY); ctx.stroke();
+      pts.push({ x: e.offsetX / cv.width, y: e.offsetY / cv.height });
+    });
+    cv.addEventListener('pointerup', async () => {
+      if (!drawing) return;
+      drawing = false;
+      if (pts.length < 2) return;
+      const colorHex = parseInt('FF' + document.getElementById('penColor').value.slice(1), 16);
+      const worldPts = pts.map(p => ({ x: p.x * 794, y: p.y * 1123 }));
+      await fetch(base + '/api/collab/ops?notebookId=' + encodeURIComponent(activeNb), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          author: 'PC Companion',
+          pageIndex,
+          kind: 'ADD_STROKE_POINTS',
+          payloadJson: JSON.stringify({ points: worldPts, colorHex, sizeDp: 2.8 })
+        })
+      });
+      setTimeout(refreshPage, 350);
+    });
+
+    async function addCommentPrompt() {
+      if (!activeNb || !base) return;
+      const text = prompt('ページへ追加するコメント:');
+      if (!text) return;
+      await fetch(base + '/api/collab/ops?notebookId=' + encodeURIComponent(activeNb), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          author: 'PC Companion',
+          pageIndex,
+          kind: 'ADD_COMMENT',
+          payloadJson: JSON.stringify({ x: 140, y: 140, text })
+        })
+      });
+      setTimeout(refreshPage, 350);
+    }
+
+    function openLocalFile(ev) {
+      const f = ev.target.files[0]; if (!f) return;
+      const r = new FileReader();
+      r.onload = () => {
+        document.getElementById('canvasWrap').style.display = 'none';
+        const pre = document.getElementById('localPreview');
+        pre.style.display = 'block';
+        pre.textContent = String(r.result);
+      };
+      r.readAsText(f);
+    }
+    if (base) connectServer();
+  </script>
+</body>
+</html>

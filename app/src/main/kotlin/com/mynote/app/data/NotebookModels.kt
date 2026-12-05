@@ -87,6 +87,7 @@ enum class AppThemePreset(val displayName: String) {
   SAKURA("サクラピンク"),
   FOREST("フォレスト"),
   MONOCHROME("モノクローム"),
+  EINK_HIGH_CONTRAST("E-Ink 高コントラスト"),
 }
 
 @Serializable
@@ -102,6 +103,7 @@ enum class EraserMode(val displayName: String) {
   STROKE_ALL("ストローク全体"),
   HIGHLIGHTER_ONLY("蛍光ペンのみ"),
   PARTIAL_SEGMENT("部分消し"),
+  ZERO_WIDTH_SLICE("0幅スライス"),
 }
 
 @Serializable
@@ -333,6 +335,8 @@ data class PageMeta(
   val isCoverPage: Boolean = false,
   val pdfOpacity: Float = 1f,
   val vanishingPoints: List<NormalizedPoint> = emptyList(),
+  val infiniteTileGuide: InfiniteTileSize = InfiniteTileSize.NONE,
+  val scaleConfig: PageScaleConfig = PageScaleConfig(),
 ) {
   val effectiveWidthDp: Float
     get() = if ((rotationDegrees % 180) != 0) heightDp else widthDp
@@ -687,6 +691,120 @@ data class PageObjects(
   val internalLinks: List<InternalLinkItem> = emptyList(),
   val fillRegions: List<ClosedFillRegion> = emptyList(),
   val formFieldValues: Map<String, String> = emptyMap(),
+  val comments: List<PageCommentThread> = emptyList(),
+)
+
+/**
+ * v4.0 Models: Infinite Tiling, Custom Brushes, Real-World CAD Scale, Co-Authoring Comments, Email-to-Note.
+ */
+@Serializable
+enum class InfiniteTileSize(val displayName: String, val widthDp: Float, val heightDp: Float) {
+  NONE("ガイドなし", 0f, 0f),
+  A4_PORTRAIT("A4 縦", 794f, 1123f),
+  A4_LANDSCAPE("A4 横", 1123f, 794f),
+  B5_PORTRAIT("B5 縦", 688f, 972f),
+}
+
+@Serializable
+data class BrushCurvePoints(
+  val p0: Float = 0.25f,
+  val p1: Float = 0.5f,
+  val p2: Float = 0.75f,
+  val p3: Float = 1.0f,
+)
+
+@Serializable
+enum class BrushTextureKind(val displayName: String) {
+  NONE("滑らか"),
+  COLD_PRESS_PAPER("水彩紙"),
+  CANVAS_WEAVE("キャンバス"),
+  CHARCOAL_GRAIN("木炭粒"),
+  DOT_SCREEN("ドット"),
+  CALLIGRAPHY_TIP("平筆"),
+}
+
+@Serializable
+enum class BrushStampShape(val displayName: String) {
+  ROUND("円"),
+  ELLIPSE("楕円"),
+  SQUARE("四角"),
+  STAR("星"),
+  LEAF("葉"),
+}
+
+@Serializable
+data class CustomBrushProfile(
+  val id: String = UUID.randomUUID().toString(),
+  val name: String,
+  val baseToolType: PenToolType = PenToolType.FOUNTAIN_PEN,
+  val sizeDp: Float = 4f,
+  val opacity: Float = 1f,
+  val pressureToSize: BrushCurvePoints = BrushCurvePoints(),
+  val pressureToOpacity: BrushCurvePoints = BrushCurvePoints(0.5f, 0.75f, 0.9f, 1f),
+  val tiltToSize: BrushCurvePoints = BrushCurvePoints(0.8f, 0.95f, 1.15f, 1.4f),
+  val speedToSize: BrushCurvePoints = BrushCurvePoints(1.1f, 1.0f, 0.85f, 0.7f),
+  val textureKind: BrushTextureKind = BrushTextureKind.NONE,
+  val textureStrength: Float = 0.35f,
+  val scatterJitterDp: Float = 0f,
+  val sizeJitterRatio: Float = 0f,
+  val angleJitterDeg: Float = 0f,
+  val stampShape: BrushStampShape = BrushStampShape.ROUND,
+)
+
+@Serializable
+enum class RealWorldUnit(val symbol: String, val areaSymbol: String, val mmPerUnit: Float) {
+  MM("mm", "mm²", 1f),
+  CM("cm", "cm²", 10f),
+  M("m", "m²", 1000f),
+  INCH("in", "in²", 25.4f),
+  FT("ft", "ft²", 304.8f),
+}
+
+@Serializable
+data class PageScaleConfig(
+  val enabled: Boolean = false,
+  val dpPerUnit: Float = 37.81f,
+  val unit: RealWorldUnit = RealWorldUnit.CM,
+  val scaleRatioLabel: String = "1:1",
+  val showDynamicDimensions: Boolean = true,
+)
+
+@Serializable
+data class PageCommentReply(
+  val id: String = UUID.randomUUID().toString(),
+  val author: String,
+  val text: String,
+  val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class PageCommentThread(
+  val id: String = UUID.randomUUID().toString(),
+  val x: Float,
+  val y: Float,
+  val author: String = "自分",
+  val body: String,
+  val createdAtMs: Long = System.currentTimeMillis(),
+  val isResolved: Boolean = false,
+  val replies: List<PageCommentReply> = emptyList(),
+)
+
+@Serializable
+data class SharedWebLinkConfig(
+  val token: String = UUID.randomUUID().toString().take(10),
+  val passwordHashSha256: String? = null,
+  val allowGuestEdit: Boolean = true,
+  val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class EmailToNoteConfig(
+  val enabled: Boolean = false,
+  val forwardingAddress: String = "",
+  val imapHost: String = "imap.gmail.com",
+  val imapPort: Int = 993,
+  val username: String = "",
+  val subjectTag: String = "[MyNote]",
 )
 
 /**
@@ -1007,6 +1125,13 @@ data class AppSettings(
   val floatingMemoOpacity: Float = 0.85f,
   val screenOffMemoDefaultNotebookId: String = "",
   val wearSyncAutoCreateNotebook: Boolean = true,
+  val einkModeEnabled: Boolean = false,
+  val autoReflowOnRotation: Boolean = false,
+  val customBrushes: List<CustomBrushProfile> = emptyList(),
+  val activeCustomBrushId: String? = null,
+  val emailToNoteConfig: EmailToNoteConfig = EmailToNoteConfig(),
+  val collabRelayUrl: String = "",
+  val collabDisplayName: String = "ユーザー",
 )
 
 const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
@@ -1054,6 +1179,7 @@ data class TimedStroke(
   val groupId: String? = null,
   val anchorImageId: String? = null,
   val toolTypeOverride: PenToolType? = null,
+  val customBrushId: String? = null,
 ) {
   val effectiveToolType: PenToolType
     get() = toolTypeOverride ?: when (stroke.brush.family) {
@@ -1077,6 +1203,7 @@ data class SerializedStroke(
   val timestampMs: Long = System.currentTimeMillis(),
   val groupId: String? = null,
   val anchorImageId: String? = null,
+  val customBrushId: String? = null,
 )
 
 @Serializable

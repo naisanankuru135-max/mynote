@@ -1,0 +1,9 @@
+{
+  "name": "MyNote Companion (PC / Mac / Web)",
+  "short_name": "MyNote Web",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0F766E",
+  "description": "Cross-platform Windows / Mac / Web companion client for MyNote."
+}

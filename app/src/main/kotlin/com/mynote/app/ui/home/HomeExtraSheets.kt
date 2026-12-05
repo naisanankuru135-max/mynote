@@ -117,6 +117,8 @@ fun QuickCreateTileSheet(
   onOpenWearVoiceSync: () -> Unit = {},
   onOpenScreenOffOverlay: () -> Unit = {},
   onOpenCitationAsk: () -> Unit = {},
+  onOpenEmailToNote: () -> Unit = {},
+  onOpenEinkCompanion: () -> Unit = {},
 ) {
   ModalBottomSheet(onDismissRequest = onDismiss) {
     Column(
@@ -149,6 +151,8 @@ fun QuickCreateTileSheet(
         QuickTileItem(Icons.Default.Mic, "ウォッチ音声同期") { onDismiss(); onOpenWearVoiceSync() }
         QuickTileItem(Icons.Default.Draw, "画面オフ・常駐メモ") { onDismiss(); onOpenScreenOffOverlay() }
         QuickTileItem(Icons.Default.Search, "引用AI検索") { onDismiss(); onOpenCitationAsk() }
+        QuickTileItem(Icons.Default.TextFields, "メール取込 (.eml/IMAP)") { onDismiss(); onOpenEmailToNote() }
+        QuickTileItem(Icons.Default.Search, "E-Ink / PC・Web連携") { onDismiss(); onOpenEinkCompanion() }
       }
       Spacer(Modifier.height(14.dp))
     }

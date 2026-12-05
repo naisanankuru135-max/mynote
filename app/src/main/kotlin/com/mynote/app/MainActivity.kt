@@ -24,6 +24,7 @@ sealed interface IncomingAppAction {
   data class ImportPdf(val uri: Uri) : IncomingAppAction
   data class ImportImage(val uri: Uri) : IncomingAppAction
   data class CreateTextNote(val text: String) : IncomingAppAction
+  data class ImportEmail(val uri: Uri) : IncomingAppAction
   data object QuickNote : IncomingAppAction
   data object StartFsrsReview : IncomingAppAction
   data class OpenNotebook(val notebookId: String) : IncomingAppAction
@@ -44,8 +45,9 @@ class MainActivity : FragmentActivity() {
       val repository = remember(context) { FileNotebookRepository.getInstance(context) }
       val settings by repository.settings.collectAsStateWithLifecycle(initialValue = com.mynote.app.data.AppSettings())
       val incomingAction by incomingActionFlow.collectAsStateWithLifecycle()
+      val effectiveTheme = if (settings.einkModeEnabled) com.mynote.app.data.AppThemePreset.EINK_HIGH_CONTRAST else settings.themePreset
 
-      MyNoteTheme(themePreset = settings.themePreset) {
+      MyNoteTheme(themePreset = effectiveTheme) {
         Surface(
           modifier = Modifier.fillMaxSize(),
           color = MaterialTheme.colorScheme.background,
@@ -84,6 +86,9 @@ class MainActivity : FragmentActivity() {
         val uri = intent.data ?: return
         val mime = intent.type ?: contentResolver.getType(uri).orEmpty()
         when {
+          mime.contains("rfc822", ignoreCase = true) || uri.toString().endsWith(".eml", ignoreCase = true) -> {
+            incomingActionFlow.value = IncomingAppAction.ImportEmail(uri)
+          }
           mime.contains("pdf", ignoreCase = true) || uri.toString().endsWith(".pdf", ignoreCase = true) -> {
             incomingActionFlow.value = IncomingAppAction.ImportPdf(uri)
           }
@@ -102,6 +107,7 @@ class MainActivity : FragmentActivity() {
         val mime = intent.type.orEmpty()
         if (streamUri != null) {
           when {
+            mime.contains("rfc822", ignoreCase = true) -> incomingActionFlow.value = IncomingAppAction.ImportEmail(streamUri)
             mime.contains("pdf", ignoreCase = true) -> incomingActionFlow.value = IncomingAppAction.ImportPdf(streamUri)
             mime.startsWith("image/", ignoreCase = true) -> incomingActionFlow.value = IncomingAppAction.ImportImage(streamUri)
           }

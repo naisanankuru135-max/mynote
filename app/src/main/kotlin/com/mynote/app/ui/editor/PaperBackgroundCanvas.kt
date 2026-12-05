@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.util.fastForEach
 import com.mynote.app.data.BackgroundDecorItem
 import com.mynote.app.data.BackgroundDecorRenderer
+import com.mynote.app.data.InfiniteTileSize
 import com.mynote.app.data.NormalizedPoint
 import com.mynote.app.data.NotebookMode
 import com.mynote.app.data.PageMargin
@@ -158,6 +159,7 @@ fun PaperBackgroundCanvas(
   resolveMediaFile: ((String) -> File)? = null,
   pdfOpacity: Float = 1f,
   vanishingPoints: List<NormalizedPoint> = emptyList(),
+  infiniteTileGuide: InfiniteTileSize = InfiniteTileSize.NONE,
 ) {
   val pdfImageBitmap = remember(pdfBitmap) { pdfBitmap?.asImageBitmap() }
 
@@ -208,6 +210,28 @@ fun PaperBackgroundCanvas(
           accentLineColor = accentLineColor,
           spacingOverrideDp = gridLineSpacingDp,
         )
+      }
+      if (infiniteTileGuide != InfiniteTileSize.NONE) {
+        val twPx = infiniteTileGuide.widthDp * scale
+        val thPx = infiniteTileGuide.heightDp * scale
+        if (twPx >= 12f && thPx >= 12f) {
+          val originX = camera.panX * density
+          val originY = camera.panY * density
+          val guideCol = Color(0xFF0284C7).copy(alpha = 0.55f)
+          val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f)
+          val minCol = floor((-originX) / twPx).toInt()
+          val maxCol = ceil((size.width - originX) / twPx).toInt()
+          val minRow = floor((-originY) / thPx).toInt()
+          val maxRow = ceil((size.height - originY) / thPx).toInt()
+          for (c in minCol..maxCol) {
+            val sx = originX + c * twPx
+            drawLine(guideCol, Offset(sx, 0f), Offset(sx, size.height), strokeWidth = 2f, pathEffect = dash)
+          }
+          for (r in minRow..maxRow) {
+            val sy = originY + r * thPx
+            drawLine(guideCol, Offset(0f, sy), Offset(size.width, sy), strokeWidth = 2f, pathEffect = dash)
+          }
+        }
       }
     } else {
       drawRect(color = deskColor)
@@ -264,6 +288,7 @@ private fun DrawScope.drawSingleSheet(
   resolveMediaFile: ((String) -> File)? = null,
   pdfOpacity: Float = 1f,
   vanishingPoints: List<NormalizedPoint> = emptyList(),
+  infiniteTileGuide: InfiniteTileSize = InfiniteTileSize.NONE,
 ) {
   val effectiveDark = if (smartInversion) {
     !(template.isDark || paperTexture == PaperTexture.CHALKBOARD)

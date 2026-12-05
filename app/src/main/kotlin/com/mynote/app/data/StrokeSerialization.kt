@@ -42,6 +42,7 @@ object StrokeSerialization {
       timestampMs = timedStroke.timestampMs,
       groupId = timedStroke.groupId,
       anchorImageId = timedStroke.anchorImageId,
+      customBrushId = timedStroke.customBrushId,
     )
   }
 
@@ -65,6 +66,7 @@ object StrokeSerialization {
         groupId = record.groupId,
         anchorImageId = record.anchorImageId,
         toolTypeOverride = record.toolType,
+        customBrushId = record.customBrushId,
       )
     } catch (_: Exception) {
       null

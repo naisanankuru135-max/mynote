@@ -347,6 +347,8 @@ private fun SingleEditorPane(
   var showTimelapseSheet by remember { mutableStateOf(false) }
   var showMoreMenuSheet by remember { mutableStateOf(false) }
   var activeV35Dialog by remember { mutableStateOf<String?>(null) }
+  var activeV40Dialog by remember { mutableStateOf<String?>(null) }
+  var pendingExportTileSize by remember { mutableStateOf(com.mynote.app.data.InfiniteTileSize.A4_PORTRAIT) }
   var activeVideoUri by remember { mutableStateOf("") }
   var activeVideoSeekMs by remember { mutableStateOf(0L) }
   var perspectiveWarpDialogOpen by remember { mutableStateOf(false) }
@@ -667,6 +669,29 @@ private fun SingleEditorPane(
     contract = ActivityResultContracts.CreateDocument("image/svg+xml"),
   ) { uri ->
     if (uri != null) context.contentResolver.openOutputStream(uri)?.let { viewModel.exportCurrentPageCleanSvg(it) }
+  }
+  val tiledPdfExportLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("application/pdf"),
+  ) { uri ->
+    if (uri != null) {
+      context.contentResolver.openOutputStream(uri)?.let {
+        viewModel.exportInfiniteTiledPdf(context, pendingExportTileSize, it)
+      }
+    }
+  }
+  val ankiApkgExportLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+  ) { uri ->
+    if (uri != null) {
+      context.contentResolver.openOutputStream(uri)?.let { viewModel.exportNotebookAnkiApkg(context, it) }
+    }
+  }
+  val editableDiagramPptxLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+  ) { uri ->
+    if (uri != null) {
+      context.contentResolver.openOutputStream(uri)?.let { viewModel.exportEditableDiagramPptx(it) }
+    }
   }
   val videoPickerLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocument(),
@@ -1200,6 +1225,12 @@ private fun SingleEditorPane(
               activeV35Dialog = "ask_latex"
             },
             onApplyLassoPerspectiveWarp = { _, _ -> perspectiveWarpDialogOpen = true },
+            onBeautifyLasso = viewModel::beautifySelectedStrokes,
+            onReflowLassoToWidth = viewModel::reflowSelectedStrokesToWidth,
+            onSearchLassoInWikipedia = viewModel::searchLassoInWikipedia,
+            onSolveLassoInStem = { viewModel.openStemSolverWithSelection { activeV40Dialog = "stem_solver" } },
+            onBeautifyDiagram = viewModel::beautifyDiagramOnCurrentPage,
+            onTapCommentThread = { viewModel.openCommentThread(it.id) },
           )
         }
 
@@ -1230,6 +1261,7 @@ private fun SingleEditorPane(
             customSectionTitles = page.customSectionTitles,
             backgroundDecors = uiState.pageObjects.backgroundDecors,
             resolveMediaFile = { fn -> repository.resolveMediaFile(notebookId, fn) },
+            infiniteTileGuide = page.infiniteTileGuide,
           )
           UnderInkObjectsLayer(
             objects = uiState.pageObjects,
@@ -1239,6 +1271,7 @@ private fun SingleEditorPane(
             resolveFontFile = { fn -> File(repository.getFontDir(), fn) },
             showTranslationOverlay = uiState.showTranslationOverlay,
             hideAllAnnotations = uiState.hideAllAnnotations,
+            scaleConfig = page.scaleConfig,
           )
           DrawingSurface(
             layers = layerRenderList,
@@ -1295,6 +1328,9 @@ private fun SingleEditorPane(
           onMouseWheelZoom = viewModel::handleMouseWheelZoom,
           activeShapeGuide = uiState.activeShapeGuide,
           onTapFloodFill = viewModel::floodFillAtWorldPoint,
+          customBrushes = uiState.settings.customBrushes,
+          onNudgeDrag = viewModel::nudgeStrokesAt,
+          onNudgeEnd = viewModel::commitNudge,
           )
           renderObjectsOverlay(page, uiState.pageObjects, uiState.camera, true)
         }
@@ -1719,6 +1755,7 @@ private fun SingleEditorPane(
               resolveFontFile = { fn -> File(repository.getFontDir(), fn) },
               showTranslationOverlay = uiState.showTranslationOverlay,
               hideAllAnnotations = uiState.hideAllAnnotations,
+              scaleConfig = stripPage.scaleConfig,
             )
           }
         }
@@ -1777,6 +1814,9 @@ private fun SingleEditorPane(
           onMouseWheelZoom = viewModel::handleMouseWheelZoom,
           activeShapeGuide = uiState.activeShapeGuide,
           onTapFloodFill = viewModel::floodFillAtWorldPoint,
+          customBrushes = uiState.settings.customBrushes,
+          onNudgeDrag = viewModel::nudgeStrokesAt,
+          onNudgeEnd = viewModel::commitNudge,
         )
         uiState.visibleStripRange.forEach { idx ->
           val stripPage = uiState.pages.getOrNull(idx) ?: return@forEach
@@ -2343,6 +2383,7 @@ private fun SingleEditorPane(
             recentColors = uiState.settings.recentPenColors,
             selectedColorHex = uiState.currentSlot.colorHex,
             isPenToolActive = uiState.activeTool == EditorTool.PEN,
+            einkColorLabels = uiState.settings.einkModeEnabled,
             onColorClick = { clickedHex ->
               val isSameActiveColor = uiState.activeTool == EditorTool.PEN &&
                 (uiState.currentSlot.colorHex and 0xFFFFFFL) == (clickedHex and 0xFFFFFFL)
@@ -2575,6 +2616,20 @@ private fun SingleEditorPane(
           modifier = Modifier
             .align(Alignment.CenterEnd)
             .widthIn(min = 300.dp, max = 420.dp)
+            .navigationBarsPadding(),
+        )
+      }
+
+      // 8a-2. C-36: Dedicated Non-Modal Wikipedia Sidebar
+      if (uiState.showWikipediaSidebar) {
+        WikipediaSidebarPanel(
+          initialQuery = uiState.wikipediaInitialQuery,
+          onInsertCitedText = viewModel::insertWikipediaCitedText,
+          onInsertCitedImage = viewModel::insertWikipediaCitedImageBytes,
+          onClose = viewModel::closeWikipediaSidebar,
+          modifier = Modifier
+            .align(Alignment.CenterEnd)
+            .statusBarsPadding()
             .navigationBarsPadding(),
         )
       }
@@ -3168,6 +3223,17 @@ private fun SingleEditorPane(
             activeV35Dialog = "calendar"
           }
           "video" -> activeV35Dialog = "video"
+          "brush_studio" -> activeV40Dialog = "brush_studio"
+          "cad_scale" -> activeV40Dialog = "cad_scale"
+          "stem_solver" -> viewModel.openStemSolverWithSelection { activeV40Dialog = "stem_solver" }
+          "diagram_pptx" -> {
+            viewModel.beautifyDiagramOnCurrentPage()
+            editableDiagramPptxLauncher.launch("${meta.title}_diagram.pptx")
+          }
+          "tile_anki" -> activeV40Dialog = "tile_anki"
+          "collab_mirror" -> activeV40Dialog = "collab_mirror"
+          "wikipedia" -> viewModel.openWikipediaSidebar()
+          "eink_toggle" -> viewModel.toggleEinkMode(!uiState.settings.einkModeEnabled)
           else -> activeV35Dialog = key
         }
       },
@@ -3299,6 +3365,7 @@ private fun SingleEditorPane(
             FilledTonalButton(onClick = { viewModel.lookupOrTranslateHighlight(hl, "DICT") }) { Text("辞書") }
             FilledTonalButton(onClick = { viewModel.lookupOrTranslateHighlight(hl, "ASK") }) { Text("AI解説") }
             FilledTonalButton(onClick = { viewModel.lookupOrTranslateHighlight(hl, "MINDMAP") }) { Text("マップへ") }
+            FilledTonalButton(onClick = { viewModel.openWikipediaSidebar(hl.extractedText.take(60)) }) { Text("Wiki") }
           }
           OutlinedButton(
             onClick = { viewModel.createReferenceLinkFromHighlightOrSelection(hl.extractedText.take(20), hl.extractedText) },
@@ -3628,6 +3695,80 @@ private fun SingleEditorPane(
         TextButton(onClick = { perspectiveWarpDialogOpen = false }) { Text("キャンセル") }
       },
     )
+  }
+
+  when (activeV40Dialog) {
+    "brush_studio" -> CustomBrushStudioDialog(
+      existingBrushes = uiState.settings.customBrushes,
+      activeBrushId = uiState.settings.activeCustomBrushId,
+      onSaveAndSelectBrush = { profile ->
+        activeV40Dialog = null
+        viewModel.saveAndSelectCustomBrush(profile)
+      },
+      onClearCustomBrush = {
+        activeV40Dialog = null
+        viewModel.clearActiveCustomBrush()
+      },
+      onImportBrushJson = { rawJson -> viewModel.importCustomBrushJson(rawJson) },
+      onDismiss = { activeV40Dialog = null },
+    )
+    "cad_scale" -> CadScaleCalibrationDialog(
+      currentScale = page.scaleConfig,
+      lastDrawnSpanDp = viewModel.computeLastDrawnSpanDp(),
+      onApplyScale = { cfg ->
+        activeV40Dialog = null
+        viewModel.updatePageScaleConfig(cfg)
+      },
+      onDismiss = { activeV40Dialog = null },
+    )
+    "stem_solver" -> StemSolverDialog(
+      initialInput = uiState.stemSolverInitialInput,
+      onInsertResultToPage = { summary, latex ->
+        activeV40Dialog = null
+        viewModel.insertStemResultToPage(summary, latex)
+      },
+      onDismiss = { activeV40Dialog = null },
+    )
+    "tile_anki" -> InfiniteTilingAndAnkiDialog(
+      currentTileGuide = page.infiniteTileGuide,
+      onSelectTileGuide = viewModel::setInfiniteTileGuide,
+      onExportTiledPdf = { tileSize ->
+        pendingExportTileSize = tileSize
+        activeV40Dialog = null
+        tiledPdfExportLauncher.launch("${meta.title}_tiled.pdf")
+      },
+      onExportAnkiApkg = {
+        activeV40Dialog = null
+        ankiApkgExportLauncher.launch("${meta.title}.apkg")
+      },
+      onDismiss = { activeV40Dialog = null },
+    )
+    "collab_mirror" -> CollabAndMirrorDialog(
+      isServerRunning = uiState.isMirrorServerRunning,
+      serverUrl = uiState.mirrorServerUrl,
+      einkEnabled = uiState.settings.einkModeEnabled,
+      shareConfig = uiState.activeShareLink,
+      comments = uiState.pageObjects.comments,
+      onToggleEinkMode = viewModel::toggleEinkMode,
+      onToggleServer = viewModel::toggleMirrorServer,
+      onCreateShareLink = viewModel::createCollabShareLink,
+      onAddComment = { text -> viewModel.addPageComment(text) },
+      onToggleResolveComment = viewModel::toggleResolveComment,
+      onDismiss = { activeV40Dialog = null },
+    )
+  }
+
+  uiState.activeCommentThreadId?.let { tid ->
+    val thread = uiState.pageObjects.comments.firstOrNull { it.id == tid }
+    if (thread != null) {
+      PageCommentThreadDialog(
+        thread = thread,
+        onAddReply = viewModel::replyPageComment,
+        onToggleResolve = viewModel::toggleResolveComment,
+        onDeleteThread = viewModel::deleteCommentThread,
+        onDismiss = { viewModel.openCommentThread(null) },
+      )
+    }
   }
 }
 
@@ -4011,6 +4152,7 @@ private fun EditorToolBar(
       ToolChip(activeTool == EditorTool.PDF_TEXT_EDIT, Icons.Default.TextFields, "PDF文字", showLabels) { onSelectTool(EditorTool.PDF_TEXT_EDIT) }
     }
     ToolChip(activeTool == EditorTool.FILL_REGION, Icons.Default.FormatColorFill, "塗り潰し", showLabels) { onSelectTool(EditorTool.FILL_REGION) }
+    ToolChip(activeTool == EditorTool.NUDGE, Icons.Default.Gesture, "押し曲げ", showLabels) { onSelectTool(EditorTool.NUDGE) }
     ToolChip(activeTool == EditorTool.PAN, Icons.Default.PanTool, "移動", showLabels) { onSelectTool(EditorTool.PAN) }
 
     if (activeLayerLocked) {
@@ -4067,6 +4209,7 @@ private fun ColorPalettePill(
   recentColors: List<Long>,
   selectedColorHex: Long,
   isPenToolActive: Boolean,
+  einkColorLabels: Boolean = false,
   onColorClick: (Long) -> Unit,
   onOpenMoreColors: () -> Unit,
 ) {
@@ -4102,12 +4245,23 @@ private fun ColorPalettePill(
             .padding(3.dp),
         ) {
           Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
               .fillMaxSize()
               .clip(CircleShape)
               .background(Color(hex))
               .border(1.dp, Color.Gray.copy(alpha = 0.45f), CircleShape),
-          )
+          ) {
+            if (einkColorLabels) {
+              val isDarkCircle = Color(hex).let { (0.299f * it.red + 0.587f * it.green + 0.114f * it.blue) < 0.5f }
+              Text(
+                text = com.mynote.app.ui.theme.einkColorDisplayName(hex),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isDarkCircle) Color.White else Color.Black,
+                fontWeight = FontWeight.Bold,
+              )
+            }
+          }
         }
       }
 
