@@ -1347,6 +1347,21 @@ class EditorViewModel(
     val layerId = layer.id
     val currentVec = MutableVec(screenX, screenY)
     val prev = secondaryErasePrevPoint
+    val effFilter = state.eraserFilter
+    if (effFilter == EraserFilter.ALL || effFilter == EraserFilter.SHAPES_ONLY) {
+      val curObjs = if (state.currentPage?.id == pageId) state.pageObjects else state.stripPageObjects[pageId] ?: PageObjects()
+      if (curObjs.fillRegions.isNotEmpty()) {
+        val wp = paneCamera.screenToWorldPoint(Offset(screenX, screenY), density)
+        val hitIds = curObjs.fillRegions.filter { region ->
+          region.points.size >= 3 && StrokeTransform.isPointInPolygon(wp.x, wp.y, region.points.map { it.x to it.y })
+        }.map { it.id }.toSet()
+        if (hitIds.isNotEmpty()) {
+          mutatePageObjectsForPage(targetPageIndex, persist = true) { objs ->
+            objs.copy(fillRegions = objs.fillRegions.filterNot { it.id in hitIds })
+          }
+        }
+      }
+    }
     if (prev == null) {
       secondaryErasePageId = pageId
       secondaryEraseLayerId = layerId
@@ -1370,7 +1385,6 @@ class EditorViewModel(
     } else eraserPaddingPx
     val eraserBox = MutableParallelogram().populateFromSegmentAndPadding(segment, effectivePad)
 
-    val effFilter = state.eraserFilter
     val survivors: List<TimedStroke> = if (effFilter == EraserFilter.TAPE_ONLY || effFilter == EraserFilter.SHAPES_ONLY) {
       val worldPt = paneCamera.screenToWorldPoint(Offset(screenX, screenY), density)
       mutatePageObjectsForPage(targetPageIndex, persist = false) { objs ->
@@ -1636,6 +1650,152 @@ class EditorViewModel(
     if (objectIds.isNotEmpty()) {
       persistObjects(pageId, remainingObjects)
     }
+  }
+
+  fun updateTableCellForPage(
+    targetPageIndex: Int,
+    tableId: String,
+    row: Int,
+    col: Int,
+    value: String,
+  ) {
+    mutatePageObjectsForPage(targetPageIndex, persist = true) { objs ->
+      objs.copy(
+        tables = objs.tables.map { tbl ->
+          if (tbl.id != tableId) tbl
+          else {
+            val idx = row * tbl.cols + col
+            val updatedCells = tbl.cells.toMutableList()
+            while (updatedCells.size < tbl.rows * tbl.cols) updatedCells.add("")
+            if (idx in updatedCells.indices) updatedCells[idx] = value
+            tbl.copy(cells = updatedCells)
+          }
+        },
+      )
+    }
+  }
+
+  fun duplicateLassoSelectionForPage(
+    targetPageIndex: Int,
+    strokeIndices: Set<Int>,
+    objectIds: Set<String>,
+  ): Pair<Set<Int>, Set<String>> {
+    if (strokeIndices.isEmpty() && objectIds.isEmpty()) return emptySet<Int>() to emptySet()
+    val state = _uiState.value
+    val targetPage = state.pages.getOrNull(targetPageIndex) ?: return emptySet<Int>() to emptySet()
+    val pageId = targetPage.id
+    val layerId = targetPage.layers.firstOrNull { it.id == state.activeLayerId }?.id
+      ?: targetPage.layers.firstOrNull()?.id.orEmpty()
+    val currentStrokes = if (state.currentPage?.id == pageId) {
+      state.layerStrokes[layerId].orEmpty()
+    } else {
+      state.stripLayerStrokes[pageId]?.get(layerId).orEmpty()
+    }
+    val clones = strokeIndices.sorted().mapNotNull { currentStrokes.getOrNull(it) }
+      .map { StrokeTransform.transform(it, dx = 28f, dy = 28f) }
+    val nextStrokes = currentStrokes + clones
+    val newIndices = (currentStrokes.size until nextStrokes.size).toSet()
+
+    val currentObjects = if (state.currentPage?.id == pageId) {
+      state.pageObjects
+    } else {
+      state.stripPageObjects[pageId] ?: PageObjects()
+    }
+    val clonedIds = mutableSetOf<String>()
+    val nextObjects = if (objectIds.isEmpty()) {
+      currentObjects
+    } else {
+      val newShapes = currentObjects.shapes.filter { it.id in objectIds }.map {
+        val nid = UUID.randomUUID().toString(); clonedIds.add(nid)
+        it.copy(id = nid, x1 = it.x1 + 28f, y1 = it.y1 + 28f, x2 = it.x2 + 28f, y2 = it.y2 + 28f)
+      }
+      val newTbs = currentObjects.textBoxes.filter { it.id in objectIds }.map {
+        val nid = UUID.randomUUID().toString(); clonedIds.add(nid)
+        it.copy(id = nid, x = it.x + 28f, y = it.y + 28f)
+      }
+      val newImgs = currentObjects.images.filter { it.id in objectIds }.map {
+        val nid = UUID.randomUUID().toString(); clonedIds.add(nid)
+        it.copy(id = nid, x = it.x + 28f, y = it.y + 28f)
+      }
+      val newTbls = currentObjects.tables.filter { it.id in objectIds }.map {
+        val nid = UUID.randomUUID().toString(); clonedIds.add(nid)
+        it.copy(id = nid, x = it.x + 28f, y = it.y + 28f)
+      }
+      val newStickies = currentObjects.stickyNotes.filter { it.id in objectIds }.map {
+        val nid = UUID.randomUUID().toString(); clonedIds.add(nid)
+        it.copy(id = nid, x = it.x + 28f, y = it.y + 28f)
+      }
+      val newTapes = currentObjects.tapes.filter { it.id in objectIds }.map {
+        val nid = UUID.randomUUID().toString(); clonedIds.add(nid)
+        it.copy(id = nid, x = it.x + 28f, y = it.y + 28f)
+      }
+      currentObjects.copy(
+        shapes = currentObjects.shapes + newShapes,
+        textBoxes = currentObjects.textBoxes + newTbs,
+        images = currentObjects.images + newImgs,
+        tables = currentObjects.tables + newTbls,
+        stickyNotes = currentObjects.stickyNotes + newStickies,
+        tapes = currentObjects.tapes + newTapes,
+      )
+    }
+
+    _uiState.update { cur ->
+      val baseMap = if (cur.currentPage?.id == pageId) cur.layerStrokes else cur.stripLayerStrokes[pageId].orEmpty()
+      val nextMap = if (layerId.isNotEmpty()) baseMap + (layerId to nextStrokes) else baseMap
+      cur.copy(
+        layerStrokes = if (cur.currentPage?.id == pageId) nextMap else cur.layerStrokes,
+        stripLayerStrokes = cur.stripLayerStrokes + (pageId to nextMap),
+        pageObjects = if (cur.currentPage?.id == pageId) nextObjects else cur.pageObjects,
+        stripPageObjects = cur.stripPageObjects + (pageId to nextObjects),
+      )
+    }
+    if (layerId.isNotEmpty() && clones.isNotEmpty()) {
+      persistLayer(pageId, layerId, nextStrokes)
+    }
+    if (clonedIds.isNotEmpty()) {
+      persistObjects(pageId, nextObjects)
+    }
+    return newIndices to clonedIds
+  }
+
+  fun floodFillAtWorldPointForPage(targetPageIndex: Int, worldPos: Offset) {
+    val st = _uiState.value
+    val targetPage = st.pages.getOrNull(targetPageIndex) ?: return
+    val objs = if (st.currentPage?.id == targetPage.id) st.pageObjects else st.stripPageObjects[targetPage.id] ?: PageObjects()
+    val allStrokes = if (st.currentPage?.id == targetPage.id) {
+      st.layerStrokes.values.flatten()
+    } else {
+      st.stripLayerStrokes[targetPage.id]?.values?.flatten().orEmpty()
+    }
+    val region = ClosedRegionFiller.buildFillRegionAtPoint(
+      tapWorldDp = worldPos,
+      shapes = objs.shapes,
+      strokes = allStrokes,
+      fillColorHex = st.currentSlot.colorHex,
+      gridSpacingDp = targetPage.gridLineSpacingDp,
+    )
+    if (region == null) {
+      reportStatus("閉じた図形または手書き領域の内側をタップしてください")
+      return
+    }
+    mutatePageObjectsForPage(targetPageIndex, persist = true) { cur ->
+      cur.copy(fillRegions = cur.fillRegions + region)
+    }
+    reportStatus(String.format(Locale.US, "閉領域を塗り潰しました（面積: %.2f cm²）", region.areaCm2))
+  }
+
+  fun deleteFillRegionAtWorldPointForPage(targetPageIndex: Int, worldPos: Offset): Boolean {
+    val st = _uiState.value
+    val targetPage = st.pages.getOrNull(targetPageIndex) ?: return false
+    val objs = if (st.currentPage?.id == targetPage.id) st.pageObjects else st.stripPageObjects[targetPage.id] ?: PageObjects()
+    val hit = objs.fillRegions.asReversed().firstOrNull { region ->
+      region.points.size >= 3 && StrokeTransform.isPointInPolygon(worldPos.x, worldPos.y, region.points.map { it.x to it.y })
+    } ?: return false
+    mutatePageObjectsForPage(targetPageIndex, persist = true) { cur ->
+      cur.copy(fillRegions = cur.fillRegions.filterNot { it.id == hit.id })
+    }
+    reportStatus("塗り潰しを削除しました")
+    return true
   }
 
   fun shiftVerticalSpaceForPage(
@@ -2007,6 +2167,21 @@ class EditorViewModel(
     var state = _uiState.value
     val prev = previousErasePoint
     val currentVec = MutableVec(screenX, screenY)
+    val effFilter = state.eraserFilter
+    val curPageId = state.currentPage?.id
+    if (curPageId != null && (effFilter == EraserFilter.ALL || effFilter == EraserFilter.SHAPES_ONLY) && state.pageObjects.fillRegions.isNotEmpty()) {
+      val pageCamForFill = VerticalStripLayout.pageCameraFor(state.camera, stripOffsetYDp(state), density)
+      val wp = pageCamForFill.screenToWorldPoint(Offset(screenX, screenY), density)
+      val hitIds = state.pageObjects.fillRegions.filter { region ->
+        region.points.size >= 3 && StrokeTransform.isPointInPolygon(wp.x, wp.y, region.points.map { it.x to it.y })
+      }.map { it.id }.toSet()
+      if (hitIds.isNotEmpty()) {
+        pushCurrentPageSnapshot()
+        updateAndPersistObjects(curPageId, state.pageObjects.copy(fillRegions = state.pageObjects.fillRegions.filterNot { it.id in hitIds }))
+        state = _uiState.value
+      }
+    }
+
     if (prev == null) {
       if (isVerticalStrip(state)) {
         val worldPt = state.camera.screenToWorldPoint(Offset(screenX, screenY), density)
@@ -2035,7 +2210,6 @@ class EditorViewModel(
     } else eraserPaddingPx
     val eraserBox = MutableParallelogram().populateFromSegmentAndPadding(segment, effectivePad)
 
-    val effFilter = state.eraserFilter
     if (effFilter == EraserFilter.TAPE_ONLY || effFilter == EraserFilter.SHAPES_ONLY) {
       val worldPt = pageCam.screenToWorldPoint(Offset(screenX, screenY), density)
       val nextObjs = when (effFilter) {
@@ -7959,6 +8133,35 @@ class EditorViewModel(
     pushCurrentPageSnapshot()
     updateAndPersistObjects(page.id, st.pageObjects.copy(fillRegions = st.pageObjects.fillRegions + region))
     reportStatus(String.format(Locale.US, "閉領域を塗り潰しました（面積: %.2f cm²）", region.areaCm2))
+  }
+
+  fun deleteFillRegion(regionId: String) {
+    val st = _uiState.value
+    val pageId = st.currentPage?.id ?: return
+    val next = st.pageObjects.fillRegions.filterNot { it.id == regionId }
+    if (next.size == st.pageObjects.fillRegions.size) return
+    pushCurrentPageSnapshot()
+    updateAndPersistObjects(pageId, st.pageObjects.copy(fillRegions = next))
+    reportStatus("塗り潰しを削除しました")
+  }
+
+  fun deleteFillRegionAtWorldPoint(worldPos: Offset): Boolean {
+    val st = _uiState.value
+    val hit = st.pageObjects.fillRegions.asReversed().firstOrNull { region ->
+      region.points.size >= 3 && StrokeTransform.isPointInPolygon(worldPos.x, worldPos.y, region.points.map { it.x to it.y })
+    } ?: return false
+    deleteFillRegion(hit.id)
+    return true
+  }
+
+  fun deleteReferenceLink(linkId: String) {
+    val st = _uiState.value
+    val pageId = st.currentPage?.id ?: return
+    val next = st.pageObjects.referenceLinks.filterNot { it.id == linkId }
+    if (next.size == st.pageObjects.referenceLinks.size) return
+    pushCurrentPageSnapshot()
+    updateAndPersistObjects(pageId, st.pageObjects.copy(referenceLinks = next))
+    reportStatus("PDF 参照リンクを削除しました")
   }
 
   fun handleMouseWheelScroll(deltaY: Float) {

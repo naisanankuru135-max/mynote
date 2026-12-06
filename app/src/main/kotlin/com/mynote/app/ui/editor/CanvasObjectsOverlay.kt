@@ -2,9 +2,11 @@ package com.mynote.app.ui.editor
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -262,6 +264,8 @@ fun CanvasObjectsOverlay(
   onSolveLassoInStem: () -> Unit = {},
   onBeautifyDiagram: () -> Unit = {},
   onTapCommentThread: (com.mynote.app.data.PageCommentThread) -> Unit = {},
+  onDeleteFillRegion: (String) -> Unit = {},
+  onDeleteReferenceLink: (String) -> Unit = {},
 ) {
   @Suppress("UNUSED_EXPRESSION")
   resolveMediaFile
@@ -354,12 +358,13 @@ fun CanvasObjectsOverlay(
         val touchSlop = viewConfiguration.touchSlop
         awaitEachGesture {
           val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+          val allowStylusSelect = currentActiveTool == EditorTool.PAN || currentActiveTool == EditorTool.LASSO
           if (currentIsReadingMode ||
             currentEditLayerMode != EditorEditLayerMode.CONTENT ||
             currentActiveTool == EditorTool.ERASER ||
             currentSelectedId != null ||
-            down.type == PointerType.Stylus ||
-            down.type == PointerType.Eraser
+            down.type == PointerType.Eraser ||
+            (down.type == PointerType.Stylus && !allowStylusSelect)
           ) {
             return@awaitEachGesture
           }
@@ -373,6 +378,7 @@ fun CanvasObjectsOverlay(
             tool == EditorTool.LASSO ||
             tool == EditorTool.SHAPE ||
             tool == EditorTool.TAPE
+          val expectedType = down.type
           var movedDist = 0f
           var longPressed = false
           var dragging = false
@@ -381,12 +387,12 @@ fun CanvasObjectsOverlay(
             while (true) {
               val ev = awaitPointerEvent(PointerEventPass.Initial)
               val pressed = ev.changes.filter { it.pressed }
-              if (pressed.size >= 2 || pressed.any { it.type != PointerType.Touch }) {
+              if (pressed.size >= 2 || pressed.any { it.type != expectedType }) {
                 return@withTimeoutOrNull true
               }
               val main = ev.changes.firstOrNull { it.id == down.id } ?: ev.changes.firstOrNull()
               if (main == null || !main.pressed) {
-                // Quick tap released before 250ms
+                // Quick tap released before 250ms (Touch or Stylus in PAN/LASSO)
                 if (isDirectSelectTool && movedDist < touchSlop &&
                   hit.kind != CanvasObjectKind.TAPE &&
                   hit.kind != CanvasObjectKind.STICKY_NOTE
@@ -399,38 +405,47 @@ fun CanvasObjectsOverlay(
               val d = main.positionChange()
               movedDist += hypot(d.x, d.y)
               if (movedDist >= touchSlop) {
-                // Moved before 250ms -> let DrawingSurface pan/draw cleanly
+                if (tool == EditorTool.PAN && expectedType == PointerType.Stylus) {
+                  // Stylus drag on an object in PAN mode immediately selects & moves it
+                  main.consume()
+                  currentOnSelectObject(hit.id)
+                  longPressed = true
+                }
                 return@withTimeoutOrNull true
               }
             }
           }
 
           if (timedOut == null) {
-            val stillSingleTouch = currentEvent.changes.any {
-              it.id == down.id && it.pressed && it.type == PointerType.Touch
+            val stillSingle = currentEvent.changes.any {
+              it.id == down.id && it.pressed && it.type == expectedType
             } && currentEvent.changes.count { it.pressed } == 1
-            if (stillSingleTouch) {
+            if (stillSingle) {
               longPressed = true
+              currentEvent.changes.firstOrNull { it.id == down.id }?.consume()
               currentHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
               currentOnLongPressSelect(hit.id)
             }
           }
 
           if (longPressed) {
-            while (true) {
-              val ev = awaitPointerEvent(PointerEventPass.Initial)
-              val main = ev.changes.firstOrNull { it.id == down.id } ?: ev.changes.firstOrNull()
-              if (main == null || !main.pressed || ev.changes.count { it.pressed } >= 2) {
-                if (dragging) currentOnCommitMove()
-                break
+            try {
+              while (true) {
+                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                val main = ev.changes.firstOrNull { it.id == down.id } ?: ev.changes.firstOrNull()
+                if (main == null || !main.pressed || ev.changes.count { it.pressed } >= 2) {
+                  break
+                }
+                main.consume()
+                val d = main.positionChange()
+                if (d != Offset.Zero) {
+                  dragging = true
+                  val s = currentScale.coerceAtLeast(0.1f)
+                  currentDispatchMove(hit.kind, hit.id, d.x / s, d.y / s)
+                }
               }
-              val d = main.positionChange()
-              if (d != Offset.Zero) {
-                dragging = true
-                val s = currentScale.coerceAtLeast(0.1f)
-                currentDispatchMove(hit.kind, hit.id, d.x / s, d.y / s)
-              }
-              main.consume()
+            } finally {
+              if (dragging) currentOnCommitMove()
             }
           }
         }
@@ -651,19 +666,30 @@ fun CanvasObjectsOverlay(
       }
 
       if (objects.referenceLinks.isNotEmpty() && !isReadingMode) {
+        @OptIn(ExperimentalFoundationApi::class)
         Column(
           verticalArrangement = Arrangement.spacedBy(4.dp),
           modifier = Modifier.align(Alignment.TopEnd).padding(top = 72.dp, end = 10.dp),
         ) {
           objects.referenceLinks.take(4).forEach { refLink ->
+            val eraserMode = activeTool == EditorTool.ERASER
             Surface(
-              onClick = { onTapReferenceLink(refLink) },
               shape = RoundedCornerShape(12.dp),
-              color = Color(0xFF1E3A8A).copy(alpha = 0.88f),
+              color = if (eraserMode) MaterialTheme.colorScheme.error.copy(alpha = 0.92f) else Color(0xFF1E3A8A).copy(alpha = 0.88f),
               shadowElevation = 3.dp,
+              modifier = Modifier.combinedClickable(
+                onClick = {
+                  if (eraserMode) onDeleteReferenceLink(refLink.id)
+                  else onTapReferenceLink(refLink)
+                },
+                onLongClick = {
+                  haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                  onDeleteReferenceLink(refLink.id)
+                },
+              ),
             ) {
               Text(
-                text = "参照: p.${refLink.sourcePageIndex + 1} ${refLink.label.take(14)}",
+                text = if (eraserMode) "✕ 参照: p.${refLink.sourcePageIndex + 1} ${refLink.label.take(12)}" else "参照: p.${refLink.sourcePageIndex + 1} ${refLink.label.take(14)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -794,6 +820,19 @@ fun CanvasObjectsOverlay(
           onClick = { onDeleteTextBox(tb.id) },
         )
       }
+      objects.fillRegions.forEach { region ->
+        if (region.points.isNotEmpty()) {
+          val cx = region.points.map { it.x }.average().toFloat()
+          val cy = region.points.map { it.y }.average().toFloat()
+          val center = camera.worldToScreenPoint(Offset(cx, cy), density)
+          DeleteHandleChip(
+            screenCenter = center,
+            density = density,
+            contentDescription = "塗り潰し削除",
+            onClick = { onDeleteFillRegion(region.id) },
+          )
+        }
+      }
     } else if (!isReadingMode && (allowObjectEdit || selectedObjectId != null)) {
       objects.shapes
         .filter { it.type == ShapeType.POLYGON && it.points.size >= 3 && (allowObjectEdit || it.id == selectedObjectId) }
@@ -857,6 +896,9 @@ fun CanvasObjectsOverlay(
           onFlipVertical = { k, id -> onFlipObject(k, id, false) },
           onOpenAlignSheet = onOpenAlignSheet,
           onGroupObject = onGroupObject,
+          containerWidthPx = constraints.maxWidth.toFloat(),
+          containerHeightPx = constraints.maxHeight.toFloat(),
+          maxBarWidthDp = maxWidth,
         )
       }
     }

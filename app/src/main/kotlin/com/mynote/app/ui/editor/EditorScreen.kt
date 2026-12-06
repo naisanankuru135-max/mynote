@@ -419,6 +419,7 @@ private fun SingleEditorPane(
   var editingTextBox by remember { mutableStateOf<TextBoxItem?>(null) }
   var editingStickyNote by remember { mutableStateOf<StickyNoteItem?>(null) }
   var editingTableCell by remember { mutableStateOf<Triple<String, Int, Int>?>(null) }
+  var editingObjectPageIndex by remember { mutableStateOf<Int?>(null) }
   var editingShapeLabel by remember { mutableStateOf<ShapeItem?>(null) }
   var editingTapeLabel by remember { mutableStateOf<TapeItem?>(null) }
   var isSpeechPermissionPending by remember { mutableStateOf(false) }
@@ -1109,14 +1110,14 @@ private fun SingleEditorPane(
             onDeleteImage = viewModel::deleteImage,
             onMoveTextBox = viewModel::moveTextBox,
             onMoveTextBoxEnd = viewModel::commitObjectMove,
-            onEditTextBox = { editingTextBox = it },
+            onEditTextBox = { editingObjectPageIndex = null; editingTextBox = it },
             onMoveStickyNote = viewModel::moveStickyNote,
             onMoveStickyNoteEnd = viewModel::commitObjectMove,
             onToggleStickyExpand = viewModel::toggleStickyExpand,
-            onEditStickyNote = { editingStickyNote = it },
+            onEditStickyNote = { editingObjectPageIndex = null; editingStickyNote = it },
             onMoveTable = viewModel::moveTable,
             onMoveTableEnd = viewModel::commitObjectMove,
-            onEditTableCell = { tblId, r, c -> editingTableCell = Triple(tblId, r, c) },
+            onEditTableCell = { tblId, r, c -> editingObjectPageIndex = null; editingTableCell = Triple(tblId, r, c) },
             onDeleteTable = viewModel::deleteTable,
             onDeleteShape = viewModel::deleteShape,
             onMovePolygonVertex = viewModel::movePolygonVertex,
@@ -1233,6 +1234,8 @@ private fun SingleEditorPane(
             onSolveLassoInStem = { viewModel.openStemSolverWithSelection { activeV40Dialog = "stem_solver" } },
             onBeautifyDiagram = viewModel::beautifyDiagramOnCurrentPage,
             onTapCommentThread = { viewModel.openCommentThread(it.id) },
+            onDeleteFillRegion = viewModel::deleteFillRegion,
+            onDeleteReferenceLink = viewModel::deleteReferenceLink,
           )
         }
 
@@ -1333,6 +1336,7 @@ private fun SingleEditorPane(
           onMouseWheelZoom = viewModel::handleMouseWheelZoom,
           activeShapeGuide = uiState.activeShapeGuide,
           onTapFloodFill = viewModel::floodFillAtWorldPoint,
+          onLongPressFloodFill = { viewModel.deleteFillRegionAtWorldPoint(it) },
           customBrushes = uiState.settings.customBrushes,
           onNudgeDrag = viewModel::nudgeStrokesAt,
           onNudgeEnd = viewModel::commitNudge,
@@ -1424,6 +1428,12 @@ private fun SingleEditorPane(
                   onShiftVerticalSpace = { sy, dy -> viewModel.shiftVerticalSpaceForPage(cmpIdx, sy, dy) },
                   onTwoFingerTap = viewModel::undo,
                   onThreeFingerTap = viewModel::redo,
+                  onEditTextBox = { editingObjectPageIndex = cmpIdx; editingTextBox = it },
+                  onEditStickyNote = { editingObjectPageIndex = cmpIdx; editingStickyNote = it },
+                  onEditTableCell = { tblId, r, c -> editingObjectPageIndex = cmpIdx; editingTableCell = Triple(tblId, r, c) },
+                  onDuplicateLasso = { stIdx, objIds -> viewModel.duplicateLassoSelectionForPage(cmpIdx, stIdx, objIds) },
+                  onTapFloodFill = { wp -> viewModel.floodFillAtWorldPointForPage(cmpIdx, wp) },
+                  onLongPressFloodFill = { wp -> viewModel.deleteFillRegionAtWorldPointForPage(cmpIdx, wp) },
                 )
                 Box(modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)) { compareBar() }
               }
@@ -1479,6 +1489,12 @@ private fun SingleEditorPane(
                   onShiftVerticalSpace = { sy, dy -> viewModel.shiftVerticalSpaceForPage(cmpIdx, sy, dy) },
                   onTwoFingerTap = viewModel::undo,
                   onThreeFingerTap = viewModel::redo,
+                  onEditTextBox = { editingObjectPageIndex = cmpIdx; editingTextBox = it },
+                  onEditStickyNote = { editingObjectPageIndex = cmpIdx; editingStickyNote = it },
+                  onEditTableCell = { tblId, r, c -> editingObjectPageIndex = cmpIdx; editingTableCell = Triple(tblId, r, c) },
+                  onDuplicateLasso = { stIdx, objIds -> viewModel.duplicateLassoSelectionForPage(cmpIdx, stIdx, objIds) },
+                  onTapFloodFill = { wp -> viewModel.floodFillAtWorldPointForPage(cmpIdx, wp) },
+                  onLongPressFloodFill = { wp -> viewModel.deleteFillRegionAtWorldPointForPage(cmpIdx, wp) },
                 )
                 Box(modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)) { compareBar() }
               }
@@ -1730,6 +1746,12 @@ private fun SingleEditorPane(
                 onShiftVerticalSpace = { sy, dy -> viewModel.shiftVerticalSpaceForPage(nextIdx, sy, dy) },
                 onTwoFingerTap = viewModel::undo,
                 onThreeFingerTap = viewModel::redo,
+                onEditTextBox = { editingObjectPageIndex = nextIdx; editingTextBox = it },
+                onEditStickyNote = { editingObjectPageIndex = nextIdx; editingStickyNote = it },
+                onEditTableCell = { tblId, r, c -> editingObjectPageIndex = nextIdx; editingTableCell = Triple(tblId, r, c) },
+                onDuplicateLasso = { stIdx, objIds -> viewModel.duplicateLassoSelectionForPage(nextIdx, stIdx, objIds) },
+                onTapFloodFill = { wp -> viewModel.floodFillAtWorldPointForPage(nextIdx, wp) },
+                onLongPressFloodFill = { wp -> viewModel.deleteFillRegionAtWorldPointForPage(nextIdx, wp) },
               )
             }
           }
@@ -1822,6 +1844,7 @@ private fun SingleEditorPane(
           onMouseWheelZoom = viewModel::handleMouseWheelZoom,
           activeShapeGuide = uiState.activeShapeGuide,
           onTapFloodFill = viewModel::floodFillAtWorldPoint,
+          onLongPressFloodFill = { viewModel.deleteFillRegionAtWorldPoint(it) },
           customBrushes = uiState.settings.customBrushes,
           onNudgeDrag = viewModel::nudgeStrokesAt,
           onNudgeEnd = viewModel::commitNudge,
@@ -3261,55 +3284,108 @@ private fun SingleEditorPane(
   }
 
   editingTextBox?.let { tb ->
+    val targetPageIdx = editingObjectPageIndex
     EditTextBoxDialog(
       item = tb,
       availableFonts = uiState.availableFonts,
-      onDismiss = { editingTextBox = null },
-      onSave = {
+      onDismiss = { editingTextBox = null; editingObjectPageIndex = null },
+      onSave = { updated ->
         editingTextBox = null
-        viewModel.updateTextBox(it)
+        editingObjectPageIndex = null
+        if (targetPageIdx != null) {
+          viewModel.mutatePageObjectsForPage(targetPageIdx, persist = true) { objs ->
+            objs.copy(textBoxes = objs.textBoxes.map { if (it.id == updated.id) updated else it })
+          }
+        } else {
+          viewModel.updateTextBox(updated)
+        }
       },
       onDelete = {
         editingTextBox = null
-        viewModel.deleteTextBox(tb.id)
+        editingObjectPageIndex = null
+        if (targetPageIdx != null) {
+          viewModel.mutatePageObjectsForPage(targetPageIdx, persist = true) { objs ->
+            objs.copy(textBoxes = objs.textBoxes.filterNot { it.id == tb.id })
+          }
+        } else {
+          viewModel.deleteTextBox(tb.id)
+        }
       },
       onSaveAsDefaultStyle = viewModel::saveTextBoxAsDefaultStyle,
     )
   }
 
   editingStickyNote?.let { sn ->
+    val targetPageIdx = editingObjectPageIndex
     EditStickyNoteDialog(
       item = sn,
-      onDismiss = { editingStickyNote = null },
-      onSave = {
+      onDismiss = { editingStickyNote = null; editingObjectPageIndex = null },
+      onSave = { updated ->
         editingStickyNote = null
-        viewModel.updateStickyNote(it)
+        editingObjectPageIndex = null
+        if (targetPageIdx != null) {
+          viewModel.mutatePageObjectsForPage(targetPageIdx, persist = true) { objs ->
+            objs.copy(stickyNotes = objs.stickyNotes.map { if (it.id == updated.id) updated else it })
+          }
+        } else {
+          viewModel.updateStickyNote(updated)
+        }
       },
       onDelete = {
         editingStickyNote = null
-        viewModel.deleteStickyNote(sn.id)
+        editingObjectPageIndex = null
+        if (targetPageIdx != null) {
+          viewModel.mutatePageObjectsForPage(targetPageIdx, persist = true) { objs ->
+            objs.copy(stickyNotes = objs.stickyNotes.filterNot { it.id == sn.id })
+          }
+        } else {
+          viewModel.deleteStickyNote(sn.id)
+        }
       },
     )
   }
 
   editingTableCell?.let { (tblId, r, c) ->
-    val tblObj = uiState.pageObjects.tables.firstOrNull { it.id == tblId }
+    val targetPageIdx = editingObjectPageIndex
+    val tblObjects = if (targetPageIdx != null) {
+      val tp = uiState.pages.getOrNull(targetPageIdx)
+      if (tp != null && tp.id == uiState.currentPage?.id) uiState.pageObjects
+      else if (tp != null) uiState.stripPageObjects[tp.id] ?: PageObjects()
+      else uiState.pageObjects
+    } else {
+      uiState.pageObjects
+    }
+    val tblObj = tblObjects.tables.firstOrNull { it.id == tblId }
     val currentVal = tblObj?.let { it.cells.getOrNull(r * it.cols + c) }.orEmpty()
     EditTableCellDialog(
       initialValue = currentVal,
       row = r,
       col = c,
-      onDismiss = { editingTableCell = null },
+      onDismiss = { editingTableCell = null; editingObjectPageIndex = null },
       onSave = { newVal ->
         editingTableCell = null
-        viewModel.updateTableCell(tblId, r, c, newVal)
+        editingObjectPageIndex = null
+        if (targetPageIdx != null) {
+          viewModel.updateTableCellForPage(targetPageIdx, tblId, r, c, newVal)
+        } else {
+          viewModel.updateTableCell(tblId, r, c, newVal)
+        }
       },
       onSaveAndNext = if (tblObj != null && (r < tblObj.rows - 1 || c < tblObj.cols - 1)) {
         { newVal ->
-          viewModel.updateTableCell(tblId, r, c, newVal)
+          if (targetPageIdx != null) {
+            viewModel.updateTableCellForPage(targetPageIdx, tblId, r, c, newVal)
+          } else {
+            viewModel.updateTableCell(tblId, r, c, newVal)
+          }
           val nextC = if (c + 1 < tblObj.cols) c + 1 else 0
           val nextR = if (c + 1 < tblObj.cols) r else r + 1
-          editingTableCell = if (nextR < tblObj.rows) Triple(tblId, nextR, nextC) else null
+          if (nextR < tblObj.rows) {
+            editingTableCell = Triple(tblId, nextR, nextC)
+          } else {
+            editingTableCell = null
+            editingObjectPageIndex = null
+          }
         }
       } else null,
     )
@@ -4626,6 +4702,12 @@ private fun SecondaryPageInteractivePane(
   onShiftVerticalSpace: (Float, Float) -> Unit,
   onTwoFingerTap: () -> Unit,
   onThreeFingerTap: () -> Unit,
+  onEditTextBox: (TextBoxItem) -> Unit,
+  onEditStickyNote: (StickyNoteItem) -> Unit,
+  onEditTableCell: (String, Int, Int) -> Unit,
+  onDuplicateLasso: (Set<Int>, Set<String>) -> Pair<Set<Int>, Set<String>>,
+  onTapFloodFill: (Offset) -> Unit,
+  onLongPressFloodFill: (Offset) -> Unit,
 ) {
   val density = LocalDensity.current.density
   var paneSize by remember { mutableStateOf(IntSize.Zero) }
@@ -4886,7 +4968,14 @@ private fun SecondaryPageInteractivePane(
       onTwoFingerTap = onTwoFingerTap,
       onThreeFingerTap = onThreeFingerTap,
       strokeRenderGeneration = strokeRenderGeneration,
-      onPointerDownOnCanvas = { localSelectedObjectId = null },
+      onTapFloodFill = onTapFloodFill,
+      onLongPressFloodFill = onLongPressFloodFill,
+      onPointerDownOnCanvas = {
+        localSelectedObjectId = null
+        localSelectedStrokeIndices = emptySet()
+        localSelectedObjIds = emptySet()
+        localSelectedBounds = null
+      },
     )
     CanvasObjectsOverlay(
       objects = pageObjects,
@@ -4920,7 +5009,7 @@ private fun SecondaryPageInteractivePane(
         }
       },
       onMoveTextBoxEnd = onCommitObjects,
-      onEditTextBox = {},
+      onEditTextBox = onEditTextBox,
       onMoveStickyNote = { id, dx, dy ->
         onMutateObjects(false) { objs ->
           objs.copy(stickyNotes = objs.stickyNotes.map { if (it.id == id) it.copy(x = it.x + dx, y = it.y + dy) else it })
@@ -4932,14 +5021,14 @@ private fun SecondaryPageInteractivePane(
           objs.copy(stickyNotes = objs.stickyNotes.map { if (it.id == id) it.copy(isExpanded = !it.isExpanded) else it })
         }
       },
-      onEditStickyNote = {},
+      onEditStickyNote = onEditStickyNote,
       onMoveTable = { id, dx, dy ->
         onMutateObjects(false) { objs ->
           objs.copy(tables = objs.tables.map { if (it.id == id) it.copy(x = it.x + dx, y = it.y + dy) else it })
         }
       },
       onMoveTableEnd = onCommitObjects,
-      onEditTableCell = { _, _, _ -> },
+      onEditTableCell = onEditTableCell,
       onDeleteTable = { id ->
         if (localSelectedObjectId == id) localSelectedObjectId = null
         onMutateObjects(true) { objs -> objs.copy(tables = objs.tables.filterNot { it.id == id }) }
@@ -4993,7 +5082,14 @@ private fun SecondaryPageInteractivePane(
         localSelectedBounds = localSelectedBounds?.translate(dx, dy)
       },
       onMoveLassoSelectionEnd = onCommitLassoMove,
-      onDuplicateLassoSelection = {},
+      onDuplicateLassoSelection = {
+        val (newSt, newObj) = onDuplicateLasso(localSelectedStrokeIndices, localSelectedObjIds)
+        if (newSt.isNotEmpty() || newObj.isNotEmpty()) {
+          localSelectedStrokeIndices = newSt
+          localSelectedObjIds = newObj
+          localSelectedBounds = localSelectedBounds?.translate(28f, 28f)
+        }
+      },
       onDeleteLassoSelection = {
         onDeleteLasso(localSelectedStrokeIndices, localSelectedObjIds)
         localSelectedStrokeIndices = emptySet()
@@ -5173,6 +5269,12 @@ private fun SecondaryPageInteractivePane(
       pageMargin = targetPage.margin,
       effectivePageWidthDp = targetPage.effectiveWidthDp,
       effectivePageHeightDp = targetPage.effectiveHeightDp,
+      onDeleteFillRegion = { regionId ->
+        onMutateObjects(true) { objs -> objs.copy(fillRegions = objs.fillRegions.filterNot { it.id == regionId }) }
+      },
+      onDeleteReferenceLink = { linkId ->
+        onMutateObjects(true) { objs -> objs.copy(referenceLinks = objs.referenceLinks.filterNot { it.id == linkId }) }
+      },
     )
     Text(
       text = "P.${targetPageIndex + 1}",

@@ -156,6 +156,7 @@ fun DrawingSurface(
   activeShapeGuide: ShapeGuideMode? = null,
   magneticSnapTarget: SnapTargetResult? = null,
   onTapFloodFill: ((worldPos: Offset) -> Unit)? = null,
+  onLongPressFloodFill: ((worldPos: Offset) -> Unit)? = null,
   customBrushes: List<com.mynote.app.data.CustomBrushProfile> = emptyList(),
   nudgeRadiusDp: Float = 36f,
   onNudgeDrag: (worldPos: Offset, deltaWorld: Offset, radiusDp: Float) -> Unit = { _, _, _ -> },
@@ -243,6 +244,7 @@ fun DrawingSurface(
   val currentOnMouseWheelScroll by rememberUpdatedState(onMouseWheelScroll)
   val currentOnMouseWheelZoom by rememberUpdatedState(onMouseWheelZoom)
   val currentOnTapFloodFill by rememberUpdatedState(onTapFloodFill)
+  val currentOnLongPressFloodFill by rememberUpdatedState(onLongPressFloodFill)
   val currentCustomBrushes by rememberUpdatedState(customBrushes)
   val currentOnNudgeDrag by rememberUpdatedState(onNudgeDrag)
   val currentOnNudgeEnd by rememberUpdatedState(onNudgeEnd)
@@ -735,9 +737,14 @@ fun DrawingSurface(
           modifier = Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
-              detectTapGestures { offset ->
-                currentOnTapFloodFill?.invoke(currentCamera.screenToWorldPoint(offset, density))
-              }
+              detectTapGestures(
+                onTap = { offset ->
+                  currentOnTapFloodFill?.invoke(currentCamera.screenToWorldPoint(offset, density))
+                },
+                onLongPress = { offset ->
+                  currentOnLongPressFloodFill?.invoke(currentCamera.screenToWorldPoint(offset, density))
+                },
+              )
             },
         )
       }
@@ -914,7 +921,7 @@ fun DrawingSurface(
                 else -> null
               }
               val activeStylusChange = physicalEraser ?: stylusPtr
-              if (stylusBtnAct != null && stylusBtnAct != StylusButtonAction.NONE && activeStylusChange != null) {
+              if (stylusBtnAct != null && stylusBtnAct != StylusButtonAction.NONE && activeStylusChange != null && !activeStylusChange.isConsumed) {
                 when (stylusBtnAct) {
                   StylusButtonAction.ERASER -> {
                     if (!erasingWithStylus) {
