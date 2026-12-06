@@ -8,10 +8,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -20,14 +22,19 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeRight
+import com.mynote.app.data.FingerTouchMode
 import com.mynote.app.data.PageObjects
 import com.mynote.app.data.TableItem
+import com.mynote.app.data.TextBoxItem
 import com.mynote.app.ui.editor.CanvasCamera
 import com.mynote.app.ui.editor.CanvasObjectsOverlay
+import com.mynote.app.ui.editor.DrawingSurface
 import com.mynote.app.ui.editor.EditorTool
 import com.mynote.app.ui.editor.EditorToolBar
+import com.mynote.app.ui.editor.LayerRenderData
 import com.mynote.app.ui.theme.MyNoteTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -53,6 +60,8 @@ class EditorUiRobolectricTest {
     onMoveTable: (String, Float, Float) -> Unit = { _, _, _ -> },
     onMoveTableEnd: () -> Unit = {},
     onDeleteTable: (String) -> Unit = {},
+    onDeleteTextBox: (String) -> Unit = {},
+    onSelectObject: (String?) -> Unit = {},
     onMoveLassoSelection: (Float, Float) -> Unit = { _, _ -> },
     onMoveLassoSelectionEnd: () -> Unit = {},
   ) {
@@ -86,6 +95,8 @@ class EditorUiRobolectricTest {
       onMoveTableEnd = onMoveTableEnd,
       onEditTableCell = { _, _, _ -> },
       onDeleteTable = onDeleteTable,
+      onDeleteTextBox = onDeleteTextBox,
+      onSelectObject = onSelectObject,
       onDeleteShape = {},
       onMoveLassoSelection = onMoveLassoSelection,
       onMoveLassoSelectionEnd = onMoveLassoSelectionEnd,
@@ -324,5 +335,219 @@ class EditorUiRobolectricTest {
       composeTestRule.waitForIdle()
       assertEquals(tool, latestTool)
     }
+  }
+
+  @Composable
+  private fun TestStackedEditorSurface(
+    objects: PageObjects,
+    selectedObjectId: String?,
+    onSelectObject: (String?) -> Unit,
+    onDeleteTextBox: (String) -> Unit,
+    onPointerDownOnCanvas: () -> Unit,
+    activeTool: EditorTool = EditorTool.PEN,
+  ) {
+    val camera = remember { CanvasCamera(zoom = 1f, panX = 0f, panY = 0f) }
+    val layers = remember {
+      listOf(
+        LayerRenderData(
+          id = "layer-1",
+          isVisible = true,
+          opacity = 1f,
+          isLocked = false,
+          strokes = emptyList(),
+        ),
+      )
+    }
+    Box(modifier = Modifier.fillMaxSize().testTag("test_root")) {
+      DrawingSurface(
+        layers = layers,
+        activeLayerId = "layer-1",
+        activeLayerLocked = false,
+        canvasStrokeRenderer = null,
+        currentBrush = null,
+        activeTool = activeTool,
+        camera = camera,
+        smartInversion = false,
+        stylusOnlyDrawing = true,
+        audioSyncClipRange = null,
+        audioSyncCutoffMs = null,
+        onCameraTransform = { _, _, _ -> },
+        onStrokesFinished = {},
+        onEraseStart = {},
+        onEraseDrag = { _, _ -> },
+        onEraseEnd = {},
+        onLassoStart = {},
+        onLassoDrag = {},
+        onLassoEnd = {},
+        onShapeStart = {},
+        onShapeDrag = {},
+        onShapeEnd = {},
+        onTapeStart = {},
+        onTapeDrag = {},
+        onTapeEnd = {},
+        onVerticalSpaceStart = {},
+        onVerticalSpaceDrag = {},
+        onVerticalSpaceEnd = {},
+        onLaserPoint = {},
+        onTwoFingerTap = {},
+        onThreeFingerTap = {},
+        fingerTouchMode = FingerTouchMode.PAN,
+        onPointerDownOnCanvas = onPointerDownOnCanvas,
+      )
+      TestCanvasObjectsOverlay(
+        objects = objects,
+        activeTool = activeTool,
+        selectedObjectId = selectedObjectId,
+        onDeleteTextBox = onDeleteTextBox,
+        onSelectObject = onSelectObject,
+      )
+    }
+  }
+
+  @Test
+  fun newlyInsertedTextBox_stackedOverDrawingSurface_deleteClickDeletesWithoutPrematureDismiss() {
+    var deletedTextBoxId: String? = null
+    var canvasDownCount = 0
+    var currentSelectedId: String? = "tb-1"
+
+    composeTestRule.setContent {
+      var textBoxes by remember {
+        mutableStateOf(
+          listOf(
+            TextBoxItem(
+              id = "tb-1",
+              x = 180f,
+              y = 260f,
+              widthDp = 220f,
+              text = "新規テキスト",
+            ),
+          ),
+        )
+      }
+      var selectedObjectId by remember { mutableStateOf<String?>("tb-1") }
+      MyNoteTheme {
+        TestStackedEditorSurface(
+          objects = PageObjects(textBoxes = textBoxes),
+          selectedObjectId = selectedObjectId,
+          onSelectObject = {
+            selectedObjectId = it
+            currentSelectedId = it
+          },
+          onDeleteTextBox = { id ->
+            deletedTextBoxId = id
+            textBoxes = textBoxes.filterNot { it.id == id }
+            selectedObjectId = null
+            currentSelectedId = null
+          },
+          onPointerDownOnCanvas = {
+            canvasDownCount++
+            selectedObjectId = null
+            currentSelectedId = null
+          },
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("object_selection_delete_button").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+
+    assertEquals("tb-1", deletedTextBoxId)
+    assertEquals(0, canvasDownCount)
+    assertNull(currentSelectedId)
+  }
+
+  @Test
+  fun selectedTextBox_stackedOverDrawingSurface_outsideTapDismissesSelection() {
+    var canvasDownCount = 0
+    var currentSelectedId: String? = "tb-1"
+    var densityPx = 1f
+
+    composeTestRule.setContent {
+      densityPx = LocalDensity.current.density
+      val textBoxes = remember {
+        listOf(
+          TextBoxItem(
+            id = "tb-1",
+            x = 180f,
+            y = 260f,
+            widthDp = 220f,
+            text = "新規テキスト",
+          ),
+        )
+      }
+      var selectedObjectId by remember { mutableStateOf<String?>("tb-1") }
+      MyNoteTheme {
+        TestStackedEditorSurface(
+          objects = PageObjects(textBoxes = textBoxes),
+          selectedObjectId = selectedObjectId,
+          onSelectObject = {
+            selectedObjectId = it
+            currentSelectedId = it
+          },
+          onDeleteTextBox = {},
+          onPointerDownOnCanvas = {
+            canvasDownCount++
+            selectedObjectId = null
+            currentSelectedId = null
+          },
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("test_root").performTouchInput {
+      click(Offset(40f * densityPx, 900f * densityPx))
+    }
+    composeTestRule.waitForIdle()
+
+    assertTrue("Expected outside canvas tap to trigger dismiss, canvasDownCount=$canvasDownCount", canvasDownCount >= 1)
+    assertNull(currentSelectedId)
+  }
+
+  @Test
+  fun unselectedTextBox_stackedOverDrawingSurface_panTapSelectsObject() {
+    var currentSelectedId: String? = null
+    var densityPx = 1f
+
+    composeTestRule.setContent {
+      densityPx = LocalDensity.current.density
+      val textBoxes = remember {
+        listOf(
+          TextBoxItem(
+            id = "tb-1",
+            x = 180f,
+            y = 260f,
+            widthDp = 220f,
+            text = "新規テキスト",
+          ),
+        )
+      }
+      var selectedObjectId by remember { mutableStateOf<String?>(null) }
+      MyNoteTheme {
+        TestStackedEditorSurface(
+          objects = PageObjects(textBoxes = textBoxes),
+          selectedObjectId = selectedObjectId,
+          activeTool = EditorTool.PAN,
+          onSelectObject = {
+            selectedObjectId = it
+            currentSelectedId = it
+          },
+          onDeleteTextBox = {},
+          onPointerDownOnCanvas = {
+            selectedObjectId = null
+            currentSelectedId = null
+          },
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("test_root").performTouchInput {
+      click(Offset(240f * densityPx, 280f * densityPx))
+    }
+    composeTestRule.waitForIdle()
+
+    assertEquals("tb-1", currentSelectedId)
   }
 }

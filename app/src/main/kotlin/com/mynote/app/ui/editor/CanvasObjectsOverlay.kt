@@ -351,10 +351,13 @@ fun CanvasObjectsOverlay(
 
   val currentDispatchMove by rememberUpdatedState(dispatchMove)
 
-  BoxWithConstraints(
-    modifier = modifier
+  // 0a. Background object selection / long-press-drag hit test layer emitted as an independent
+  // back sibling BEFORE BoxWithConstraints (not inside it) so foreground clicks inside BoxWithConstraints
+  // stop hit-testing immediately without leaking to DrawingSurface, while empty-canvas taps fall through
+  // this sibling cleanly into DrawingSurface underneath.
+  Box(
+    modifier = Modifier
       .fillMaxSize()
-      .clipToBounds()
       .pointerInputWithSiblingFallthrough(key1 = Unit) {
         val touchSlop = viewConfiguration.touchSlop
         awaitEachGesture {
@@ -451,6 +454,12 @@ fun CanvasObjectsOverlay(
           }
         }
       },
+  )
+
+  BoxWithConstraints(
+    modifier = modifier
+      .fillMaxSize()
+      .clipToBounds(),
   ) {
     // 0. Background Decor interactive manipulation frames (ONLY rendered when BACKGROUND mode is ON; completely locked in CONTENT mode)
     if (!isReadingMode && editLayerMode == EditorEditLayerMode.BACKGROUND) {

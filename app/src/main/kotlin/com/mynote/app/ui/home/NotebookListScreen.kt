@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -125,6 +127,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.mynote.app.ui.editor.UiBitmapCache
@@ -437,6 +440,10 @@ fun NotebookListScreen(
   }
   val activeFolder = uiState.selectedFolderId?.let { folderMap[it] }
 
+  BackHandler(enabled = uiState.isHierarchyMode && activeFolder != null) {
+    viewModel.selectFolder(activeFolder?.parentId)
+  }
+
   Scaffold(
     modifier = modifier.fillMaxSize(),
     snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -446,7 +453,7 @@ fun NotebookListScreen(
           Column {
             Text("MyNote", fontWeight = FontWeight.Bold)
             Text(
-              text = if (activeFolder != null) {
+              text = if (activeFolder != null && uiState.isHierarchyMode) {
                 "フォルダ: ${activeFolder.name}"
               } else {
                 "ローカルファースト・デジタルノート"
@@ -680,116 +687,6 @@ fun NotebookListScreen(
           }
         }
 
-        // Folder Bar / Breadcrumb Row (supports nested folders)
-        if (uiState.filter != NotebookFilter.TRASH) {
-          if (activeFolder != null) {
-            val childFolders = uiState.folders.filter { it.parentId == activeFolder.id }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-              Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
-                modifier = Modifier.fillMaxWidth(),
-              ) {
-                Row(
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  TextButton(onClick = { viewModel.selectFolder(activeFolder.parentId) }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (activeFolder.parentId != null) "上の階層" else "すべて")
-                  }
-                  Icon(
-                    imageVector = Icons.Default.FolderOpen,
-                    contentDescription = null,
-                    tint = Color(activeFolder.colorHex),
-                    modifier = Modifier.size(18.dp),
-                  )
-                  Spacer(Modifier.width(6.dp))
-                  Text(
-                    text = activeFolder.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                  )
-                  TextButton(onClick = { showCreateFolderDialog = true }) {
-                    Text("+子フォルダ", style = MaterialTheme.typography.labelSmall)
-                  }
-                  TextButton(onClick = { renameFolderTarget = activeFolder }) {
-                    Text("名前変更", style = MaterialTheme.typography.labelSmall)
-                  }
-                }
-              }
-              if (childFolders.isNotEmpty()) {
-                Row(
-                  modifier = Modifier.horizontalScroll(rememberScrollState()),
-                  horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                  childFolders.forEach { child ->
-                    val count = uiState.folderNotebookCounts[child.id] ?: 0
-                    FolderPillChip(
-                      folder = child,
-                      count = count,
-                      onClick = {
-                        if (child.isLocked && (uiState.settings.pinHashSha256 != null || com.mynote.app.data.BiometricUnlockHelper.canAuthenticate(context))) {
-                          pendingFolderUnlock = child
-                        } else {
-                          viewModel.selectFolder(child.id)
-                        }
-                      },
-                      onRename = { renameFolderTarget = child },
-                      onDelete = { deleteFolderTarget = child },
-                      onToggleLock = { viewModel.toggleFolderLock(child.id) },
-                      onMoveLeft = { viewModel.moveFolderOrder(child.id, moveUp = true) },
-                      onMoveRight = { viewModel.moveFolderOrder(child.id, moveUp = false) },
-                    )
-                  }
-                }
-              }
-            }
-          } else {
-            val topFolders = uiState.folders.filter { it.parentId == null || it.parentId !in folderMap }
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              topFolders.forEach { folder ->
-                val count = uiState.folderNotebookCounts[folder.id] ?: 0
-                FolderPillChip(
-                  folder = folder,
-                  count = count,
-                  onClick = {
-                    if (folder.isLocked && (uiState.settings.pinHashSha256 != null || com.mynote.app.data.BiometricUnlockHelper.canAuthenticate(context))) {
-                      pendingFolderUnlock = folder
-                    } else {
-                      viewModel.selectFolder(folder.id)
-                    }
-                  },
-                  onRename = { renameFolderTarget = folder },
-                  onDelete = { deleteFolderTarget = folder },
-                  onToggleLock = { viewModel.toggleFolderLock(folder.id) },
-                  onMoveLeft = { viewModel.moveFolderOrder(folder.id, moveUp = true) },
-                  onMoveRight = { viewModel.moveFolderOrder(folder.id, moveUp = false) },
-                )
-              }
-              OutlinedButton(
-                onClick = { showCreateFolderDialog = true },
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                modifier = Modifier.height(36.dp),
-              ) {
-                Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("フォルダ作成", style = MaterialTheme.typography.labelMedium)
-              }
-            }
-          }
-        }
-
         // Double-tap Quick-Note strip (Spec Item 16)
         if (uiState.filter != NotebookFilter.TRASH && !uiState.isSelectionMode) {
           Surface(
@@ -824,108 +721,104 @@ fun NotebookListScreen(
           }
         }
 
-        when {
-          uiState.isLoading -> {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-              CircularProgressIndicator()
-            }
-          }
-          uiState.notebooks.isEmpty() -> {
-            EmptyNotebookShelf(
-              isTrash = uiState.filter == NotebookFilter.TRASH,
-              inFolderName = activeFolder?.name,
-              onQuickCreatePaged = {
-                viewModel.createNotebook(
-                  title = "講義・学習ノート",
-                  mode = NotebookMode.PAGED,
-                  template = PaperTemplate.GRID,
-                  coverColorHex = COVER_COLOR_PRESETS[0],
-                  onCreated = onOpenNotebook,
-                )
-              },
-              onQuickCreateInfinite = {
-                viewModel.createNotebook(
-                  title = "無限マインドマップ",
-                  mode = NotebookMode.INFINITE,
-                  template = PaperTemplate.DOT,
-                  coverColorHex = COVER_COLOR_PRESETS[1],
-                  onCreated = onOpenNotebook,
-                )
-              },
-              onImportPdf = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
-            )
-          }
-          else -> {
-            LazyVerticalGrid(
-              columns = if (uiState.isListView || uiState.settings.compactHomeListMode) GridCells.Fixed(1) else GridCells.Adaptive(minSize = 185.dp),
-              contentPadding = PaddingValues(bottom = 104.dp),
-              horizontalArrangement = Arrangement.spacedBy(12.dp),
-              verticalArrangement = Arrangement.spacedBy(12.dp),
+        DriveHomeShelfContent(
+          modifier = Modifier.weight(1f),
+          visibleFolders = uiState.visibleFolders,
+          allFolders = uiState.folders,
+          notebooks = uiState.notebooks,
+          folderNotebookCounts = uiState.folderNotebookCounts,
+          folderSubfolderCounts = uiState.folderSubfolderCounts,
+          selectedFolderId = uiState.selectedFolderId,
+          isHierarchyMode = uiState.isHierarchyMode,
+          isListView = uiState.isListView,
+          compactHomeListMode = uiState.settings.compactHomeListMode,
+          isTrash = uiState.filter == NotebookFilter.TRASH,
+          isLoading = uiState.isLoading,
+          isSelectionMode = uiState.isSelectionMode,
+          selectedNotebookIds = uiState.selectedNotebookIds,
+          resolveCoverFile = { meta -> meta.coverImageFileName?.let { repository.getMediaFile(meta.id, it) } },
+          onLoadFirstPagePreview = { m -> viewModel.loadFirstPagePreviewBitmap(m) },
+          onSelectFolder = viewModel::selectFolder,
+          onOpenFolder = { folder ->
+            if (folder.isLocked &&
+              (uiState.settings.pinHashSha256 != null || com.mynote.app.data.BiometricUnlockHelper.canAuthenticate(context))
             ) {
-              items(uiState.notebooks, key = { it.id }) { meta ->
-                val folderName = if (activeFolder == null) meta.folderId?.let { folderMap[it]?.name } else null
-                val isSelected = meta.id in uiState.selectedNotebookIds
-                NotebookCard(
-                  meta = meta,
-                  folderName = folderName,
-                  coverImageFile = meta.coverImageFileName?.let { repository.getMediaFile(meta.id, it) },
-                  onLoadFirstPagePreview = { m -> viewModel.loadFirstPagePreviewBitmap(m) },
-                  inTrash = uiState.filter == NotebookFilter.TRASH,
-                  isSelectionMode = uiState.isSelectionMode,
-                  isSelected = isSelected,
-                  compactRow = uiState.isListView,
-                  onClick = {
-                    if (uiState.filter != NotebookFilter.TRASH) {
-                      if (uiState.isSelectionMode) {
-                        viewModel.toggleNotebookSelection(meta.id)
-                      } else if (meta.isLocked &&
-                        (uiState.settings.pinHashSha256 != null || com.mynote.app.data.BiometricUnlockHelper.canAuthenticate(context))
-                      ) {
-                        pendingPinAction = PendingPinAction.Open(meta)
-                      } else {
-                        onOpenNotebook(meta.id)
-                      }
-                    }
-                  },
-                  onLongClick = {
-                    if (uiState.filter != NotebookFilter.TRASH) {
-                      viewModel.startSelectionWith(meta.id)
-                    }
-                  },
-                  onTogglePin = { viewModel.togglePin(meta.id) },
-                  onToggleLock = {
-                    when {
-                      meta.isLocked && uiState.settings.pinHashSha256 != null -> {
-                        pendingPinAction = PendingPinAction.Unlock(meta)
-                      }
-                      !meta.isLocked && uiState.settings.pinHashSha256 == null -> {
-                        viewModel.reportStatus("先に右上の設定から4桁以上のPINを設定してください")
-                      }
-                      else -> {
-                        viewModel.toggleLock(meta.id)
-                      }
-                    }
-                  },
-                  onMoveToFolder = { singleMoveNotebookTarget = meta },
-                  onEditTags = { editTagsTarget = meta },
-                  onShareToDrive = { viewModel.shareSingleNotebookToDrive(context, meta) },
-                  onRename = { renameTarget = meta },
-                  onMoveToTrash = {
-                    if (meta.isLocked && uiState.settings.pinHashSha256 != null) {
-                      pendingPinAction = PendingPinAction.MoveToTrash(meta)
-                    } else {
-                      viewModel.moveToTrash(meta.id)
-                    }
-                  },
-                  onRestore = { viewModel.restoreFromTrash(meta.id) },
-                  onDeletePermanently = { pendingPermanentDeleteTarget = meta },
-                  onDuplicateKeepLinks = { viewModel.duplicateNotebook(meta, stripInternalLinks = false) },
-                  onDuplicateStripLinks = { viewModel.duplicateNotebook(meta, stripInternalLinks = true) },
-                )
+              pendingFolderUnlock = folder
+            } else {
+              viewModel.selectFolder(folder.id)
+            }
+          },
+          onCreateFolder = { showCreateFolderDialog = true },
+          onRenameFolder = { renameFolderTarget = it },
+          onDeleteFolder = { deleteFolderTarget = it },
+          onToggleFolderLock = viewModel::toggleFolderLock,
+          onMoveFolderOrder = viewModel::moveFolderOrder,
+          onOpenNotebookClick = { meta ->
+            if (uiState.filter != NotebookFilter.TRASH) {
+              if (uiState.isSelectionMode) {
+                viewModel.toggleNotebookSelection(meta.id)
+              } else if (meta.isLocked &&
+                (uiState.settings.pinHashSha256 != null || com.mynote.app.data.BiometricUnlockHelper.canAuthenticate(context))
+              ) {
+                pendingPinAction = PendingPinAction.Open(meta)
+              } else {
+                onOpenNotebook(meta.id)
               }
             }
-          }
-        }
+          },
+          onNotebookLongClick = { meta ->
+            if (uiState.filter != NotebookFilter.TRASH) {
+              viewModel.startSelectionWith(meta.id)
+            }
+          },
+          onTogglePin = { meta -> viewModel.togglePin(meta.id) },
+          onToggleLock = { meta ->
+            when {
+              meta.isLocked && uiState.settings.pinHashSha256 != null -> {
+                pendingPinAction = PendingPinAction.Unlock(meta)
+              }
+              !meta.isLocked && uiState.settings.pinHashSha256 == null -> {
+                viewModel.reportStatus("先に右上の設定から4桁以上のPINを設定してください")
+              }
+              else -> {
+                viewModel.toggleLock(meta.id)
+              }
+            }
+          },
+          onMoveToFolder = { singleMoveNotebookTarget = it },
+          onEditTags = { editTagsTarget = it },
+          onShareToDrive = { meta -> viewModel.shareSingleNotebookToDrive(context, meta) },
+          onRenameNotebook = { renameTarget = it },
+          onMoveToTrash = { meta ->
+            if (meta.isLocked && uiState.settings.pinHashSha256 != null) {
+              pendingPinAction = PendingPinAction.MoveToTrash(meta)
+            } else {
+              viewModel.moveToTrash(meta.id)
+            }
+          },
+          onRestoreNotebook = { meta -> viewModel.restoreFromTrash(meta.id) },
+          onDeleteNotebookPermanently = { pendingPermanentDeleteTarget = it },
+          onDuplicateNotebook = { meta, strip -> viewModel.duplicateNotebook(meta, stripInternalLinks = strip) },
+          onQuickCreatePaged = {
+            viewModel.createNotebook(
+              title = "講義・学習ノート",
+              mode = NotebookMode.PAGED,
+              template = PaperTemplate.GRID,
+              coverColorHex = COVER_COLOR_PRESETS[0],
+              onCreated = onOpenNotebook,
+            )
+          },
+          onQuickCreateInfinite = {
+            viewModel.createNotebook(
+              title = "無限マインドマップ",
+              mode = NotebookMode.INFINITE,
+              template = PaperTemplate.DOT,
+              coverColorHex = COVER_COLOR_PRESETS[1],
+              onCreated = onOpenNotebook,
+            )
+          },
+          onImportPdf = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
+        )
       }
 
       // Multi-select Folder Grouping Action Dock
@@ -1574,9 +1467,411 @@ fun NotebookListScreen(
 }
 
 @Composable
-private fun FolderPillChip(
+internal fun DriveHomeShelfContent(
+  visibleFolders: List<NotebookFolder>,
+  allFolders: List<NotebookFolder>,
+  notebooks: List<NotebookMeta>,
+  folderNotebookCounts: Map<String, Int>,
+  folderSubfolderCounts: Map<String, Int>,
+  selectedFolderId: String?,
+  isHierarchyMode: Boolean,
+  isListView: Boolean,
+  modifier: Modifier = Modifier,
+  compactHomeListMode: Boolean = false,
+  isTrash: Boolean = false,
+  isLoading: Boolean = false,
+  isSelectionMode: Boolean = false,
+  selectedNotebookIds: Set<String> = emptySet(),
+  resolveCoverFile: (NotebookMeta) -> File? = { null },
+  onLoadFirstPagePreview: suspend (NotebookMeta) -> android.graphics.Bitmap? = { null },
+  onSelectFolder: (String?) -> Unit = {},
+  onOpenFolder: (NotebookFolder) -> Unit = { onSelectFolder(it.id) },
+  onCreateFolder: () -> Unit = {},
+  onRenameFolder: (NotebookFolder) -> Unit = {},
+  onDeleteFolder: (NotebookFolder) -> Unit = {},
+  onToggleFolderLock: (String) -> Unit = {},
+  onMoveFolderOrder: (String, Boolean) -> Unit = { _, _ -> },
+  onOpenNotebookClick: (NotebookMeta) -> Unit = {},
+  onNotebookLongClick: (NotebookMeta) -> Unit = {},
+  onTogglePin: (NotebookMeta) -> Unit = {},
+  onToggleLock: (NotebookMeta) -> Unit = {},
+  onMoveToFolder: (NotebookMeta) -> Unit = {},
+  onEditTags: (NotebookMeta) -> Unit = {},
+  onShareToDrive: (NotebookMeta) -> Unit = {},
+  onRenameNotebook: (NotebookMeta) -> Unit = {},
+  onMoveToTrash: (NotebookMeta) -> Unit = {},
+  onRestoreNotebook: (NotebookMeta) -> Unit = {},
+  onDeleteNotebookPermanently: (NotebookMeta) -> Unit = {},
+  onDuplicateNotebook: (NotebookMeta, Boolean) -> Unit = { _, _ -> },
+  onQuickCreatePaged: () -> Unit = {},
+  onQuickCreateInfinite: () -> Unit = {},
+  onImportPdf: () -> Unit = {},
+) {
+  val folderMap = remember(allFolders) { allFolders.associateBy { it.id } }
+  val activeFolder = if (isHierarchyMode) selectedFolderId?.let { folderMap[it] } else null
+  val breadcrumb = remember(selectedFolderId, allFolders, isHierarchyMode) {
+    if (isHierarchyMode) buildFolderBreadcrumb(selectedFolderId, allFolders) else emptyList()
+  }
+  val isShelfEmpty = visibleFolders.isEmpty() && notebooks.isEmpty()
+  val useListLayout = isListView || compactHomeListMode
+
+  Column(
+    modifier = modifier.fillMaxSize(),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    if (isHierarchyMode && activeFolder != null) {
+      DriveBreadcrumbBar(
+        activeFolder = activeFolder,
+        breadcrumb = breadcrumb,
+        onSelectFolder = onSelectFolder,
+        onCreateFolder = onCreateFolder,
+      )
+    }
+
+    when {
+      isLoading -> {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+          CircularProgressIndicator()
+        }
+      }
+      isShelfEmpty -> {
+        EmptyNotebookShelf(
+          isTrash = isTrash,
+          isHierarchyMode = isHierarchyMode,
+          inFolderName = activeFolder?.name,
+          onQuickCreatePaged = onQuickCreatePaged,
+          onQuickCreateInfinite = onQuickCreateInfinite,
+          onImportPdf = onImportPdf,
+          onCreateFolder = if (!isTrash && isHierarchyMode) onCreateFolder else null,
+        )
+      }
+      else -> {
+        LazyVerticalGrid(
+          columns = if (useListLayout) GridCells.Fixed(1) else GridCells.Adaptive(minSize = 185.dp),
+          contentPadding = PaddingValues(bottom = 104.dp),
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+          verticalArrangement = Arrangement.spacedBy(if (useListLayout) 6.dp else 12.dp),
+          modifier = Modifier
+            .fillMaxSize()
+            .testTag("drive_shelf_grid"),
+        ) {
+          if (visibleFolders.isNotEmpty()) {
+            item(key = "section_folders", span = { GridItemSpan(maxLineSpan) }) {
+              DriveShelfSectionHeader(
+                title = "フォルダ (${visibleFolders.size})",
+                showCreateFolderButton = activeFolder == null,
+                onCreateFolder = onCreateFolder,
+              )
+            }
+            items(visibleFolders, key = { "folder_${it.id}" }) { folder ->
+              val notebookCount = folderNotebookCounts[folder.id] ?: 0
+              val subfolderCount = folderSubfolderCounts[folder.id] ?: 0
+              if (useListLayout) {
+                DriveStyleFolderListRow(
+                  folder = folder,
+                  notebookCount = notebookCount,
+                  subfolderCount = subfolderCount,
+                  onClick = { onOpenFolder(folder) },
+                  onRename = { onRenameFolder(folder) },
+                  onDelete = { onDeleteFolder(folder) },
+                  onToggleLock = { onToggleFolderLock(folder.id) },
+                  onMoveLeft = { onMoveFolderOrder(folder.id, true) },
+                  onMoveRight = { onMoveFolderOrder(folder.id, false) },
+                )
+              } else {
+                DriveStyleFolderCard(
+                  folder = folder,
+                  notebookCount = notebookCount,
+                  subfolderCount = subfolderCount,
+                  onClick = { onOpenFolder(folder) },
+                  onRename = { onRenameFolder(folder) },
+                  onDelete = { onDeleteFolder(folder) },
+                  onToggleLock = { onToggleFolderLock(folder.id) },
+                  onMoveLeft = { onMoveFolderOrder(folder.id, true) },
+                  onMoveRight = { onMoveFolderOrder(folder.id, false) },
+                )
+              }
+            }
+          }
+
+          if (notebooks.isNotEmpty()) {
+            if (isHierarchyMode) {
+              item(key = "section_files", span = { GridItemSpan(maxLineSpan) }) {
+                DriveShelfSectionHeader(
+                  title = "ファイル (${notebooks.size})",
+                  showCreateFolderButton = visibleFolders.isEmpty() && activeFolder == null,
+                  onCreateFolder = onCreateFolder,
+                )
+              }
+            }
+            items(notebooks, key = { "note_${it.id}" }) { meta ->
+              val folderName = if (!isHierarchyMode) meta.folderId?.let { folderMap[it]?.name } else null
+              val isSelected = meta.id in selectedNotebookIds
+              val coverFile = resolveCoverFile(meta)
+              if (useListLayout) {
+                DriveStyleNotebookListRow(
+                  meta = meta,
+                  folderName = folderName,
+                  coverImageFile = coverFile,
+                  onLoadFirstPagePreview = onLoadFirstPagePreview,
+                  inTrash = isTrash,
+                  isSelectionMode = isSelectionMode,
+                  isSelected = isSelected,
+                  onClick = { onOpenNotebookClick(meta) },
+                  onLongClick = { onNotebookLongClick(meta) },
+                  onTogglePin = { onTogglePin(meta) },
+                  onToggleLock = { onToggleLock(meta) },
+                  onMoveToFolder = { onMoveToFolder(meta) },
+                  onEditTags = { onEditTags(meta) },
+                  onShareToDrive = { onShareToDrive(meta) },
+                  onRename = { onRenameNotebook(meta) },
+                  onMoveToTrash = { onMoveToTrash(meta) },
+                  onRestore = { onRestoreNotebook(meta) },
+                  onDeletePermanently = { onDeleteNotebookPermanently(meta) },
+                  onDuplicateKeepLinks = { onDuplicateNotebook(meta, false) },
+                  onDuplicateStripLinks = { onDuplicateNotebook(meta, true) },
+                )
+              } else {
+                NotebookCard(
+                  meta = meta,
+                  folderName = folderName,
+                  coverImageFile = coverFile,
+                  onLoadFirstPagePreview = onLoadFirstPagePreview,
+                  inTrash = isTrash,
+                  isSelectionMode = isSelectionMode,
+                  isSelected = isSelected,
+                  compactRow = false,
+                  onClick = { onOpenNotebookClick(meta) },
+                  onLongClick = { onNotebookLongClick(meta) },
+                  onTogglePin = { onTogglePin(meta) },
+                  onToggleLock = { onToggleLock(meta) },
+                  onMoveToFolder = { onMoveToFolder(meta) },
+                  onEditTags = { onEditTags(meta) },
+                  onShareToDrive = { onShareToDrive(meta) },
+                  onRename = { onRenameNotebook(meta) },
+                  onMoveToTrash = { onMoveToTrash(meta) },
+                  onRestore = { onRestoreNotebook(meta) },
+                  onDeletePermanently = { onDeleteNotebookPermanently(meta) },
+                  onDuplicateKeepLinks = { onDuplicateNotebook(meta, false) },
+                  onDuplicateStripLinks = { onDuplicateNotebook(meta, true) },
+                )
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun DriveBreadcrumbBar(
+  activeFolder: NotebookFolder,
+  breadcrumb: List<NotebookFolder>,
+  onSelectFolder: (String?) -> Unit,
+  onCreateFolder: () -> Unit,
+) {
+  val scrollState = rememberScrollState()
+  LaunchedEffect(activeFolder.id, breadcrumb.size) {
+    scrollState.animateScrollTo(scrollState.maxValue)
+  }
+  Surface(
+    shape = RoundedCornerShape(14.dp),
+    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("drive_breadcrumb_bar"),
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      IconButton(
+        onClick = { onSelectFolder(activeFolder.parentId) },
+        modifier = Modifier.size(36.dp),
+      ) {
+        Icon(
+          imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+          contentDescription = "上の階層へ",
+          modifier = Modifier.size(18.dp),
+        )
+      }
+      Row(
+        modifier = Modifier
+          .weight(1f)
+          .horizontalScroll(scrollState)
+          .padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = "マイノート",
+          style = MaterialTheme.typography.labelLarge,
+          color = MaterialTheme.colorScheme.primary,
+          fontWeight = FontWeight.Medium,
+          modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable { onSelectFolder(null) }
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .testTag("breadcrumb_root"),
+        )
+        breadcrumb.forEachIndexed { idx, crumb ->
+          Text(
+            text = " > ",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          val isLast = idx == breadcrumb.lastIndex
+          Text(
+            text = crumb.name,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (isLast) FontWeight.Bold else FontWeight.Medium,
+            color = if (isLast) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            modifier = Modifier
+              .clip(RoundedCornerShape(6.dp))
+              .clickable(enabled = !isLast) { onSelectFolder(crumb.id) }
+              .padding(horizontal = 4.dp, vertical = 2.dp)
+              .testTag("breadcrumb_folder_${crumb.id}"),
+          )
+        }
+      }
+      TextButton(
+        onClick = onCreateFolder,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+        modifier = Modifier.testTag("breadcrumb_create_folder"),
+      ) {
+        Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(4.dp))
+        Text("フォルダ", style = MaterialTheme.typography.labelSmall)
+      }
+    }
+  }
+}
+
+@Composable
+private fun DriveShelfSectionHeader(
+  title: String,
+  showCreateFolderButton: Boolean,
+  onCreateFolder: () -> Unit,
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(top = 2.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.SpaceBetween,
+  ) {
+    Text(
+      text = title,
+      style = MaterialTheme.typography.labelMedium,
+      fontWeight = FontWeight.SemiBold,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (showCreateFolderButton) {
+      TextButton(
+        onClick = onCreateFolder,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+        modifier = Modifier
+          .height(28.dp)
+          .testTag("root_create_folder_button"),
+      ) {
+        Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(4.dp))
+        Text("フォルダ作成", style = MaterialTheme.typography.labelSmall)
+      }
+    }
+  }
+}
+
+@Composable
+private fun FolderActionDropdownMenu(
   folder: NotebookFolder,
-  count: Int,
+  expanded: Boolean,
+  onDismiss: () -> Unit,
+  onRename: () -> Unit,
+  onToggleLock: () -> Unit,
+  onMoveLeft: () -> Unit,
+  onMoveRight: () -> Unit,
+  onDelete: () -> Unit,
+) {
+  DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+    DropdownMenuItem(
+      text = { Text("名前を変更") },
+      leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
+      onClick = {
+        onDismiss()
+        onRename()
+      },
+    )
+    DropdownMenuItem(
+      text = { Text(if (folder.isLocked) "ロック解除" else "フォルダをロック") },
+      leadingIcon = {
+        Icon(if (folder.isLocked) Icons.Default.LockOpen else Icons.Default.Lock, contentDescription = null)
+      },
+      onClick = {
+        onDismiss()
+        onToggleLock()
+      },
+    )
+    DropdownMenuItem(
+      text = { Text("前へ移動") },
+      onClick = {
+        onDismiss()
+        onMoveLeft()
+      },
+    )
+    DropdownMenuItem(
+      text = { Text("後ろへ移動") },
+      onClick = {
+        onDismiss()
+        onMoveRight()
+      },
+    )
+    DropdownMenuItem(
+      text = { Text("フォルダを削除", color = MaterialTheme.colorScheme.error) },
+      leadingIcon = {
+        Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+      },
+      onClick = {
+        onDismiss()
+        onDelete()
+      },
+    )
+  }
+}
+
+@Composable
+private fun FolderLeadingBadge(
+  folder: NotebookFolder,
+  sizeDp: Int,
+) {
+  val accentColor = Color(folder.colorHex)
+  Box(
+    modifier = Modifier
+      .size(sizeDp.dp)
+      .clip(RoundedCornerShape(10.dp))
+      .background(accentColor.copy(alpha = 0.16f)),
+    contentAlignment = Alignment.Center,
+  ) {
+    val customEmoji = folder.iconEmoji.trim()
+    if (customEmoji.isNotEmpty() && customEmoji != "📁") {
+      Text(text = customEmoji, style = MaterialTheme.typography.titleMedium)
+    } else {
+      Icon(
+        imageVector = Icons.Default.Folder,
+        contentDescription = null,
+        tint = accentColor,
+        modifier = Modifier.size((sizeDp * 0.6f).roundToInt().dp),
+      )
+    }
+  }
+}
+
+@Composable
+private fun DriveStyleFolderCard(
+  folder: NotebookFolder,
+  notebookCount: Int,
+  subfolderCount: Int,
   onClick: () -> Unit,
   onRename: () -> Unit,
   onDelete: () -> Unit,
@@ -1585,74 +1880,187 @@ private fun FolderPillChip(
   onMoveRight: () -> Unit = {},
 ) {
   var menuOpen by remember { mutableStateOf(false) }
-  Box {
-    Surface(
-      shape = RoundedCornerShape(14.dp),
-      color = Color(folder.colorHex).copy(alpha = 0.14f),
-      border = BorderStroke(1.dp, Color(folder.colorHex).copy(alpha = 0.45f)),
-      modifier = Modifier.combinedClickable(
+  val countLabel = buildFolderItemCountLabel(notebookCount, subfolderCount)
+  ElevatedCard(
+    shape = RoundedCornerShape(16.dp),
+    elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("folder_card_${folder.id}")
+      .clip(RoundedCornerShape(16.dp))
+      .combinedClickable(
         onClick = onClick,
         onLongClick = { menuOpen = true },
       ),
-    ) {
+  ) {
+    Column {
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(3.dp)
+          .background(Color(folder.colorHex)),
+      )
       Row(
-        modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(start = 10.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        Text(
-          text = folder.iconEmoji.ifBlank { "📁" },
-          style = MaterialTheme.typography.bodyMedium,
-        )
-        if (folder.isLocked) {
-          Icon(Icons.Default.Lock, contentDescription = "ロック中", modifier = Modifier.size(13.dp))
+        FolderLeadingBadge(folder = folder, sizeDp = 40)
+        Column(
+          modifier = Modifier.weight(1f),
+          verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Text(
+              text = folder.name,
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.SemiBold,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f, fill = false),
+            )
+            if (folder.isLocked) {
+              Icon(
+                imageVector = Icons.Default.Lock,
+                contentDescription = "ロック中",
+                modifier = Modifier.size(14.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+          Text(
+            text = countLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
         }
-        Text(
-          text = "${folder.name} ($count)",
-          style = MaterialTheme.typography.labelLarge,
-          fontWeight = FontWeight.Medium,
-        )
-        IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(22.dp)) {
-          Icon(Icons.Default.MoreVert, contentDescription = "フォルダメニュー", modifier = Modifier.size(14.dp))
+        Box {
+          IconButton(
+            onClick = { menuOpen = true },
+            modifier = Modifier
+              .size(28.dp)
+              .testTag("folder_menu_${folder.id}"),
+          ) {
+            Icon(
+              imageVector = Icons.Default.MoreVert,
+              contentDescription = "フォルダメニュー",
+              modifier = Modifier.size(18.dp),
+            )
+          }
+          FolderActionDropdownMenu(
+            folder = folder,
+            expanded = menuOpen,
+            onDismiss = { menuOpen = false },
+            onRename = onRename,
+            onToggleLock = onToggleLock,
+            onMoveLeft = onMoveLeft,
+            onMoveRight = onMoveRight,
+            onDelete = onDelete,
+          )
         }
       }
     }
-    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-      DropdownMenuItem(
-        text = { Text("名前を変更") },
-        onClick = {
-          menuOpen = false
-          onRename()
-        },
-      )
-      DropdownMenuItem(
-        text = { Text(if (folder.isLocked) "ロック解除" else "フォルダをロック") },
-        onClick = {
-          menuOpen = false
-          onToggleLock()
-        },
-      )
-      DropdownMenuItem(
-        text = { Text("左（先頭側）へ移動") },
-        onClick = {
-          menuOpen = false
-          onMoveLeft()
-        },
-      )
-      DropdownMenuItem(
-        text = { Text("右（末尾側）へ移動") },
-        onClick = {
-          menuOpen = false
-          onMoveRight()
-        },
-      )
-      DropdownMenuItem(
-        text = { Text("フォルダを削除") },
-        onClick = {
-          menuOpen = false
-          onDelete()
-        },
-      )
+  }
+}
+
+@Composable
+private fun DriveStyleFolderListRow(
+  folder: NotebookFolder,
+  notebookCount: Int,
+  subfolderCount: Int,
+  onClick: () -> Unit,
+  onRename: () -> Unit,
+  onDelete: () -> Unit,
+  onToggleLock: () -> Unit = {},
+  onMoveLeft: () -> Unit = {},
+  onMoveRight: () -> Unit = {},
+) {
+  var menuOpen by remember { mutableStateOf(false) }
+  val countLabel = buildFolderItemCountLabel(notebookCount, subfolderCount)
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color = MaterialTheme.colorScheme.surfaceContainerLow,
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("folder_row_${folder.id}")
+      .clip(RoundedCornerShape(12.dp))
+      .combinedClickable(
+        onClick = onClick,
+        onLongClick = { menuOpen = true },
+      ),
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      FolderLeadingBadge(folder = folder, sizeDp = 44)
+      Column(
+        modifier = Modifier.weight(1f),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Text(
+            text = folder.name,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+          )
+          if (folder.isLocked) {
+            Icon(
+              imageVector = Icons.Default.Lock,
+              contentDescription = "ロック中",
+              modifier = Modifier.size(14.dp),
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+        Text(
+          text = "フォルダ・$countLabel",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      Box {
+        IconButton(
+          onClick = { menuOpen = true },
+          modifier = Modifier
+            .size(32.dp)
+            .testTag("folder_menu_${folder.id}"),
+        ) {
+          Icon(
+            imageVector = Icons.Default.MoreVert,
+            contentDescription = "フォルダメニュー",
+            modifier = Modifier.size(18.dp),
+          )
+        }
+        FolderActionDropdownMenu(
+          folder = folder,
+          expanded = menuOpen,
+          onDismiss = { menuOpen = false },
+          onRename = onRename,
+          onToggleLock = onToggleLock,
+          onMoveLeft = onMoveLeft,
+          onMoveRight = onMoveRight,
+          onDelete = onDelete,
+        )
+      }
     }
   }
 }
@@ -1660,10 +2068,12 @@ private fun FolderPillChip(
 @Composable
 private fun EmptyNotebookShelf(
   isTrash: Boolean,
+  isHierarchyMode: Boolean,
   inFolderName: String?,
   onQuickCreatePaged: () -> Unit,
   onQuickCreateInfinite: () -> Unit,
   onImportPdf: () -> Unit,
+  onCreateFolder: (() -> Unit)? = null,
 ) {
   Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
     Column(
@@ -1674,8 +2084,9 @@ private fun EmptyNotebookShelf(
       Text(
         text = when {
           isTrash -> "ゴミ箱は空です"
+          !isHierarchyMode -> "条件に一致するノートがありません"
           inFolderName != null -> "「$inFolderName」フォルダは空です"
-          else -> "まだノートがありません"
+          else -> "まだノートやフォルダがありません"
         },
         style = MaterialTheme.typography.titleMedium,
       )
@@ -1704,6 +2115,337 @@ private fun EmptyNotebookShelf(
             Spacer(Modifier.width(6.dp))
             Text("PDF読込")
           }
+          if (onCreateFolder != null) {
+            OutlinedButton(onClick = onCreateFolder) {
+              Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("フォルダ作成")
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun NotebookActionDropdownMenu(
+  meta: NotebookMeta,
+  expanded: Boolean,
+  inTrash: Boolean,
+  onDismiss: () -> Unit,
+  onTogglePin: (() -> Unit)? = null,
+  onMoveToFolder: () -> Unit,
+  onEditTags: () -> Unit,
+  onShareToDrive: () -> Unit,
+  onRename: () -> Unit,
+  onDuplicateKeepLinks: () -> Unit,
+  onDuplicateStripLinks: () -> Unit,
+  onToggleLock: () -> Unit,
+  onMoveToTrash: () -> Unit,
+  onRestore: () -> Unit,
+  onDeletePermanently: () -> Unit,
+) {
+  DropdownMenu(
+    expanded = expanded,
+    onDismissRequest = onDismiss,
+  ) {
+    if (!inTrash) {
+      if (onTogglePin != null) {
+        DropdownMenuItem(
+          text = { Text(if (meta.isPinned) "ピン留め解除" else "ピン留め") },
+          leadingIcon = {
+            Icon(
+              imageVector = if (meta.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+              contentDescription = null,
+            )
+          },
+          onClick = {
+            onDismiss()
+            onTogglePin()
+          },
+        )
+      }
+      DropdownMenuItem(
+        text = { Text("フォルダへ移動") },
+        leadingIcon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null) },
+        onClick = {
+          onDismiss()
+          onMoveToFolder()
+        },
+      )
+      DropdownMenuItem(
+        text = { Text("タグを編集") },
+        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Label, contentDescription = null) },
+        onClick = {
+          onDismiss()
+          onEditTags()
+        },
+      )
+      DropdownMenuItem(
+        text = { Text("PDF を Google Drive へ送信") },
+        leadingIcon = { Icon(Icons.Default.CloudUpload, contentDescription = null) },
+        onClick = {
+          onDismiss()
+          onShareToDrive()
+        },
+      )
+      DropdownMenuItem(
+        text = { Text("名前を変更") },
+        leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
+        onClick = {
+          onDismiss()
+          onRename()
+        },
+      )
+      DropdownMenuItem(
+        text = { Text("複製（リンク保持）") },
+        leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+        onClick = {
+          onDismiss()
+          onDuplicateKeepLinks()
+        },
+      )
+      DropdownMenuItem(
+        text = { Text("複製（リンク除去）") },
+        leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+        onClick = {
+          onDismiss()
+          onDuplicateStripLinks()
+        },
+      )
+      DropdownMenuItem(
+        text = { Text(if (meta.isLocked) "ロック解除" else "PINロック") },
+        leadingIcon = {
+          Icon(if (meta.isLocked) Icons.Default.LockOpen else Icons.Default.Lock, contentDescription = null)
+        },
+        onClick = {
+          onDismiss()
+          onToggleLock()
+        },
+      )
+      DropdownMenuItem(
+        text = { Text("ゴミ箱へ移動") },
+        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+        onClick = {
+          onDismiss()
+          onMoveToTrash()
+        },
+      )
+    } else {
+      DropdownMenuItem(
+        text = { Text("復元") },
+        leadingIcon = { Icon(Icons.Default.RestoreFromTrash, contentDescription = null) },
+        onClick = {
+          onDismiss()
+          onRestore()
+        },
+      )
+      DropdownMenuItem(
+        text = { Text("完全削除") },
+        leadingIcon = { Icon(Icons.Default.DeleteForever, contentDescription = null) },
+        onClick = {
+          onDismiss()
+          onDeletePermanently()
+        },
+      )
+    }
+  }
+}
+
+@Composable
+private fun DriveStyleNotebookListRow(
+  meta: NotebookMeta,
+  folderName: String?,
+  coverImageFile: File?,
+  onLoadFirstPagePreview: suspend (NotebookMeta) -> android.graphics.Bitmap? = { null },
+  inTrash: Boolean,
+  isSelectionMode: Boolean,
+  isSelected: Boolean,
+  onClick: () -> Unit,
+  onLongClick: () -> Unit,
+  onTogglePin: () -> Unit,
+  onToggleLock: () -> Unit,
+  onMoveToFolder: () -> Unit,
+  onEditTags: () -> Unit,
+  onShareToDrive: () -> Unit,
+  onRename: () -> Unit,
+  onMoveToTrash: () -> Unit,
+  onRestore: () -> Unit,
+  onDeletePermanently: () -> Unit,
+  onDuplicateKeepLinks: () -> Unit = {},
+  onDuplicateStripLinks: () -> Unit = {},
+) {
+  var menuExpanded by remember { mutableStateOf(false) }
+  val dateLabel = remember(meta.updatedAtMs) {
+    SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()).format(Date(meta.updatedAtMs))
+  }
+  val coverBmp by produceState<ImageBitmap?>(
+    initialValue = coverImageFile?.let { f -> UiBitmapCache.getCached("file:${f.absolutePath}:${f.lastModified()}") },
+    coverImageFile?.absolutePath,
+    coverImageFile?.lastModified(),
+    meta.id,
+    meta.coverStyle,
+    meta.updatedAtMs,
+  ) {
+    value = coverImageFile?.let { UiBitmapCache.loadFileBitmap(it) }
+      ?: if (meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) onLoadFirstPagePreview(meta)?.asImageBitmap() else null
+  }
+  val pageSummary = "${if (meta.hasPdf) "PDF" else meta.template.displayName}・${meta.pageIds.size.coerceAtLeast(1)}P・$dateLabel"
+  val subtitleText = buildString {
+    append(pageSummary)
+    if (folderName != null) append("・📁$folderName")
+    if (meta.tags.isNotEmpty()) append("・${meta.tags.take(2).joinToString(" ") { "#$it" }}")
+  }
+
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color = MaterialTheme.colorScheme.surfaceContainerLow,
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("notebook_row_${meta.id}")
+      .then(
+        if (isSelected) {
+          Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+        } else {
+          Modifier
+        },
+      )
+      .clip(RoundedCornerShape(12.dp))
+      .combinedClickable(
+        onClick = onClick,
+        onLongClick = onLongClick,
+      ),
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Box(
+        modifier = Modifier
+          .size(44.dp)
+          .clip(RoundedCornerShape(8.dp))
+          .background(
+            when (meta.coverStyle) {
+              CoverStyle.CRAFT -> Color(0xFFC8A97E)
+              CoverStyle.FIRST_PAGE_THUMBNAIL -> Color(meta.paperBackgroundColorHex)
+              else -> Color(meta.coverColorHex)
+            },
+          ),
+        contentAlignment = Alignment.Center,
+      ) {
+        val currentCoverBmp = coverBmp
+        if (currentCoverBmp != null) {
+          Image(
+            bitmap = currentCoverBmp,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+          )
+        } else {
+          Box(
+            modifier = Modifier
+              .align(Alignment.CenterStart)
+              .size(width = 6.dp, height = 44.dp)
+              .background(Color.Black.copy(alpha = 0.22f)),
+          )
+          Icon(
+            imageVector = if (meta.hasPdf) Icons.Default.PictureAsPdf else Icons.Default.Description,
+            contentDescription = null,
+            tint = if (meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) Color(0xFF475569) else Color.White,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+      }
+
+      Column(
+        modifier = Modifier.weight(1f),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Text(
+            text = meta.title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+          )
+          if (meta.isPinned) {
+            Icon(
+              imageVector = Icons.Filled.PushPin,
+              contentDescription = "ピン留め",
+              modifier = Modifier.size(13.dp),
+              tint = MaterialTheme.colorScheme.primary,
+            )
+          }
+          if (meta.isLocked) {
+            Icon(
+              imageVector = Icons.Default.Lock,
+              contentDescription = "ロック中",
+              modifier = Modifier.size(13.dp),
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          if (meta.driveSyncedAtMs != null) {
+            Icon(
+              imageVector = Icons.Default.CloudDone,
+              contentDescription = "同期済み",
+              modifier = Modifier.size(13.dp),
+              tint = Color(0xFF16A34A),
+            )
+          }
+        }
+        Text(
+          text = subtitleText,
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+
+      if (isSelectionMode && !inTrash) {
+        Icon(
+          imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+          contentDescription = if (isSelected) "選択済み" else "未選択",
+          tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier
+            .padding(end = 4.dp)
+            .size(22.dp),
+        )
+      } else {
+        Box {
+          IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
+            Icon(
+              imageVector = Icons.Default.MoreVert,
+              contentDescription = "メニュー",
+              modifier = Modifier.size(18.dp),
+            )
+          }
+          NotebookActionDropdownMenu(
+            meta = meta,
+            expanded = menuExpanded,
+            inTrash = inTrash,
+            onDismiss = { menuExpanded = false },
+            onTogglePin = onTogglePin,
+            onMoveToFolder = onMoveToFolder,
+            onEditTags = onEditTags,
+            onShareToDrive = onShareToDrive,
+            onRename = onRename,
+            onDuplicateKeepLinks = onDuplicateKeepLinks,
+            onDuplicateStripLinks = onDuplicateStripLinks,
+            onToggleLock = onToggleLock,
+            onMoveToTrash = onMoveToTrash,
+            onRestore = onRestore,
+            onDeletePermanently = onDeletePermanently,
+          )
         }
       }
     }
@@ -1754,6 +2496,7 @@ private fun NotebookCard(
     shape = RoundedCornerShape(16.dp),
     elevation = CardDefaults.elevatedCardElevation(defaultElevation = 3.dp),
     modifier = Modifier
+      .testTag("notebook_card_${meta.id}")
       .then(
         if (isSelected) {
           Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp))
@@ -1896,77 +2639,22 @@ private fun NotebookCard(
                     modifier = Modifier.size(18.dp),
                   )
                 }
-                DropdownMenu(
+                NotebookActionDropdownMenu(
+                  meta = meta,
                   expanded = menuExpanded,
-                  onDismissRequest = { menuExpanded = false },
-                ) {
-                  DropdownMenuItem(
-                    text = { Text("フォルダへ移動") },
-                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null) },
-                    onClick = {
-                      menuExpanded = false
-                      onMoveToFolder()
-                    },
-                  )
-                  DropdownMenuItem(
-                    text = { Text("タグを編集") },
-                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.Label, contentDescription = null) },
-                    onClick = {
-                      menuExpanded = false
-                      onEditTags()
-                    },
-                  )
-                  DropdownMenuItem(
-                    text = { Text("PDF を Google Drive へ送信") },
-                    leadingIcon = { Icon(Icons.Default.CloudUpload, contentDescription = null) },
-                    onClick = {
-                      menuExpanded = false
-                      onShareToDrive()
-                    },
-                  )
-                  DropdownMenuItem(
-                    text = { Text("名前を変更") },
-                    leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
-                    onClick = {
-                      menuExpanded = false
-                      onRename()
-                    },
-                  )
-                  DropdownMenuItem(
-                    text = { Text("複製（リンク保持）") },
-                    leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
-                    onClick = {
-                      menuExpanded = false
-                      onDuplicateKeepLinks()
-                    },
-                  )
-                  DropdownMenuItem(
-                    text = { Text("複製（リンク除去）") },
-                    leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
-                    onClick = {
-                      menuExpanded = false
-                      onDuplicateStripLinks()
-                    },
-                  )
-                  DropdownMenuItem(
-                    text = { Text(if (meta.isLocked) "ロック解除" else "PINロック") },
-                    leadingIcon = {
-                      Icon(if (meta.isLocked) Icons.Default.LockOpen else Icons.Default.Lock, contentDescription = null)
-                    },
-                    onClick = {
-                      menuExpanded = false
-                      onToggleLock()
-                    },
-                  )
-                  DropdownMenuItem(
-                    text = { Text("ゴミ箱へ移動") },
-                    leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
-                    onClick = {
-                      menuExpanded = false
-                      onMoveToTrash()
-                    },
-                  )
-                }
+                  inTrash = false,
+                  onDismiss = { menuExpanded = false },
+                  onMoveToFolder = onMoveToFolder,
+                  onEditTags = onEditTags,
+                  onShareToDrive = onShareToDrive,
+                  onRename = onRename,
+                  onDuplicateKeepLinks = onDuplicateKeepLinks,
+                  onDuplicateStripLinks = onDuplicateStripLinks,
+                  onToggleLock = onToggleLock,
+                  onMoveToTrash = onMoveToTrash,
+                  onRestore = onRestore,
+                  onDeletePermanently = onDeletePermanently,
+                )
               }
             } else {
               Box {
@@ -1978,27 +2666,22 @@ private fun NotebookCard(
                     modifier = Modifier.size(18.dp),
                   )
                 }
-                DropdownMenu(
+                NotebookActionDropdownMenu(
+                  meta = meta,
                   expanded = menuExpanded,
-                  onDismissRequest = { menuExpanded = false },
-                ) {
-                  DropdownMenuItem(
-                    text = { Text("復元") },
-                    leadingIcon = { Icon(Icons.Default.RestoreFromTrash, contentDescription = null) },
-                    onClick = {
-                      menuExpanded = false
-                      onRestore()
-                    },
-                  )
-                  DropdownMenuItem(
-                    text = { Text("完全削除") },
-                    leadingIcon = { Icon(Icons.Default.DeleteForever, contentDescription = null) },
-                    onClick = {
-                      menuExpanded = false
-                      onDeletePermanently()
-                    },
-                  )
-                }
+                  inTrash = true,
+                  onDismiss = { menuExpanded = false },
+                  onMoveToFolder = onMoveToFolder,
+                  onEditTags = onEditTags,
+                  onShareToDrive = onShareToDrive,
+                  onRename = onRename,
+                  onDuplicateKeepLinks = onDuplicateKeepLinks,
+                  onDuplicateStripLinks = onDuplicateStripLinks,
+                  onToggleLock = onToggleLock,
+                  onMoveToTrash = onMoveToTrash,
+                  onRestore = onRestore,
+                  onDeletePermanently = onDeletePermanently,
+                )
               }
             }
           }

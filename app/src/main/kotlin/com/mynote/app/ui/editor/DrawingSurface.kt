@@ -1,6 +1,8 @@
 package com.mynote.app.ui.editor
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -26,6 +28,7 @@ import androidx.compose.ui.graphics.withSaveLayer
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputEventHandler
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.SuspendingPointerInputModifierNode
@@ -103,8 +106,8 @@ fun DrawingSurface(
   layers: List<LayerRenderData>,
   activeLayerId: String,
   activeLayerLocked: Boolean,
-  canvasStrokeRenderer: CanvasStrokeRenderer,
-  currentBrush: Brush,
+  canvasStrokeRenderer: CanvasStrokeRenderer?,
+  currentBrush: Brush?,
   activeTool: EditorTool,
   camera: CanvasCamera,
   smartInversion: Boolean,
@@ -258,6 +261,11 @@ fun DrawingSurface(
   }
 
   Box(modifier = modifier.fillMaxSize()) {
+    val selfConsumedDownHolder = remember {
+      object {
+        var pointerId: PointerId? = null
+      }
+    }
     // Layer 1: Dry ink across all visible layers (bottom-to-top) + Stylus Hover Cursor
     Canvas(modifier = Modifier.fillMaxSize()) {
       val nativeCanvas = drawContext.canvas.nativeCanvas
@@ -434,7 +442,7 @@ fun DrawingSurface(
             if (!drawCustomStyledStroke(timed, strokeMatrix)) {
               nativeCanvas.withSave {
                 concat(strokeMatrix)
-                canvasStrokeRenderer.draw(
+                canvasStrokeRenderer?.draw(
                   canvas = this,
                   stroke = stroke,
                   strokeToScreenTransform = strokeMatrix,
@@ -445,7 +453,7 @@ fun DrawingSurface(
         } else if (!drawCustomStyledStroke(timed, strokeMatrix)) {
           nativeCanvas.withSave {
             concat(strokeMatrix)
-            canvasStrokeRenderer.draw(
+            canvasStrokeRenderer?.draw(
               canvas = this,
               stroke = stroke,
               strokeToScreenTransform = strokeMatrix,
@@ -569,7 +577,8 @@ fun DrawingSurface(
 
       // Stylus hover cursor nib preview (Spec Item 23)
       hoverScreenPos?.let { hp ->
-        val radiusPx = ((currentBrushState.size * currentCamera.zoom * density) / 2f).coerceIn(3f, 36f)
+        val brushSize = currentBrushState?.size ?: 3f
+        val radiusPx = ((brushSize * currentCamera.zoom * density) / 2f).coerceIn(3f, 36f)
         drawCircle(
           color = Color(0xFF0F766E).copy(alpha = 0.6f),
           radius = radiusPx,
@@ -768,25 +777,28 @@ fun DrawingSurface(
         )
       }
 
-      EditorTool.PEN -> if (!activeLayerLocked) {
-        InProgressStrokes(
-          defaultBrush = currentBrushState,
-          nextBrush = { currentBrushState },
-          pointerEventToWorldTransform = screenToWorldComposeMatrix,
-          strokeToWorldTransform = identityComposeMatrix,
-          onStrokesFinished = { newStrokes ->
-            val allowFingerDrawing = !currentStylusOnly && currentFingerMode == FingerTouchMode.DRAW
-            val accepted = if (allowFingerDrawing) {
-              newStrokes
-            } else {
-              newStrokes.filter { it.inputs.getToolType() != InputToolType.TOUCH }
-            }
-            if (accepted.isNotEmpty()) {
-              pendingStrokes = pendingStrokes + accepted
-              currentOnStrokesFinished(accepted)
-            }
-          },
-        )
+      EditorTool.PEN -> {
+        val activeBrush = currentBrushState
+        if (!activeLayerLocked && activeBrush != null) {
+          InProgressStrokes(
+            defaultBrush = activeBrush,
+            nextBrush = { currentBrushState ?: activeBrush },
+            pointerEventToWorldTransform = screenToWorldComposeMatrix,
+            strokeToWorldTransform = identityComposeMatrix,
+            onStrokesFinished = { newStrokes ->
+              val allowFingerDrawing = !currentStylusOnly && currentFingerMode == FingerTouchMode.DRAW
+              val accepted = if (allowFingerDrawing) {
+                newStrokes
+              } else {
+                newStrokes.filter { it.inputs.getToolType() != InputToolType.TOUCH }
+              }
+              if (accepted.isNotEmpty()) {
+                pendingStrokes = pendingStrokes + accepted
+                currentOnStrokesFinished(accepted)
+              }
+            },
+          )
+        }
       }
     }
 
@@ -888,12 +900,7 @@ fun DrawingSurface(
                 lassoingWithFinger = false
                 firedStylusOneShot = false
                 firstTouchScreenPos = null
-                if (pressedChanges.none { it.isConsumed } &&
-                  currentActiveToolState != EditorTool.SHAPE &&
-                  currentActiveToolState != EditorTool.TAPE
-                ) {
-                  currentOnPointerDownOnCanvas()
-                }
+                selfConsumedDownHolder.pointerId = null
               }
 
               val touchChanges = pressedChanges.filter { it.type == PointerType.Touch }
@@ -922,6 +929,9 @@ fun DrawingSurface(
               }
               val activeStylusChange = physicalEraser ?: stylusPtr
               if (stylusBtnAct != null && stylusBtnAct != StylusButtonAction.NONE && activeStylusChange != null && !activeStylusChange.isConsumed) {
+                if (selfConsumedDownHolder.pointerId == null) {
+                  selfConsumedDownHolder.pointerId = activeStylusChange.id
+                }
                 when (stylusBtnAct) {
                   StylusButtonAction.ERASER -> {
                     if (!erasingWithStylus) {
@@ -965,22 +975,27 @@ fun DrawingSurface(
                   }
                   StylusButtonAction.NONE -> Unit
                 }
-              } else if (stylusPtr != null && currentActiveToolState == EditorTool.PEN) {
-                // Passive sound/haptic feedback for stylus drawing — NEVER consumes stylus pointer!
-                val fm = currentFeedbackManager
-                if (fm != null && (currentPenSoundEnabled || currentPenHapticEnabled)) {
-                  val nowMs = System.currentTimeMillis()
-                  val prev = lastStylusPos
-                  if (prev == null) {
-                    fm.onStylusDown(hostView, currentPenSoundEnabled, currentPenHapticEnabled)
-                  } else {
-                    val dt = (nowMs - lastStylusTimeMs).coerceAtLeast(1L)
-                    val dist = hypot(stylusPtr.position.x - prev.x, stylusPtr.position.y - prev.y)
-                    val velocity = dist * 1000f / dt
-                    fm.onStylusMove(hostView, velocity, currentPenSoundEnabled, currentPenHapticEnabled)
+              } else if (stylusPtr != null && !stylusPtr.isConsumed) {
+                if (selfConsumedDownHolder.pointerId == null) {
+                  selfConsumedDownHolder.pointerId = stylusPtr.id
+                }
+                if (currentActiveToolState == EditorTool.PEN) {
+                  // Passive sound/haptic feedback for stylus drawing — NEVER consumes stylus pointer!
+                  val fm = currentFeedbackManager
+                  if (fm != null && (currentPenSoundEnabled || currentPenHapticEnabled)) {
+                    val nowMs = System.currentTimeMillis()
+                    val prev = lastStylusPos
+                    if (prev == null) {
+                      fm.onStylusDown(hostView, currentPenSoundEnabled, currentPenHapticEnabled)
+                    } else {
+                      val dt = (nowMs - lastStylusTimeMs).coerceAtLeast(1L)
+                      val dist = hypot(stylusPtr.position.x - prev.x, stylusPtr.position.y - prev.y)
+                      val velocity = dist * 1000f / dt
+                      fm.onStylusMove(hostView, velocity, currentPenSoundEnabled, currentPenHapticEnabled)
+                    }
+                    lastStylusPos = stylusPtr.position
+                    lastStylusTimeMs = nowMs
                   }
-                  lastStylusPos = stylusPtr.position
-                  lastStylusTimeMs = nowMs
                 }
               }
 
@@ -1032,33 +1047,66 @@ fun DrawingSurface(
                     else -> FingerTouchMode.DRAW
                   }
                   when (effectiveFingerMode) {
-                    FingerTouchMode.LASSO -> {
-                      if (!currentActiveLayerLocked) {
-                        val wp = currentCamera.screenToWorldPoint(tc.position, currentDensity)
-                        if (!lassoingWithFinger) {
-                          lassoingWithFinger = true
-                          currentOnLassoStart(wp)
-                        } else {
-                          currentOnLassoDrag(wp)
+                      FingerTouchMode.LASSO -> {
+                        if (selfConsumedDownHolder.pointerId == null) {
+                          selfConsumedDownHolder.pointerId = tc.id
+                        }
+                        if (!currentActiveLayerLocked) {
+                          val wp = currentCamera.screenToWorldPoint(tc.position, currentDensity)
+                          if (!lassoingWithFinger) {
+                            lassoingWithFinger = true
+                            currentOnLassoStart(wp)
+                          } else {
+                            currentOnLassoDrag(wp)
+                          }
+                        }
+                        tc.consume()
+                      }
+                      FingerTouchMode.NONE -> {
+                        if (selfConsumedDownHolder.pointerId == null) {
+                          selfConsumedDownHolder.pointerId = tc.id
+                        }
+                        tc.consume()
+                      }
+                      FingerTouchMode.PAN -> {
+                        if (selfConsumedDownHolder.pointerId == null) {
+                          selfConsumedDownHolder.pointerId = tc.id
+                        }
+                        val pan = tc.position - tc.previousPosition
+                        totalMovement += abs(pan.x) + abs(pan.y)
+                        if (!currentCanvasLocked && pan != Offset.Zero) {
+                          currentOnCameraTransform(tc.position, pan, 1f)
+                        }
+                        tc.consume()
+                      }
+                      FingerTouchMode.DRAW -> {
+                        if (selfConsumedDownHolder.pointerId == null) {
+                          selfConsumedDownHolder.pointerId = tc.id
                         }
                       }
-                      tc.consume()
-                    }
-                    FingerTouchMode.NONE -> {
-                      tc.consume()
-                    }
-                    FingerTouchMode.PAN -> {
-                      val pan = tc.position - tc.previousPosition
-                      totalMovement += abs(pan.x) + abs(pan.y)
-                      if (!currentCanvasLocked && pan != Offset.Zero) {
-                        currentOnCameraTransform(tc.position, pan, 1f)
-                      }
-                      tc.consume()
-                    }
-                    FingerTouchMode.DRAW -> Unit
                   }
                 }
               }
+            }
+          }
+        },
+    )
+
+    // Layer 2c: Final-pass canvas pointer-down dismiss observer (sits on top of Layer 2b with sibling
+    // fallthrough so Layer 2b, Layer 2a/InProgressStrokes, and Canvas all receive events untouched,
+    // while still running on PointerEventPass.Final even when Layer 2a holds a non-fallthrough tool).
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .pointerInputWithSiblingFallthrough(key1 = "canvas_dismiss_final") {
+          awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+            val consumedBySelf = down.id == selfConsumedDownHolder.pointerId
+            if ((!down.isConsumed || consumedBySelf) &&
+              currentActiveToolState != EditorTool.SHAPE &&
+              currentActiveToolState != EditorTool.TAPE
+            ) {
+              currentOnPointerDownOnCanvas()
             }
           }
         },

@@ -90,7 +90,10 @@ data class NotebookListUiState(
   val notebooks: List<NotebookMeta> = emptyList(),
   val allActiveNotebooks: List<NotebookMeta> = emptyList(),
   val folders: List<NotebookFolder> = emptyList(),
+  val visibleFolders: List<NotebookFolder> = emptyList(),
   val folderNotebookCounts: Map<String, Int> = emptyMap(),
+  val folderSubfolderCounts: Map<String, Int> = emptyMap(),
+  val isHierarchyMode: Boolean = true,
   val selectedFolderId: String? = null,
   val allTags: List<String> = emptyList(),
   val selectedTag: String? = null,
@@ -130,6 +133,135 @@ data class NotebookListUiState(
       settings.lastBackupAtMs > 0L &&
       (System.currentTimeMillis() - settings.lastBackupAtMs) > 14L * 24L * 60L * 60L * 1000L ||
       (allActiveNotebooks.size >= 3 && settings.lastBackupAtMs == 0L)
+
+  val isCurrentShelfEmpty: Boolean
+    get() = visibleFolders.isEmpty() && notebooks.isEmpty()
+}
+
+internal data class HomeShelfSnapshot(
+  val sortedFolders: List<NotebookFolder>,
+  val visibleFolders: List<NotebookFolder>,
+  val notebooks: List<NotebookMeta>,
+  val effectiveFolderId: String?,
+  val effectiveTag: String?,
+  val allTags: List<String>,
+  val folderNotebookCounts: Map<String, Int>,
+  val folderSubfolderCounts: Map<String, Int>,
+  val isHierarchyMode: Boolean,
+)
+
+internal fun computeHomeShelfSnapshot(
+  active: List<NotebookMeta>,
+  trashed: List<NotebookMeta>,
+  folders: List<NotebookFolder>,
+  filter: NotebookFilter,
+  query: String,
+  selectedFolderId: String?,
+  selectedTag: String?,
+  sortOrder: NotebookSortOrder,
+  contentMatchedNotebookIds: Set<String> = emptySet(),
+): HomeShelfSnapshot {
+  val sortedFolders = folders.sortedBy { it.sortOrder }
+  val validFolderIds = sortedFolders.map { it.id }.toSet()
+  val effectiveFolderId = selectedFolderId?.takeIf { it in validFolderIds }
+  val folderNotebookCounts = active.mapNotNull { it.folderId }.groupingBy { it }.eachCount()
+  val folderSubfolderCounts = sortedFolders
+    .mapNotNull { it.parentId?.takeIf { pid -> pid in validFolderIds } }
+    .groupingBy { it }
+    .eachCount()
+  val allTags = active.flatMap { it.tags }.distinct().sorted()
+  val effectiveTag = selectedTag?.takeIf { it in allTags }
+  val isHierarchyMode = filter == NotebookFilter.ALL && query.isBlank() && effectiveTag == null
+
+  val visibleFolders = if (!isHierarchyMode) {
+    emptyList()
+  } else if (effectiveFolderId == null) {
+    sortedFolders.filter { it.parentId == null || it.parentId !in validFolderIds }
+  } else {
+    sortedFolders.filter { it.parentId == effectiveFolderId }
+  }
+
+  val source = if (filter == NotebookFilter.TRASH) trashed else active
+  val filtered = source.filter { meta ->
+    val matchesFolder = if (isHierarchyMode) {
+      if (effectiveFolderId == null) {
+        meta.folderId == null || meta.folderId !in validFolderIds
+      } else {
+        meta.folderId == effectiveFolderId
+      }
+    } else {
+      true
+    }
+    val matchesTag = effectiveTag == null || meta.tags.any {
+      it == effectiveTag || it.startsWith("$effectiveTag/")
+    }
+    val matchesQuery = query.isBlank() ||
+      meta.title.contains(query, ignoreCase = true) ||
+      meta.tags.any { it.contains(query, ignoreCase = true) } ||
+      meta.id in contentMatchedNotebookIds
+    val matchesFilter = when (filter) {
+      NotebookFilter.ALL, NotebookFilter.TRASH -> true
+      NotebookFilter.PINNED -> meta.isPinned
+      NotebookFilter.UNFILED -> meta.folderId == null
+      NotebookFilter.UNTAGGED -> meta.tags.isEmpty()
+      NotebookFilter.PAGED -> meta.mode == NotebookMode.PAGED && !meta.hasPdf
+      NotebookFilter.INFINITE -> meta.mode == NotebookMode.INFINITE
+      NotebookFilter.DOCUMENT -> meta.mode == NotebookMode.DOCUMENT
+      NotebookFilter.PDF -> meta.hasPdf
+    }
+    matchesFolder && matchesTag && matchesQuery && matchesFilter
+  }.let { list ->
+    when (sortOrder) {
+      NotebookSortOrder.UPDATED_DESC -> list.sortedWith(
+        compareByDescending<NotebookMeta> { it.isPinned }.thenByDescending { it.updatedAtMs },
+      )
+      NotebookSortOrder.CREATED_DESC -> list.sortedWith(
+        compareByDescending<NotebookMeta> { it.isPinned }.thenByDescending { it.createdAtMs },
+      )
+      NotebookSortOrder.TITLE_ASC -> list.sortedWith(
+        compareByDescending<NotebookMeta> { it.isPinned }.thenBy { it.title.lowercase(Locale.getDefault()) },
+      )
+    }
+  }
+
+  return HomeShelfSnapshot(
+    sortedFolders = sortedFolders,
+    visibleFolders = visibleFolders,
+    notebooks = filtered,
+    effectiveFolderId = effectiveFolderId,
+    effectiveTag = effectiveTag,
+    allTags = allTags,
+    folderNotebookCounts = folderNotebookCounts,
+    folderSubfolderCounts = folderSubfolderCounts,
+    isHierarchyMode = isHierarchyMode,
+  )
+}
+
+internal fun buildFolderBreadcrumb(
+  selectedFolderId: String?,
+  folders: List<NotebookFolder>,
+): List<NotebookFolder> {
+  if (selectedFolderId == null) return emptyList()
+  val folderMap = folders.associateBy { it.id }
+  val chain = mutableListOf<NotebookFolder>()
+  val visited = mutableSetOf<String>()
+  var cursorId: String? = selectedFolderId
+  while (cursorId != null && cursorId !in visited) {
+    val folder = folderMap[cursorId] ?: break
+    visited.add(cursorId)
+    chain.add(folder)
+    cursorId = folder.parentId
+  }
+  return chain.asReversed()
+}
+
+internal fun buildFolderItemCountLabel(
+  notebookCount: Int,
+  subfolderCount: Int,
+): String = when {
+  subfolderCount > 0 && notebookCount > 0 -> "フォルダ ${subfolderCount}・ノート ${notebookCount}"
+  subfolderCount > 0 -> "フォルダ ${subfolderCount}件"
+  else -> "ノート ${notebookCount}件"
 }
 
 private data class HomeFilterState(
@@ -195,57 +327,29 @@ class NotebookListViewModel(
     val fs = values[4] as HomeFilterState
     val rs = values[5] as HomeRemoteState
 
-    val validFolderIds = folders.map { it.id }.toSet()
-    val effectiveFolderId = fs.selectedFolderId?.takeIf { it in validFolderIds }
-    val folderCounts = active.mapNotNull { it.folderId }.groupingBy { it }.eachCount()
-    val allTags = active.flatMap { it.tags }.distinct().sorted()
-    val effectiveTag = fs.selectedTag?.takeIf { it in allTags }
-
-    val source = if (fs.filter == NotebookFilter.TRASH) trashed else active
-    val filtered = source.filter { meta ->
-      val matchesFolder = fs.filter == NotebookFilter.TRASH ||
-        effectiveFolderId == null ||
-        meta.folderId == effectiveFolderId
-      val matchesTag = effectiveTag == null || meta.tags.any {
-        it == effectiveTag || it.startsWith("$effectiveTag/")
-      }
-      val matchesQuery = fs.query.isBlank() ||
-        meta.title.contains(fs.query, ignoreCase = true) ||
-        meta.tags.any { it.contains(fs.query, ignoreCase = true) } ||
-        meta.id in fs.contentMatchedNotebookIds
-      val matchesFilter = when (fs.filter) {
-        NotebookFilter.ALL, NotebookFilter.TRASH -> true
-        NotebookFilter.PINNED -> meta.isPinned
-        NotebookFilter.UNFILED -> meta.folderId == null
-        NotebookFilter.UNTAGGED -> meta.tags.isEmpty()
-        NotebookFilter.PAGED -> meta.mode == NotebookMode.PAGED && !meta.hasPdf
-        NotebookFilter.INFINITE -> meta.mode == NotebookMode.INFINITE
-        NotebookFilter.DOCUMENT -> meta.mode == NotebookMode.DOCUMENT
-        NotebookFilter.PDF -> meta.hasPdf
-      }
-      matchesFolder && matchesTag && matchesQuery && matchesFilter
-    }.let { list ->
-      when (fs.sortOrder) {
-        NotebookSortOrder.UPDATED_DESC -> list.sortedWith(
-          compareByDescending<NotebookMeta> { it.isPinned }.thenByDescending { it.updatedAtMs },
-        )
-        NotebookSortOrder.CREATED_DESC -> list.sortedWith(
-          compareByDescending<NotebookMeta> { it.isPinned }.thenByDescending { it.createdAtMs },
-        )
-        NotebookSortOrder.TITLE_ASC -> list.sortedWith(
-          compareByDescending<NotebookMeta> { it.isPinned }.thenBy { it.title.lowercase(Locale.getDefault()) },
-        )
-      }
-    }
+    val snap = computeHomeShelfSnapshot(
+      active = active,
+      trashed = trashed,
+      folders = folders,
+      filter = fs.filter,
+      query = fs.query,
+      selectedFolderId = fs.selectedFolderId,
+      selectedTag = fs.selectedTag,
+      sortOrder = fs.sortOrder,
+      contentMatchedNotebookIds = fs.contentMatchedNotebookIds,
+    )
 
     NotebookListUiState(
-      notebooks = filtered,
+      notebooks = snap.notebooks,
       allActiveNotebooks = active,
-      folders = folders,
-      folderNotebookCounts = folderCounts,
-      selectedFolderId = effectiveFolderId,
-      allTags = allTags,
-      selectedTag = effectiveTag,
+      folders = snap.sortedFolders,
+      visibleFolders = snap.visibleFolders,
+      folderNotebookCounts = snap.folderNotebookCounts,
+      folderSubfolderCounts = snap.folderSubfolderCounts,
+      isHierarchyMode = snap.isHierarchyMode,
+      selectedFolderId = snap.effectiveFolderId,
+      allTags = snap.allTags,
+      selectedTag = snap.effectiveTag,
       sortOrder = fs.sortOrder,
       isListView = fs.isListView,
       isSelectionMode = fs.isSelectionMode,
@@ -276,9 +380,7 @@ class NotebookListViewModel(
       companionUrl = rs.companionUrl,
       isLoading = !rs.isReady,
       statusMessage = rs.statusMessage,
-    ).let { st ->
-      st.copy(folders = st.folders.sortedBy { it.sortOrder })
-    }
+    )
   }.stateIn(
     scope = viewModelScope,
     started = SharingStarted.WhileSubscribed(5_000),
@@ -411,10 +513,11 @@ class NotebookListViewModel(
   }
 
   fun deleteFolder(folderId: String) {
+    val parentOfDeleted = uiState.value.folders.firstOrNull { it.id == folderId }?.parentId
     viewModelScope.launch {
       repository.deleteFolder(folderId)
       filterState.update {
-        if (it.selectedFolderId == folderId) it.copy(selectedFolderId = null) else it
+        if (it.selectedFolderId == folderId) it.copy(selectedFolderId = parentOfDeleted) else it
       }
       reportStatus("フォルダを削除しました（ノートは保持されます）")
     }
