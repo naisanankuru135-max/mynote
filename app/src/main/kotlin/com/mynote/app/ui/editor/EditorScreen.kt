@@ -4176,7 +4176,7 @@ private fun EditorTopBar(
 }
 
 @Composable
-private fun EditorToolBar(
+internal fun EditorToolBar(
   activeTool: EditorTool,
   hasPdf: Boolean,
   activeLayerLocked: Boolean,

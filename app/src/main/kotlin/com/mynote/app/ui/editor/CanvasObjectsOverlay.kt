@@ -85,6 +85,7 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -914,6 +915,7 @@ fun CanvasObjectsOverlay(
       Box(
         modifier = Modifier
           .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
+          .testTag("lasso_selection_body")
           .size(width = (boxW / density).dp, height = (boxH / density).dp)
           .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
           .pointerInput(Unit) {
@@ -1053,8 +1055,6 @@ fun CanvasObjectsOverlay(
         tonalElevation = 6.dp,
         shadowElevation = 6.dp,
         modifier = Modifier
-          .widthIn(max = (maxWidth - 24.dp).coerceAtLeast(180.dp))
-          .onSizeChanged { actionBarSizePx = it }
           .offset {
             val padPx = 12f * density
             val topSafePx = 116f * density
@@ -1069,6 +1069,9 @@ fun CanvasObjectsOverlay(
             val clampedY = rawY.coerceIn(topSafePx, (containerH - barH - padPx).coerceAtLeast(topSafePx))
             IntOffset(clampedX.roundToInt(), clampedY.roundToInt())
           }
+          .widthIn(max = (maxWidth - 24.dp).coerceAtLeast(180.dp))
+          .onSizeChanged { actionBarSizePx = it }
+          .testTag("lasso_action_bar")
           .pointerInput(Unit) {},
       ) {
         Row(

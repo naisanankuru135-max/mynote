@@ -1,0 +1,328 @@
+package com.mynote.app
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeRight
+import com.mynote.app.data.PageObjects
+import com.mynote.app.data.TableItem
+import com.mynote.app.ui.editor.CanvasCamera
+import com.mynote.app.ui.editor.CanvasObjectsOverlay
+import com.mynote.app.ui.editor.EditorTool
+import com.mynote.app.ui.editor.EditorToolBar
+import com.mynote.app.ui.theme.MyNoteTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w800dp-h1280dp-xhdpi")
+class EditorUiRobolectricTest {
+
+  @get:Rule
+  val composeTestRule = createComposeRule()
+
+  @Composable
+  private fun TestCanvasObjectsOverlay(
+    objects: PageObjects = PageObjects(),
+    pageWidthDp: Float = 794f,
+    activeTool: EditorTool = EditorTool.PAN,
+    selectedStrokeBoundsWorld: Rect? = null,
+    selectedObjectId: String? = null,
+    onMoveTable: (String, Float, Float) -> Unit = { _, _, _ -> },
+    onMoveTableEnd: () -> Unit = {},
+    onDeleteTable: (String) -> Unit = {},
+    onMoveLassoSelection: (Float, Float) -> Unit = { _, _ -> },
+    onMoveLassoSelectionEnd: () -> Unit = {},
+  ) {
+    CanvasObjectsOverlay(
+      objects = objects,
+      camera = CanvasCamera(zoom = 1f, panX = 0f, panY = 0f),
+      pageWidthDp = pageWidthDp,
+      activeTool = activeTool,
+      isReadingMode = false,
+      resolveMediaFile = { File(it) },
+      resolveFontFile = { File(it) },
+      previewShape = null,
+      previewTape = null,
+      lassoWorldPoints = emptyList(),
+      selectedStrokeBoundsWorld = selectedStrokeBoundsWorld,
+      verticalSpaceGuideYDp = null,
+      verticalSpaceDeltaYDp = 0f,
+      laserPoints = emptyList(),
+      laserNowMs = 0L,
+      laserDurationMs = 1500L,
+      onToggleTapeReveal = {},
+      onDeleteTape = {},
+      onMoveTextBox = { _, _, _ -> },
+      onMoveTextBoxEnd = {},
+      onEditTextBox = {},
+      onMoveStickyNote = { _, _, _ -> },
+      onMoveStickyNoteEnd = {},
+      onToggleStickyExpand = {},
+      onEditStickyNote = {},
+      onMoveTable = onMoveTable,
+      onMoveTableEnd = onMoveTableEnd,
+      onEditTableCell = { _, _, _ -> },
+      onDeleteTable = onDeleteTable,
+      onDeleteShape = {},
+      onMoveLassoSelection = onMoveLassoSelection,
+      onMoveLassoSelectionEnd = onMoveLassoSelectionEnd,
+      onDuplicateLassoSelection = {},
+      onDeleteLassoSelection = {},
+      onClearLassoSelection = {},
+      selectedObjectId = selectedObjectId,
+    )
+  }
+
+  private fun assertNodeInsideContainer(nodeTag: String, rootTag: String = "test_root", minTopPx: Float = 0f) {
+    val rootBounds = composeTestRule.onNodeWithTag(rootTag).fetchSemanticsNode().boundsInRoot
+    val node = composeTestRule.onNodeWithTag(nodeTag)
+    node.assertExists()
+    node.assertIsDisplayed()
+    val b = node.fetchSemanticsNode().boundsInRoot
+    assertTrue(
+      "$nodeTag clipped on left: left=${b.left}, rootLeft=${rootBounds.left}",
+      b.left >= rootBounds.left - 1f,
+    )
+    assertTrue(
+      "$nodeTag clipped on right: right=${b.right}, rootRight=${rootBounds.right}",
+      b.right <= rootBounds.right + 1f,
+    )
+    assertTrue(
+      "$nodeTag clipped on top: top=${b.top}, minTopPx=$minTopPx",
+      b.top >= minTopPx - 1f,
+    )
+    assertTrue(
+      "$nodeTag clipped on bottom: bottom=${b.bottom}, rootBottom=${rootBounds.bottom}",
+      b.bottom <= rootBounds.bottom + 1f,
+    )
+  }
+
+  @Test
+  fun tableSelectionFrame_nearTopRight_deleteButtonVisibleClickable_andDragMoves() {
+    var deletedTableId: String? = null
+    var movedDx = 0f
+    var movedDy = 0f
+    var moveEndCount = 0
+    var densityPx = 1f
+
+    composeTestRule.setContent {
+      densityPx = LocalDensity.current.density
+      val table = remember {
+        TableItem(
+          id = "tbl-1",
+          x = 520f,
+          y = 24f,
+          rows = 4,
+          cols = 4,
+          cellWidthDp = 70f,
+          cellHeightDp = 42f,
+        )
+      }
+      MyNoteTheme {
+        Box(modifier = Modifier.fillMaxSize().testTag("test_root")) {
+          TestCanvasObjectsOverlay(
+            objects = PageObjects(tables = listOf(table)),
+            selectedObjectId = "tbl-1",
+            onMoveTable = { id, dx, dy ->
+              if (id == "tbl-1") {
+                movedDx += dx
+                movedDy += dy
+              }
+            },
+            onMoveTableEnd = { moveEndCount++ },
+            onDeleteTable = { deletedTableId = it },
+          )
+        }
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    assertNodeInsideContainer("object_selection_action_bar", minTopPx = 110f * densityPx)
+    assertNodeInsideContainer("object_selection_delete_button", minTopPx = 110f * densityPx)
+
+    composeTestRule.onNodeWithTag("object_selection_body").performTouchInput {
+      swipeRight()
+      swipeDown()
+    }
+    composeTestRule.waitForIdle()
+    assertTrue("Expected non-zero table X drag, got $movedDx", movedDx > 1f)
+    assertTrue("Expected non-zero table Y drag, got $movedDy", movedDy > 1f)
+    assertTrue("Expected onMoveTableEnd called after drag", moveEndCount >= 1)
+
+    composeTestRule.onNodeWithTag("object_selection_delete_button").performClick()
+    composeTestRule.waitForIdle()
+    assertEquals("tbl-1", deletedTableId)
+  }
+
+  @Test
+  fun lassoActionBar_nearTopRight_clampedInsideScreen_andDragMoves() {
+    var lassoDx = 0f
+    var lassoDy = 0f
+    var lassoEndCount = 0
+    var densityPx = 1f
+
+    composeTestRule.setContent {
+      densityPx = LocalDensity.current.density
+      MyNoteTheme {
+        Box(modifier = Modifier.fillMaxSize().testTag("test_root")) {
+          TestCanvasObjectsOverlay(
+            activeTool = EditorTool.PEN,
+            selectedStrokeBoundsWorld = Rect(left = 560f, top = 16f, right = 760f, bottom = 140f),
+            onMoveLassoSelection = { dx, dy ->
+              lassoDx += dx
+              lassoDy += dy
+            },
+            onMoveLassoSelectionEnd = { lassoEndCount++ },
+          )
+        }
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    assertNodeInsideContainer("lasso_action_bar", minTopPx = 110f * densityPx)
+
+    composeTestRule.onNodeWithTag("lasso_selection_body").performTouchInput {
+      swipeRight()
+      swipeDown()
+    }
+    composeTestRule.waitForIdle()
+    assertTrue("Expected non-zero lasso X drag, got $lassoDx", lassoDx > 1f)
+    assertTrue("Expected non-zero lasso Y drag, got $lassoDy", lassoDy > 1f)
+    assertTrue("Expected onMoveLassoSelectionEnd called", lassoEndCount >= 1)
+  }
+
+  @Test
+  @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
+  fun narrowPhoneScreen_tableDeleteAndLassoBar_neverClip() {
+    var densityPx = 1f
+    composeTestRule.setContent {
+      densityPx = LocalDensity.current.density
+      val table = remember {
+        TableItem(
+          id = "tbl-phone",
+          x = 180f,
+          y = 18f,
+          rows = 4,
+          cols = 4,
+          cellWidthDp = 64f,
+          cellHeightDp = 40f,
+        )
+      }
+      MyNoteTheme {
+        Box(modifier = Modifier.fillMaxSize().testTag("test_root")) {
+          TestCanvasObjectsOverlay(
+            objects = PageObjects(tables = listOf(table)),
+            pageWidthDp = 360f,
+            activeTool = EditorTool.LASSO,
+            selectedStrokeBoundsWorld = Rect(left = 200f, top = 220f, right = 350f, bottom = 340f),
+            selectedObjectId = "tbl-phone",
+          )
+        }
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    assertNodeInsideContainer("object_selection_action_bar", minTopPx = 110f * densityPx)
+    assertNodeInsideContainer("object_selection_delete_button", minTopPx = 110f * densityPx)
+    assertNodeInsideContainer("lasso_action_bar", minTopPx = 110f * densityPx)
+  }
+
+  @Test
+  @Config(sdk = [34], qualifiers = "w1280dp-h800dp-xhdpi")
+  fun wideTabletLandscape_tableDeleteAndLassoBar_neverClip() {
+    var densityPx = 1f
+    composeTestRule.setContent {
+      densityPx = LocalDensity.current.density
+      val table = remember {
+        TableItem(
+          id = "tbl-tab",
+          x = 1040f,
+          y = 20f,
+          rows = 4,
+          cols = 5,
+          cellWidthDp = 70f,
+          cellHeightDp = 42f,
+        )
+      }
+      MyNoteTheme {
+        Box(modifier = Modifier.fillMaxSize().testTag("test_root")) {
+          TestCanvasObjectsOverlay(
+            objects = PageObjects(tables = listOf(table)),
+            pageWidthDp = 1280f,
+            activeTool = EditorTool.LASSO,
+            selectedStrokeBoundsWorld = Rect(left = 1020f, top = 24f, right = 1250f, bottom = 150f),
+            selectedObjectId = "tbl-tab",
+          )
+        }
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    assertNodeInsideContainer("object_selection_action_bar", minTopPx = 110f * densityPx)
+    assertNodeInsideContainer("object_selection_delete_button", minTopPx = 110f * densityPx)
+    assertNodeInsideContainer("lasso_action_bar", minTopPx = 110f * densityPx)
+  }
+
+  @Test
+  fun editorToolBar_allToolsRenderAndSwitchWithoutCrash() {
+    var latestTool: EditorTool = EditorTool.PEN
+    composeTestRule.setContent {
+      var activeTool by remember { mutableStateOf(EditorTool.PEN) }
+      MyNoteTheme {
+        EditorToolBar(
+          activeTool = activeTool,
+          hasPdf = true,
+          activeLayerLocked = false,
+          showLabels = true,
+          onSelectTool = {
+            activeTool = it
+            latestTool = it
+          },
+        )
+      }
+    }
+
+    val expectedTools = listOf(
+      "消去" to EditorTool.ERASER,
+      "なげなわ" to EditorTool.LASSO,
+      "図形" to EditorTool.SHAPE,
+      "テープ" to EditorTool.TAPE,
+      "縦余白" to EditorTool.VERTICAL_SPACE,
+      "レーザー" to EditorTool.LASER,
+      "PDF文字" to EditorTool.PDF_TEXT_EDIT,
+      "塗り潰し" to EditorTool.FILL_REGION,
+      "押し曲げ" to EditorTool.NUDGE,
+      "移動" to EditorTool.PAN,
+      "ペン" to EditorTool.PEN,
+    )
+
+    for ((label, tool) in expectedTools) {
+      composeTestRule.onNodeWithText(label).performScrollTo().performClick()
+      composeTestRule.waitForIdle()
+      assertEquals(tool, latestTool)
+    }
+  }
+}

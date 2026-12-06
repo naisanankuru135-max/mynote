@@ -49,6 +49,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -126,6 +127,7 @@ fun CanvasObjectSelectionFrame(
   Box(
     modifier = Modifier
       .offset { IntOffset(tl.x.roundToInt(), tl.y.roundToInt()) }
+      .testTag("object_selection_body")
       .size(width = widthDp, height = heightDp)
       .border(BorderStroke(2.dp, primaryColor), RoundedCornerShape(6.dp))
       .pointerInputWithSiblingFallthrough(key1 = hit.id) {
@@ -225,6 +227,7 @@ fun CanvasObjectSelectionFrame(
     shadowElevation = 3.dp,
     modifier = Modifier
       .offset { IntOffset((tl.x + widthPx - 14f * density).roundToInt(), (tl.y + heightPx - 14f * density).roundToInt()) }
+      .testTag("object_selection_resize_handle")
       .size(28.dp)
       .pointerInput(hit.id) {
         awaitEachGesture {
@@ -279,8 +282,6 @@ fun CanvasObjectSelectionFrame(
     tonalElevation = 6.dp,
     shadowElevation = 6.dp,
     modifier = Modifier
-      .widthIn(max = (maxBarWidthDp - 24.dp).coerceAtLeast(180.dp))
-      .onSizeChanged { actionBarSizePx = it }
       .offset {
         val padPx = 12f * density
         val topSafePx = 116f * density
@@ -295,6 +296,9 @@ fun CanvasObjectSelectionFrame(
         val clampedY = rawY.coerceIn(topSafePx, (containerH - barH - padPx).coerceAtLeast(topSafePx))
         IntOffset(clampedX.roundToInt(), clampedY.roundToInt())
       }
+      .widthIn(max = (maxBarWidthDp - 24.dp).coerceAtLeast(180.dp))
+      .onSizeChanged { actionBarSizePx = it }
+      .testTag("object_selection_action_bar")
       .pointerInput(Unit) {},
   ) {
     Row(
@@ -305,6 +309,7 @@ fun CanvasObjectSelectionFrame(
       TextButton(
         onClick = { onDelete(hit.kind, hit.id) },
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+        modifier = Modifier.testTag("object_selection_delete_button"),
       ) {
         Icon(
           Icons.Default.Delete,
