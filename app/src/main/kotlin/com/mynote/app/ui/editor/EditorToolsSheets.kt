@@ -64,6 +64,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -849,6 +850,14 @@ fun AudioAndAiSheet(
   onToggleNoiseSuppression: () -> Unit = {},
   onAddAudioBookmark: () -> Unit = {},
   onExportAllAudioZip: () -> Unit = {},
+  kanariaModelState: com.mynote.app.data.KanariaModelState = com.mynote.app.data.KanariaModelState(isInstalled = true),
+  isTranscribingAudio: Boolean = false,
+  transcribingClipId: String? = null,
+  transcribeProgress: Float = 0f,
+  onDownloadKanaria: () -> Unit = {},
+  onCancelKanaria: () -> Unit = {},
+  onSummarizeClipTranscript: (AudioClipMeta) -> Unit = {},
+  onGenerateQuizFromClip: (AudioClipMeta) -> Unit = {},
 ) {
   var customPrompt by remember { mutableStateOf("") }
 
@@ -860,7 +869,57 @@ fun AudioAndAiSheet(
         .padding(horizontal = 20.dp, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Text("音声同期録音 ＆ Gemini AI アシスタント", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      Text("音声同期録音 ＆ Kanaria オフライン文字起こし", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+      // Kanaria v1.0 offline ASR status / on-demand downloader
+      val totalMb = (kanariaModelState.totalBytes / (1024L * 1024L)).coerceAtLeast(1L)
+      val dlMb = (kanariaModelState.downloadedBytes / (1024L * 1024L))
+      Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (kanariaModelState.isInstalled) {
+          MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+        } else {
+          MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
+        },
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          if (kanariaModelState.isDownloading) {
+            LinearProgressIndicator(
+              progress = { kanariaModelState.progressFraction },
+              modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Text(
+                "Kanaria v1.0 取得中: ${kanariaModelState.currentFileName} (${dlMb}/${totalMb} MB)",
+                style = MaterialTheme.typography.labelSmall,
+              )
+              TextButton(onClick = onCancelKanaria) { Text("キャンセル") }
+            }
+          } else if (kanariaModelState.isInstalled) {
+            Text(
+              "Kanaria v1.0 オフライン文字起こし準備完了（端末内完結・クラウド音声送信なし）",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+          } else {
+            Text(
+              "オフライン日本語文字起こしには Kanaria v1.0 モデル（約${totalMb}MB）のダウンロードが必要です",
+              style = MaterialTheme.typography.labelSmall,
+            )
+            kanariaModelState.errorMessage?.let { err ->
+              Text(err, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+            }
+            FilledTonalButton(onClick = onDownloadKanaria) {
+              Text("Kanaria v1.0 をダウンロード")
+            }
+          }
+        }
+      }
 
       // Audio Recording Bar
       Surface(
@@ -968,13 +1027,63 @@ fun AudioAndAiSheet(
                   Text(clip.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                   Text("長さ: ${formatDuration(clip.durationMs)}", style = MaterialTheme.typography.labelSmall)
                 }
-                TextButton(onClick = { onTranscribeClip(clip) }, enabled = !aiBusy) {
-                  Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                TextButton(
+                  onClick = { onTranscribeClip(clip) },
+                  enabled = !isTranscribingAudio && !aiBusy && kanariaModelState.isInstalled,
+                ) {
+                  Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp))
                   Spacer(Modifier.width(4.dp))
-                  Text("文字起こし")
+                  Text("オフライン文字起こし")
                 }
                 IconButton(onClick = { onDeleteClip(clip.id) }, modifier = Modifier.size(30.dp)) {
                   Icon(Icons.Default.Delete, contentDescription = "削除", modifier = Modifier.size(16.dp))
+                }
+              }
+              if (isTranscribingAudio && transcribingClipId == clip.id) {
+                LinearProgressIndicator(
+                  progress = { transcribeProgress },
+                  modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                  text = "VAD分割・Kanaria v1.0 で文字起こし中… ${(transcribeProgress * 100).toInt()}%",
+                  style = MaterialTheme.typography.labelSmall,
+                )
+              }
+              if (clip.transcript.isNotBlank()) {
+                Surface(
+                  shape = RoundedCornerShape(8.dp),
+                  color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 120.dp),
+                ) {
+                  Text(
+                    text = clip.transcript,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier
+                      .verticalScroll(rememberScrollState())
+                      .padding(8.dp),
+                  )
+                }
+                Row(
+                  modifier = Modifier.horizontalScroll(rememberScrollState()),
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  TextButton(onClick = { onInsertAiTextToPage(clip.transcript) }) {
+                    Text("ノートへ貼付", style = MaterialTheme.typography.labelSmall)
+                  }
+                  TextButton(
+                    onClick = { onSummarizeClipTranscript(clip) },
+                    enabled = !aiBusy && hasApiKey,
+                  ) {
+                    Text("AI要約", style = MaterialTheme.typography.labelSmall)
+                  }
+                  TextButton(
+                    onClick = { onGenerateQuizFromClip(clip) },
+                    enabled = !aiBusy && hasApiKey,
+                  ) {
+                    Text("AI問題作成", style = MaterialTheme.typography.labelSmall)
+                  }
                 }
               }
               if (clip.aiSummary.isNotBlank()) {

@@ -444,7 +444,7 @@ fun CanvasObjectsOverlay(
                 val d = main.positionChange()
                 if (d != Offset.Zero) {
                   dragging = true
-                  val s = currentScale.coerceAtLeast(0.1f)
+                  val s = currentScale.coerceAtLeast(0.02f)
                   currentDispatchMove(hit.kind, hit.id, d.x / s, d.y / s)
                 }
               }

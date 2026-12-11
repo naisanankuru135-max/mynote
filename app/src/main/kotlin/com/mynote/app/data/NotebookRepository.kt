@@ -17,6 +17,7 @@ import kotlinx.serialization.json.Json
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
@@ -31,6 +32,18 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
+
+class EmptyBackupException(message: String) : IOException(message)
+
+data class BackupMergeReport(
+  val addedNotebooks: Int = 0,
+  val updatedNotebooks: Int = 0,
+  val deletedNotebooks: Int = 0,
+  val mergedFolders: Int = 0,
+  val deletedFolders: Int = 0,
+  val localHasNewerOrExtraData: Boolean = false,
+  val remoteWasEmpty: Boolean = false,
+)
 
 data class DueTapeItem(
   val notebookId: String,
@@ -215,6 +228,8 @@ interface NotebookRepository {
   suspend fun exportAllNotebooksZip(outputStream: OutputStream)
   suspend fun importBackupZip(inputStream: InputStream): NotebookMeta?
   suspend fun importBackupOrBundleZip(inputStream: InputStream): List<NotebookMeta>
+  suspend fun mergeBackupOrBundleZip(inputStream: InputStream): BackupMergeReport = BackupMergeReport()
+  suspend fun hasSyncableContent(): Boolean = false
   suspend fun toggleFolderLock(folderId: String) {}
   suspend fun moveFolderOrder(folderId: String, moveUp: Boolean) {}
   suspend fun markNotebookDriveSynced(notebookId: String, syncedAtMs: Long = System.currentTimeMillis()) {}
@@ -280,6 +295,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   private val fontsDir: File get() = File(rootDir, "fonts")
   private val indexFile: File get() = File(rootDir, "index.json")
   private val foldersFile: File get() = File(rootDir, "folders.json")
+  private val tombstonesFile: File get() = File(rootDir, "sync_tombstones.json")
   private val penBoxFile: File get() = File(rootDir, "pen_box.json")
   private val penCasesFile: File get() = File(rootDir, "pen_cases.json")
   private val stampsFile: File get() = File(rootDir, "custom_stamps.json")
@@ -611,6 +627,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
           .filterNot { it.id == folderId }
           .map { if (it.parentId == folderId) it.copy(parentId = deletedParent) else it }
         writeFoldersLocked(nextFolders)
+        upsertFolderTombstoneLocked(folderId, System.currentTimeMillis())
         val currentIndex = readIndexLocked()
         val nextIndex = currentIndex.map { meta ->
           if (meta.folderId == folderId) {
@@ -680,14 +697,28 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   }
 
   override suspend fun moveToTrash(notebookId: String) {
-    updateMeta(notebookId) { it.copy(deletedAtMs = System.currentTimeMillis()) }
+    val now = System.currentTimeMillis()
+    updateMeta(notebookId) { it.copy(deletedAtMs = now) }
+    withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        upsertNotebookTombstoneLocked(notebookId, now)
+      }
+    }
   }
 
   override suspend fun restoreFromTrash(notebookId: String) {
-    updateMeta(notebookId) { it.copy(deletedAtMs = null) }
+    updateMeta(notebookId) { it.copy(deletedAtMs = null, updatedAtMs = System.currentTimeMillis()) }
+    withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        ensureRoot()
+        removeNotebookTombstoneLocked(notebookId)
+      }
+    }
   }
 
   override suspend fun deletePermanently(notebookId: String) {
+    val now = System.currentTimeMillis()
     val updatedList = withContext(Dispatchers.IO) {
       ioMutex.withLock {
         ensureRoot()
@@ -695,6 +726,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         appContext?.let { PdfEditPreviewCache.deleteNotebookCache(it, notebookId) }
         val current = readIndexLocked().filterNot { it.id == notebookId }
         writeIndexLocked(current)
+        upsertNotebookTombstoneLocked(notebookId, now)
         current
       }
     }
@@ -702,14 +734,22 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   }
 
   override suspend fun emptyTrash() {
+    val now = System.currentTimeMillis()
     val updatedList = withContext(Dispatchers.IO) {
       ioMutex.withLock {
         ensureRoot()
         val current = readIndexLocked()
-        current.filter { it.deletedAtMs != null }.forEach { trashed ->
+        val trashedItems = current.filter { it.deletedAtMs != null }
+        trashedItems.forEach { trashed ->
           File(notebooksDir, trashed.id).deleteRecursively()
           appContext?.let { PdfEditPreviewCache.deleteNotebookCache(it, trashed.id) }
         }
+        val tomb = readTombstonesLocked()
+        val tombMap = tomb.notebooks.associateBy { it.id }.toMutableMap()
+        trashedItems.forEach { trashed ->
+          tombMap[trashed.id] = DeletedNotebookTombstone(trashed.id, now)
+        }
+        writeTombstonesLocked(tomb.copy(notebooks = tombMap.values.toList()))
         val active = current.filter { it.deletedAtMs == null }
         writeIndexLocked(active)
         active
@@ -1243,6 +1283,19 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         matches.add(meta.id)
         continue
       }
+      if (doc.audioClips.any { clip ->
+          clip.title.contains(trimmed, ignoreCase = true) ||
+            clip.transcript.contains(trimmed, ignoreCase = true) ||
+            clip.aiSummary.contains(trimmed, ignoreCase = true) ||
+            tokens.any { tk ->
+              clip.transcript.contains(tk, ignoreCase = true) ||
+                clip.aiSummary.contains(tk, ignoreCase = true)
+            }
+        }
+      ) {
+        matches.add(meta.id)
+        continue
+      }
       var matchedInPages = false
       for (page in doc.pages) {
         if (page.recognizedHandwritingText.contains(trimmed, ignoreCase = true) ||
@@ -1607,17 +1660,41 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     }
   }
 
+  override suspend fun hasSyncableContent(): Boolean = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      ensureRoot()
+      val folders = readFoldersStrictLocked()
+      val activeCount = readIndexStrictLocked().count { it.deletedAtMs == null }
+      val tombstones = readTombstonesLocked()
+      activeCount > 0 || folders.isNotEmpty() || tombstones.notebooks.isNotEmpty() || tombstones.folders.isNotEmpty()
+    }
+  }
+
   override suspend fun exportAllNotebooksZip(outputStream: OutputStream) {
     withContext(Dispatchers.IO) {
       ioMutex.withLock {
         ensureRoot()
-        val folders = readFoldersLocked()
-        val activeIds = readIndexLocked()
+        val folders = readFoldersStrictLocked()
+        val activeIds = readIndexStrictLocked()
           .filter { it.deletedAtMs == null }
           .map { it.id }
+        val tombstones = readTombstonesLocked()
+        if (activeIds.isEmpty() &&
+          folders.isEmpty() &&
+          tombstones.notebooks.isEmpty() &&
+          tombstones.folders.isEmpty()
+        ) {
+          throw EmptyBackupException("バックアップ対象のノート・フォルダが 0 件のため、空の ZIP 作成を中止しました。")
+        }
         ZipOutputStream(BufferedOutputStream(outputStream)).use { zip ->
-          val manifestBytes = json.encodeToString(BundleManifest(version = 1, folders = folders))
-            .toByteArray(Charsets.UTF_8)
+          val manifest = BundleManifest(
+            version = 2,
+            folders = folders,
+            deletedNotebooks = tombstones.notebooks,
+            deletedFolders = tombstones.folders,
+            exportedAtMs = System.currentTimeMillis(),
+          )
+          val manifestBytes = json.encodeToString(manifest).toByteArray(Charsets.UTF_8)
           zip.putNextEntry(ZipEntry("bundle_manifest.json"))
           zip.write(manifestBytes)
           zip.closeEntry()
@@ -1648,6 +1725,229 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
 
   override suspend fun importBackupZip(inputStream: InputStream): NotebookMeta? =
     importBackupOrBundleZip(inputStream).firstOrNull()
+
+  private data class ExtractedNotebookEntry(
+    val doc: NotebookDocument,
+    val sourceDir: File,
+  )
+
+  override suspend fun mergeBackupOrBundleZip(inputStream: InputStream): BackupMergeReport =
+    withContext(Dispatchers.IO) {
+      val tempDir = File(rootDir, "merge_${UUID.randomUUID()}")
+      try {
+        tempDir.mkdirs()
+        extractZipSafely(inputStream, tempDir)
+
+        val manifestFile = File(tempDir, "bundle_manifest.json")
+        val manifest = if (manifestFile.exists()) {
+          json.decodeFromString<BundleManifest>(manifestFile.readText())
+        } else {
+          null
+        }
+
+        val remoteEntries = LinkedHashMap<String, ExtractedNotebookEntry>()
+        val notebooksRoot = File(tempDir, "notebooks")
+        if (notebooksRoot.exists() && notebooksRoot.isDirectory) {
+          notebooksRoot.listFiles()?.filter { it.isDirectory }?.forEach { nbDir ->
+            val metaFile = File(nbDir, "meta.json")
+            if (metaFile.exists()) {
+              val doc = runCatching { json.decodeFromString<NotebookDocument>(metaFile.readText()) }.getOrNull()
+              if (doc != null) {
+                remoteEntries[doc.meta.id] = ExtractedNotebookEntry(doc, nbDir)
+              }
+            }
+          }
+        } else if (manifest == null) {
+          val rootMeta = File(tempDir, "meta.json")
+          if (rootMeta.exists()) {
+            val doc = runCatching { json.decodeFromString<NotebookDocument>(rootMeta.readText()) }.getOrNull()
+            if (doc != null) {
+              remoteEntries[doc.meta.id] = ExtractedNotebookEntry(doc, tempDir)
+            }
+          }
+        }
+
+        val remoteFolders = manifest?.folders.orEmpty()
+        val remoteDeletedNb = manifest?.deletedNotebooks.orEmpty()
+        val remoteDeletedFolders = manifest?.deletedFolders.orEmpty()
+
+        if (remoteFolders.isEmpty() &&
+          remoteEntries.isEmpty() &&
+          remoteDeletedNb.isEmpty() &&
+          remoteDeletedFolders.isEmpty()
+        ) {
+          val hasLocal = hasSyncableContent()
+          return@withContext BackupMergeReport(
+            localHasNewerOrExtraData = hasLocal,
+            remoteWasEmpty = true,
+          )
+        }
+
+        val (mergedFolders, updatedIndex, report) = ioMutex.withLock {
+          ensureRoot()
+          val localFolders = readFoldersStrictLocked()
+          val localIndex = readIndexStrictLocked()
+          val localTombstones = readTombstonesLocked()
+
+          val mergedNbTombMap = LinkedHashMap<String, DeletedNotebookTombstone>()
+          localTombstones.notebooks.forEach { t ->
+            val prev = mergedNbTombMap[t.id]
+            if (prev == null || t.deletedAtMs > prev.deletedAtMs) mergedNbTombMap[t.id] = t
+          }
+          remoteDeletedNb.forEach { t ->
+            val prev = mergedNbTombMap[t.id]
+            if (prev == null || t.deletedAtMs > prev.deletedAtMs) mergedNbTombMap[t.id] = t
+          }
+
+          val mergedFolderTombMap = LinkedHashMap<String, DeletedFolderTombstone>()
+          localTombstones.folders.forEach { t ->
+            val prev = mergedFolderTombMap[t.id]
+            if (prev == null || t.deletedAtMs > prev.deletedAtMs) mergedFolderTombMap[t.id] = t
+          }
+          remoteDeletedFolders.forEach { t ->
+            val prev = mergedFolderTombMap[t.id]
+            if (prev == null || t.deletedAtMs > prev.deletedAtMs) mergedFolderTombMap[t.id] = t
+          }
+
+          val localFolderMap = localFolders.associateBy { it.id }
+          val remoteFolderMap = remoteFolders.associateBy { it.id }
+          val allFolderIds = (localFolderMap.keys + remoteFolderMap.keys).toList()
+
+          var addedOrMergedFoldersCount = 0
+          var deletedFoldersCount = 0
+          var localHasNewer = false
+
+          val rawMergedFolders = mutableListOf<NotebookFolder>()
+          for (fid in allFolderIds) {
+            val lf = localFolderMap[fid]
+            val rf = remoteFolderMap[fid]
+            val candidate = lf ?: rf ?: continue
+            val tomb = mergedFolderTombMap[fid]
+            if (tomb != null && tomb.deletedAtMs >= candidate.createdAtMs) {
+              if (lf != null) deletedFoldersCount++
+              continue
+            }
+            if (lf == null && rf != null) addedOrMergedFoldersCount++
+            if (lf != null && rf == null) localHasNewer = true
+            rawMergedFolders.add(candidate)
+          }
+
+          val validMergedFolderIds = rawMergedFolders.map { it.id }.toSet()
+          val normalizedFolders = rawMergedFolders.map { f ->
+            if (f.parentId != null && f.parentId !in validMergedFolderIds) f.copy(parentId = null) else f
+          }
+          writeFoldersLocked(normalizedFolders)
+
+          val localNbMap = localIndex.associateBy { it.id }
+          val allNbIds = (localNbMap.keys + remoteEntries.keys).toList()
+          val nextIndex = mutableListOf<NotebookMeta>()
+          var addedNotebooks = 0
+          var updatedNotebooks = 0
+          var deletedNotebooks = 0
+
+          for (nbId in allNbIds) {
+            val localMeta = localNbMap[nbId]
+            val remoteEntry = remoteEntries[nbId]
+            val localActiveUpdated = localMeta?.takeIf { it.deletedAtMs == null }?.updatedAtMs ?: -1L
+            val remoteUpdated = remoteEntry?.doc?.meta?.updatedAtMs ?: -1L
+            val tomb = mergedNbTombMap[nbId]
+            val maxActiveUpdated = maxOf(localActiveUpdated, remoteUpdated)
+
+            when {
+              tomb != null && tomb.deletedAtMs >= maxActiveUpdated -> {
+                if (localMeta != null) {
+                  File(notebooksDir, nbId).deleteRecursively()
+                  appContext?.let { PdfEditPreviewCache.deleteNotebookCache(it, nbId) }
+                  if (localMeta.deletedAtMs == null) deletedNotebooks++
+                }
+              }
+              localMeta == null && remoteEntry != null -> {
+                val targetDir = File(notebooksDir, nbId)
+                if (targetDir.exists()) targetDir.deleteRecursively()
+                remoteEntry.sourceDir.copyRecursively(targetDir, overwrite = true)
+                val cleanMeta = remoteEntry.doc.meta.copy(
+                  deletedAtMs = null,
+                  folderId = remoteEntry.doc.meta.folderId?.takeIf { it in validMergedFolderIds },
+                )
+                writeDocumentLocked(remoteEntry.doc.copy(meta = cleanMeta))
+                nextIndex.add(cleanMeta)
+                addedNotebooks++
+              }
+              localMeta != null && remoteEntry != null && remoteUpdated > localActiveUpdated -> {
+                val targetDir = File(notebooksDir, nbId)
+                if (targetDir.exists()) targetDir.deleteRecursively()
+                remoteEntry.sourceDir.copyRecursively(targetDir, overwrite = true)
+                val cleanMeta = remoteEntry.doc.meta.copy(
+                  deletedAtMs = null,
+                  folderId = remoteEntry.doc.meta.folderId?.takeIf { it in validMergedFolderIds },
+                )
+                writeDocumentLocked(remoteEntry.doc.copy(meta = cleanMeta))
+                nextIndex.add(cleanMeta)
+                updatedNotebooks++
+              }
+              localMeta != null -> {
+                val fixedFolder = localMeta.folderId?.takeIf { it in validMergedFolderIds }
+                val finalMeta = if (fixedFolder != localMeta.folderId) {
+                  readDocumentLocked(nbId)?.let { d ->
+                    writeDocumentLocked(d.copy(meta = d.meta.copy(folderId = fixedFolder)))
+                  }
+                  localMeta.copy(folderId = fixedFolder)
+                } else {
+                  localMeta
+                }
+                nextIndex.add(finalMeta)
+                if (finalMeta.deletedAtMs == null && (localActiveUpdated > remoteUpdated || remoteEntry == null)) {
+                  localHasNewer = true
+                }
+              }
+            }
+          }
+
+          val remoteNbTombMap = remoteDeletedNb.associateBy { it.id }
+          if (mergedNbTombMap.any { (id, t) ->
+              val rt = remoteNbTombMap[id]
+              rt == null || t.deletedAtMs > rt.deletedAtMs
+            }
+          ) {
+            localHasNewer = true
+          }
+          val remoteFolderTombMap = remoteDeletedFolders.associateBy { it.id }
+          if (mergedFolderTombMap.any { (id, t) ->
+              val rt = remoteFolderTombMap[id]
+              rt == null || t.deletedAtMs > rt.deletedAtMs
+            }
+          ) {
+            localHasNewer = true
+          }
+
+          writeIndexLocked(nextIndex)
+          writeTombstonesLocked(
+            SyncTombstones(
+              notebooks = mergedNbTombMap.values.toList(),
+              folders = mergedFolderTombMap.values.toList(),
+            ),
+          )
+          Triple(
+            normalizedFolders,
+            nextIndex,
+            BackupMergeReport(
+              addedNotebooks = addedNotebooks,
+              updatedNotebooks = updatedNotebooks,
+              deletedNotebooks = deletedNotebooks,
+              mergedFolders = addedOrMergedFoldersCount,
+              deletedFolders = deletedFoldersCount,
+              localHasNewerOrExtraData = localHasNewer,
+              remoteWasEmpty = false,
+            ),
+          )
+        }
+        _folders.value = mergedFolders
+        publishIndex(updatedIndex)
+        report
+      } finally {
+        tempDir.deleteRecursively()
+      }
+    }
 
   override suspend fun importBackupOrBundleZip(inputStream: InputStream): List<NotebookMeta> =
     withContext(Dispatchers.IO) {
@@ -1793,8 +2093,20 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     if (!indexFile.exists()) return emptyList()
     return try {
       json.decodeFromString<List<NotebookMeta>>(indexFile.readText())
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+      android.util.Log.e("NotebookRepository", "Failed to decode index.json", e)
       emptyList()
+    }
+  }
+
+  private fun readIndexStrictLocked(): List<NotebookMeta> {
+    if (!indexFile.exists()) return emptyList()
+    val raw = indexFile.readText()
+    if (raw.isBlank()) return emptyList()
+    return try {
+      json.decodeFromString<List<NotebookMeta>>(raw)
+    } catch (e: Exception) {
+      throw IOException("ノート一覧(index.json)の読み込みに失敗しました: ${e.message}", e)
     }
   }
 
@@ -1806,13 +2118,62 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     if (!foldersFile.exists()) return emptyList()
     return try {
       json.decodeFromString<List<NotebookFolder>>(foldersFile.readText())
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+      android.util.Log.e("NotebookRepository", "Failed to decode folders.json", e)
       emptyList()
+    }
+  }
+
+  private fun readFoldersStrictLocked(): List<NotebookFolder> {
+    if (!foldersFile.exists()) return emptyList()
+    val raw = foldersFile.readText()
+    if (raw.isBlank()) return emptyList()
+    return try {
+      json.decodeFromString<List<NotebookFolder>>(raw)
+    } catch (e: Exception) {
+      throw IOException("フォルダ一覧(folders.json)の読み込みに失敗しました: ${e.message}", e)
     }
   }
 
   private fun writeFoldersLocked(items: List<NotebookFolder>) {
     atomicWrite(foldersFile, json.encodeToString(items))
+  }
+
+  private fun readTombstonesLocked(): SyncTombstones {
+    if (!tombstonesFile.exists()) return SyncTombstones()
+    return try {
+      json.decodeFromString<SyncTombstones>(tombstonesFile.readText())
+    } catch (e: Exception) {
+      android.util.Log.w("NotebookRepository", "Failed to decode sync_tombstones.json", e)
+      SyncTombstones()
+    }
+  }
+
+  private fun writeTombstonesLocked(tombstones: SyncTombstones) {
+    val pruned = SyncTombstones(
+      notebooks = tombstones.notebooks.sortedByDescending { it.deletedAtMs }.take(500),
+      folders = tombstones.folders.sortedByDescending { it.deletedAtMs }.take(500),
+    )
+    atomicWrite(tombstonesFile, json.encodeToString(pruned))
+  }
+
+  private fun upsertNotebookTombstoneLocked(notebookId: String, deletedAtMs: Long) {
+    val cur = readTombstonesLocked()
+    val updated = (cur.notebooks.filterNot { it.id == notebookId } + DeletedNotebookTombstone(notebookId, deletedAtMs))
+    writeTombstonesLocked(cur.copy(notebooks = updated))
+  }
+
+  private fun removeNotebookTombstoneLocked(notebookId: String) {
+    val cur = readTombstonesLocked()
+    if (cur.notebooks.any { it.id == notebookId }) {
+      writeTombstonesLocked(cur.copy(notebooks = cur.notebooks.filterNot { it.id == notebookId }))
+    }
+  }
+
+  private fun upsertFolderTombstoneLocked(folderId: String, deletedAtMs: Long) {
+    val cur = readTombstonesLocked()
+    val updated = (cur.folders.filterNot { it.id == folderId } + DeletedFolderTombstone(folderId, deletedAtMs))
+    writeTombstonesLocked(cur.copy(folders = updated))
   }
 
   private fun readSettingsLocked(): AppSettings {

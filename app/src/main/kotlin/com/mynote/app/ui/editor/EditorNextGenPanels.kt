@@ -492,6 +492,11 @@ fun LiveCaptionSummaryPanel(
   onInsertTranscriptToPage: () -> Unit,
   onSummarizeWithAi: () -> Unit,
   onClose: () -> Unit,
+  statusHint: String = "",
+  kanariaModelState: com.mynote.app.data.KanariaModelState = com.mynote.app.data.KanariaModelState(isInstalled = true),
+  onDownloadModel: () -> Unit = {},
+  onCancelDownload: () -> Unit = {},
+  onGenerateQuiz: () -> Unit = {},
 ) {
   Surface(
     shape = RoundedCornerShape(16.dp),
@@ -509,13 +514,59 @@ fun LiveCaptionSummaryPanel(
           tint = if (isListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
         )
         Spacer(modifier = Modifier.width(6.dp))
-        Text(
-          if (isListening) "リアルタイム文字起こし中…" else "リアルタイム文字起こし（端末内・無料）",
-          fontWeight = FontWeight.Bold,
-          modifier = Modifier.weight(1f),
-        )
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            if (isListening) "Kanaria v1.0 文字起こし中…" else "オフライン音声文字起こし (Kanaria v1.0)",
+            fontWeight = FontWeight.Bold,
+          )
+          if (statusHint.isNotBlank()) {
+            Text(
+              text = statusHint,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
         IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
           Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(18.dp))
+        }
+      }
+
+      if (!kanariaModelState.isInstalled) {
+        val totalMb = (kanariaModelState.totalBytes / (1024 * 1024)).coerceAtLeast(1L)
+        val dlMb = (kanariaModelState.downloadedBytes / (1024 * 1024))
+        Surface(
+          color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (kanariaModelState.isDownloading) {
+              LinearProgressIndicator(
+                progress = { kanariaModelState.progressFraction },
+                modifier = Modifier.fillMaxWidth(),
+              )
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Text("ダウンロード中: ${dlMb}/${totalMb} MB", style = MaterialTheme.typography.labelSmall)
+                TextButton(onClick = onCancelDownload) { Text("キャンセル") }
+              }
+            } else {
+              Text(
+                "オフライン認識には Kanaria v1.0 モデル（約${totalMb}MB）の初回取得が必要です",
+                style = MaterialTheme.typography.labelSmall,
+              )
+              kanariaModelState.errorMessage?.let { err ->
+                Text(err, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+              }
+              FilledTonalButton(onClick = onDownloadModel) {
+                Text("モデルをダウンロード")
+              }
+            }
+          }
         }
       }
 
@@ -527,7 +578,7 @@ fun LiveCaptionSummaryPanel(
           .heightIn(min = 68.dp, max = 140.dp),
       ) {
         Text(
-          transcript.ifBlank { "開始を押して話すとここに文字起こしが表示されます…" },
+          transcript.ifBlank { "開始を押して話すと Kanaria v1.0 が端末内で文字起こしします…" },
           style = MaterialTheme.typography.bodySmall,
           color = if (transcript.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
           modifier = Modifier
@@ -536,8 +587,14 @@ fun LiveCaptionSummaryPanel(
         )
       }
 
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalButton(onClick = onStartStop) {
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        FilledTonalButton(
+          onClick = onStartStop,
+          enabled = isListening || kanariaModelState.isInstalled,
+        ) {
           Icon(
             if (isListening) Icons.Default.Stop else Icons.Default.Mic,
             contentDescription = null,
@@ -558,6 +615,12 @@ fun LiveCaptionSummaryPanel(
           } else {
             Text("AI要約")
           }
+        }
+        OutlinedButton(
+          onClick = onGenerateQuiz,
+          enabled = transcript.isNotBlank() && !isSummarizing,
+        ) {
+          Text("AI問題")
         }
         if (transcript.isNotBlank()) {
           TextButton(onClick = onClear) { Text("クリア") }

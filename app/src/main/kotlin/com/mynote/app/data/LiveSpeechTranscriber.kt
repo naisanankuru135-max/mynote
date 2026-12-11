@@ -1,24 +1,35 @@
 package com.mynote.app.data
 
+import android.Manifest
 import android.content.Context
-import android.content.Intent
-import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
+import android.content.pm.PackageManager
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import androidx.core.content.ContextCompat
+import com.k2fsa.sherpa.onnx.SileroVadModelConfig
+import com.k2fsa.sherpa.onnx.Vad
+import com.k2fsa.sherpa.onnx.VadModelConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
- * On-device Android [SpeechRecognizer] controller for real-time lecture captions (Item 20).
- * Uses exponential backoff on errors (Ticket R1-28) so intermittent offline/mic errors
- * never cause a 0ms infinite restart storm.
+ * 100% offline real-time Japanese speech transcriber backed by
+ * [AudioRecord] -> Silero VAD -> Parakeet Kanaria v1.0 via sherpa-onnx.
+ * Zero cloud transmission and zero dependency on Google's SpeechRecognizer service.
  */
 class LiveSpeechTranscriber(private val context: Context) {
+
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
   private val _isListening = MutableStateFlow(false)
   val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
@@ -26,127 +37,154 @@ class LiveSpeechTranscriber(private val context: Context) {
   private val _transcript = MutableStateFlow("")
   val transcript: StateFlow<String> = _transcript.asStateFlow()
 
-  private var committedText: String = ""
-  private var partialText: String = ""
-  private var recognizer: SpeechRecognizer? = null
-  private var activeLocale: Locale = Locale.JAPANESE
+  private val _statusHint = MutableStateFlow("待機中")
+  val statusHint: StateFlow<String> = _statusHint.asStateFlow()
 
-  private val mainHandler = Handler(Looper.getMainLooper())
-  private var pendingRestartRunnable: Runnable? = null
-  private var consecutiveErrors: Int = 0
+  private var captureJob: Job? = null
 
-  fun start(locale: Locale = Locale.getDefault()) {
-    if (!SpeechRecognizer.isRecognitionAvailable(context)) return
-    cancelPendingRestart()
-    consecutiveErrors = 0
-    activeLocale = locale
+  fun start(@Suppress("UNUSED_PARAMETER") locale: Locale = Locale.JAPANESE) {
+    if (_isListening.value) return
+    val hasMicPermission = ContextCompat.checkSelfPermission(
+      context,
+      Manifest.permission.RECORD_AUDIO,
+    ) == PackageManager.PERMISSION_GRANTED
+    if (!hasMicPermission) {
+      _statusHint.value = "マイク権限（RECORD_AUDIO）が許可されていません"
+      return
+    }
+    val paths = KanariaModelManager.getInstalledPaths(context)
+    if (paths == null) {
+      _statusHint.value = "Kanaria v1.0 モデルが未ダウンロードです（設定またはここから取得できます）"
+      return
+    }
+
     _isListening.value = true
-    launchSession()
+    _statusHint.value = "オフライン音声認識（Kanaria v1.0）待機中…"
+    captureJob = scope.launch {
+      runOfflineCaptureLoop(paths)
+    }
   }
 
   fun stop() {
+    if (!_isListening.value && captureJob == null) return
     _isListening.value = false
-    cancelPendingRestart()
-    consecutiveErrors = 0
-    runCatching { recognizer?.stopListening() }
-    runCatching { recognizer?.destroy() }
-    recognizer = null
-    if (partialText.isNotBlank()) {
-      committedText = "$committedText $partialText".trim()
-      partialText = ""
-      _transcript.value = committedText
-    }
+    captureJob?.cancel()
+    captureJob = null
+    _statusHint.value = "停止しました"
   }
 
   fun clear() {
-    committedText = ""
-    partialText = ""
     _transcript.value = ""
   }
 
-  private fun cancelPendingRestart() {
-    pendingRestartRunnable?.let { mainHandler.removeCallbacks(it) }
-    pendingRestartRunnable = null
+  private fun appendLine(text: String) {
+    if (text.isBlank()) return
+    val current = _transcript.value
+    _transcript.value = if (current.isBlank()) text else "$current\n$text"
   }
 
-  private fun launchSession() {
-    if (!_isListening.value) return
-    cancelPendingRestart()
-    runCatching { recognizer?.destroy() }
-    val sr = SpeechRecognizer.createSpeechRecognizer(context)
-    recognizer = sr
-    sr.setRecognitionListener(
-      object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) = Unit
-        override fun onBeginningOfSpeech() = Unit
-        override fun onRmsChanged(rmsdB: Float) = Unit
-        override fun onBufferReceived(buffer: ByteArray?) = Unit
-        override fun onEndOfSpeech() = Unit
-        override fun onEvent(eventType: Int, params: Bundle?) = Unit
+  private fun kotlinx.coroutines.CoroutineScope.runOfflineCaptureLoop(paths: KanariaModelPaths) {
+    val sampleRate = KanariaOfflineTranscriber.TARGET_SAMPLE_RATE
+    val windowSize = KanariaOfflineTranscriber.VAD_WINDOW_SIZE
+    val minBufBytes = AudioRecord.getMinBufferSize(
+      sampleRate,
+      AudioFormat.CHANNEL_IN_MONO,
+      AudioFormat.ENCODING_PCM_16BIT,
+    ).coerceAtLeast(windowSize * 4 * 2)
 
-        override fun onError(error: Int) {
-          if (!_isListening.value || error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-            _isListening.value = false
-            return
-          }
-          consecutiveErrors++
-          if (consecutiveErrors > MAX_CONSECUTIVE_ERRORS) {
-            _isListening.value = false
-            return
-          }
-          val shift = (consecutiveErrors - 1).coerceAtMost(4)
-          val backoffMs = (BASE_BACKOFF_MS shl shift).coerceAtMost(MAX_BACKOFF_MS)
-          val runnable = Runnable {
-            pendingRestartRunnable = null
-            if (_isListening.value) launchSession()
-          }
-          pendingRestartRunnable = runnable
-          mainHandler.postDelayed(runnable, backoffMs)
-        }
+    var recorder: AudioRecord? = null
+    var vad: Vad? = null
+    try {
+      recorder = AudioRecord(
+        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+        sampleRate,
+        AudioFormat.CHANNEL_IN_MONO,
+        AudioFormat.ENCODING_PCM_16BIT,
+        minBufBytes,
+      )
+      if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+        _statusHint.value = "マイクの初期化に失敗しました"
+        _isListening.value = false
+        return
+      }
 
-        override fun onPartialResults(partialResults: Bundle?) {
-          consecutiveErrors = 0
-          val text = partialResults
-            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            ?.firstOrNull()
-            .orEmpty()
-          partialText = text
-          _transcript.value = "$committedText $partialText".trim()
-        }
+      vad = Vad(
+        assetManager = null,
+        config = VadModelConfig(
+          sileroVadModelConfig = SileroVadModelConfig(
+            model = paths.vad.absolutePath,
+            threshold = 0.5f,
+            minSilenceDuration = 0.45f,
+            minSpeechDuration = 0.25f,
+            windowSize = windowSize,
+            maxSpeechDuration = 20.0f,
+          ),
+          sampleRate = sampleRate,
+          numThreads = 1,
+          provider = "cpu",
+          debug = false,
+        ),
+      )
 
-        override fun onResults(results: Bundle?) {
-          consecutiveErrors = 0
-          val finalSegment = results
-            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            ?.firstOrNull()
-            .orEmpty()
-          if (finalSegment.isNotBlank()) {
-            committedText = "$committedText\n$finalSegment".trim()
-          }
-          partialText = ""
-          _transcript.value = committedText
-          if (_isListening.value) {
-            val runnable = Runnable {
-              pendingRestartRunnable = null
-              if (_isListening.value) launchSession()
-            }
-            pendingRestartRunnable = runnable
-            mainHandler.postDelayed(runnable, 120L)
-          }
+      val pcmRead = ShortArray(windowSize)
+      val floatWindow = FloatArray(windowSize)
+      recorder.startRecording()
+      _statusHint.value = "マイク入力を監視中（端末内処理）…"
+
+      while (isActive && _isListening.value) {
+        val readShorts = recorder.read(pcmRead, 0, windowSize)
+        if (readShorts <= 0) continue
+        for (i in 0 until readShorts) {
+          floatWindow[i] = pcmRead[i] / 32768f
         }
-      },
-    )
-    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-      putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-      putExtra(RecognizerIntent.EXTRA_LANGUAGE, activeLocale.toLanguageTag())
-      putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        val activeWindow = if (readShorts == windowSize) floatWindow else {
+          FloatArray(windowSize).also { System.arraycopy(floatWindow, 0, it, 0, readShorts) }
+        }
+        vad.acceptWaveform(activeWindow)
+        if (vad.isSpeechDetected()) {
+          _statusHint.value = "発話検出中…"
+        }
+        while (!vad.empty()) {
+          val segment = vad.front()
+          vad.pop()
+          _statusHint.value = "Kanaria v1.0 で文字起こし中…"
+          val text = KanariaOfflineTranscriber.decodeSingleUtterance(
+            context = context,
+            samples16kMono = segment.samples,
+            useBeamSearch = false,
+          )
+          appendLine(text)
+          _statusHint.value = "マイク入力を監視中（端末内処理）…"
+        }
+      }
+
+      // Flush final buffered speech on graceful stop
+      runCatching {
+        vad.flush()
+        while (!vad.empty()) {
+          val segment = vad.front()
+          vad.pop()
+          val text = KanariaOfflineTranscriber.decodeSingleUtterance(
+            context = context,
+            samples16kMono = segment.samples,
+            useBeamSearch = false,
+          )
+          appendLine(text)
+        }
+      }
+    } catch (ce: CancellationException) {
+      throw ce
+    } catch (e: SecurityException) {
+      android.util.Log.w("LiveSpeechTranscriber", "AudioRecord permission missing", e)
+      _statusHint.value = "マイク権限がありません"
+    } catch (e: Exception) {
+      android.util.Log.w("LiveSpeechTranscriber", "Offline live ASR error", e)
+      _statusHint.value = "文字起こしエラー: ${e.message ?: "不明"}"
+    } finally {
+      _isListening.value = false
+      runCatching { recorder?.stop() }
+      runCatching { recorder?.release() }
+      runCatching { vad?.release() }
     }
-    sr.startListening(intent)
-  }
-
-  companion object {
-    private const val BASE_BACKOFF_MS = 500L
-    private const val MAX_BACKOFF_MS = 5_000L
-    private const val MAX_CONSECUTIVE_ERRORS = 8
   }
 }

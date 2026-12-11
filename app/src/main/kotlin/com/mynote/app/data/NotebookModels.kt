@@ -949,9 +949,30 @@ data class NotebookDocument(
 )
 
 @Serializable
+data class DeletedNotebookTombstone(
+  val id: String,
+  val deletedAtMs: Long,
+)
+
+@Serializable
+data class DeletedFolderTombstone(
+  val id: String,
+  val deletedAtMs: Long,
+)
+
+@Serializable
+data class SyncTombstones(
+  val notebooks: List<DeletedNotebookTombstone> = emptyList(),
+  val folders: List<DeletedFolderTombstone> = emptyList(),
+)
+
+@Serializable
 data class BundleManifest(
   val version: Int = 2,
   val folders: List<NotebookFolder> = emptyList(),
+  val deletedNotebooks: List<DeletedNotebookTombstone> = emptyList(),
+  val deletedFolders: List<DeletedFolderTombstone> = emptyList(),
+  val exportedAtMs: Long = 0L,
 )
 
 @Serializable

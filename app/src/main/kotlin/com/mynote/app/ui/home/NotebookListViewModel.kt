@@ -33,6 +33,8 @@ import com.mynote.app.data.GeminiApiClient
 import com.mynote.app.data.GoogleDriveClient
 import com.mynote.app.data.GoogleDriveShareHelper
 import com.mynote.app.data.ImageItem
+import com.mynote.app.data.KanariaModelManager
+import com.mynote.app.data.KanariaModelState
 import com.mynote.app.data.MyNoteAiAgent
 import com.mynote.app.data.MyNotePackBundle
 import com.mynote.app.data.MyNotePackManager
@@ -125,6 +127,7 @@ data class NotebookListUiState(
   val citationAnswer: AskNotesCitationResult? = null,
   val isCompanionRunning: Boolean = com.mynote.app.data.LocalHttpMirrorServer.isRunning,
   val companionUrl: String = com.mynote.app.data.LocalHttpMirrorServer.getMirrorUrl(),
+  val kanariaModelState: KanariaModelState = KanariaModelState(),
   val isLoading: Boolean = true,
   val statusMessage: String? = null,
 ) {
@@ -316,6 +319,7 @@ class NotebookListViewModel(
     repository.settings,
     filterState,
     remoteState,
+    KanariaModelManager.state,
   ) { values ->
     @Suppress("UNCHECKED_CAST")
     val active = values[0] as List<NotebookMeta>
@@ -326,6 +330,7 @@ class NotebookListViewModel(
     val settings = values[3] as AppSettings
     val fs = values[4] as HomeFilterState
     val rs = values[5] as HomeRemoteState
+    val kanaria = values[6] as KanariaModelState
 
     val snap = computeHomeShelfSnapshot(
       active = active,
@@ -378,6 +383,7 @@ class NotebookListViewModel(
       citationAnswer = rs.citationAnswer,
       isCompanionRunning = rs.isCompanionRunning,
       companionUrl = rs.companionUrl,
+      kanariaModelState = kanaria,
       isLoading = !rs.isReady,
       statusMessage = rs.statusMessage,
     )
@@ -1144,39 +1150,130 @@ class NotebookListViewModel(
     context: Context,
     onNeedsConsent: (PendingIntent) -> Unit = {},
   ) {
-    val cached = uiState.value.settings.googleDriveAccessToken
+    val initialCached = uiState.value.settings.googleDriveAccessToken
     viewModelScope.launch {
       remoteState.update { it.copy(isDriveBusy = true) }
-      var tempZip: File? = null
+      var latestToken = initialCached
+      var tempDownloadZip: File? = null
+      var tempUploadZip: File? = null
       try {
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date())
+        val listResult = DriveAuthManager.executeWithAutoRetry(
+          context = context,
+          cachedToken = latestToken,
+          onTokenUpdated = { newToken ->
+            latestToken = newToken
+            persistDriveToken(newToken, linked = true)
+          },
+          onNeedsConsent = onNeedsConsent,
+        ) { activeToken ->
+          GoogleDriveClient.listBackupFiles(activeToken)
+        }
+        val remoteFiles = listResult.getOrElse { err ->
+          reportStatus(err.message ?: "Google Drive 一覧取得に失敗しました")
+          return@launch
+        }
+
+        val latestValidRemote = remoteFiles.firstOrNull {
+          it.name.endsWith(".zip", ignoreCase = true) && it.sizeBytes >= 300L
+        }
+
+        var mergeReport = com.mynote.app.data.BackupMergeReport(
+          localHasNewerOrExtraData = repository.hasSyncableContent(),
+          remoteWasEmpty = latestValidRemote == null,
+        )
+
+        if (latestValidRemote != null) {
+          val dlTmp = GoogleDriveShareHelper.createTempExportFile(context, "sync_dl_${latestValidRemote.id}.zip")
+          tempDownloadZip = dlTmp
+          val dlResult = DriveAuthManager.executeWithAutoRetry(
+            context = context,
+            cachedToken = latestToken,
+            onTokenUpdated = { newToken ->
+              latestToken = newToken
+              persistDriveToken(newToken, linked = true)
+            },
+            onNeedsConsent = onNeedsConsent,
+          ) { activeToken ->
+            GoogleDriveClient.downloadBackupFile(activeToken, latestValidRemote.id, dlTmp)
+          }
+          val downloaded = dlResult.getOrElse { err ->
+            reportStatus(err.message ?: "Google Drive ダウンロードに失敗しました")
+            return@launch
+          }
+          if (downloaded.length() >= 300L) {
+            mergeReport = withContext(Dispatchers.IO) {
+              downloaded.inputStream().use { repository.mergeBackupOrBundleZip(it) }
+            }
+          }
+        }
+
+        val hasLocal = repository.hasSyncableContent()
+        if (!hasLocal) {
+          val nowMs = System.currentTimeMillis()
+          val current = repository.loadSettings()
+          repository.saveSettings(current.copy(lastBackupAtMs = nowMs))
+          reportStatus(
+            if (mergeReport.deletedNotebooks > 0 || mergeReport.deletedFolders > 0) {
+              "双方向同期完了（削除反映: ノート${mergeReport.deletedNotebooks}件・フォルダ${mergeReport.deletedFolders}件／空のため送信スキップ）"
+            } else {
+              "同期完了（対象データがないためアップロードはスキップしました）"
+            },
+          )
+          refreshGoogleDriveFiles(context, onNeedsConsent)
+          return@launch
+        }
+
+        val needsUpload = latestValidRemote == null || mergeReport.remoteWasEmpty || mergeReport.localHasNewerOrExtraData
+        if (!needsUpload) {
+          val nowMs = System.currentTimeMillis()
+          val current = repository.loadSettings()
+          repository.saveSettings(current.copy(lastBackupAtMs = nowMs))
+          uiState.value.allActiveNotebooks.forEach { nb -> repository.markNotebookDriveSynced(nb.id, nowMs) }
+          reportStatus(
+            "双方向同期完了（追加${mergeReport.addedNotebooks}・更新${mergeReport.updatedNotebooks}・削除${mergeReport.deletedNotebooks}／クラウド最新のため送信スキップ）",
+          )
+          refreshGoogleDriveFiles(context, onNeedsConsent)
+          return@launch
+        }
+
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
         val fileName = "MyNote_Backup_$stamp.zip"
-        tempZip = withContext(Dispatchers.IO) {
+        val upTmp = withContext(Dispatchers.IO) {
           GoogleDriveShareHelper.createTempExportFile(context, fileName).also { f ->
             f.outputStream().use { repository.exportAllNotebooksZip(it) }
           }
         }
+        tempUploadZip = upTmp
+
         DriveAuthManager.executeWithAutoRetry(
           context = context,
-          cachedToken = cached,
-          onTokenUpdated = { newToken -> persistDriveToken(newToken, linked = true) },
+          cachedToken = latestToken,
+          onTokenUpdated = { newToken ->
+            latestToken = newToken
+            persistDriveToken(newToken, linked = true)
+          },
           onNeedsConsent = onNeedsConsent,
         ) { activeToken ->
-          GoogleDriveClient.uploadBackupFile(activeToken, fileName, tempZip)
+          GoogleDriveClient.uploadBackupFile(activeToken, fileName, upTmp)
         }.onSuccess { uploaded ->
           val nowMs = System.currentTimeMillis()
           val current = repository.loadSettings()
           repository.saveSettings(current.copy(lastBackupAtMs = nowMs))
           uiState.value.allActiveNotebooks.forEach { nb -> repository.markNotebookDriveSynced(nb.id, nowMs) }
-          reportStatus("Google Drive「MyNote_Backups」へ同期完了: ${uploaded.name}")
+          reportStatus(
+            "双方向同期完了（取込: 追加${mergeReport.addedNotebooks}・更新${mergeReport.updatedNotebooks}・削除${mergeReport.deletedNotebooks} ／ 送信: ${uploaded.name}）",
+          )
           refreshGoogleDriveFiles(context, onNeedsConsent)
         }.onFailure { err ->
           reportStatus(err.message ?: "Google Drive アップロード失敗")
         }
+      } catch (e: com.mynote.app.data.EmptyBackupException) {
+        reportStatus(e.message ?: "対象データが空のためアップロードをスキップしました")
       } catch (e: Exception) {
         reportStatus("Google Drive 同期エラー: ${e.message ?: "エラー"}")
       } finally {
-        tempZip?.delete()
+        tempDownloadZip?.delete()
+        tempUploadZip?.delete()
         remoteState.update { it.copy(isDriveBusy = false) }
       }
     }
@@ -1187,6 +1284,10 @@ class NotebookListViewModel(
     driveFile: DriveBackupFile,
     onNeedsConsent: (PendingIntent) -> Unit = {},
   ) {
+    if (driveFile.sizeBytes in 1L until 300L) {
+      reportStatus("このバックアップファイルは空（1KB未満）のため復元できません。実データ入りのバックアップを選択してください。")
+      return
+    }
     val cached = uiState.value.settings.googleDriveAccessToken
     viewModelScope.launch {
       remoteState.update { it.copy(isDriveBusy = true) }
@@ -1202,13 +1303,20 @@ class NotebookListViewModel(
         ) { activeToken ->
           GoogleDriveClient.downloadBackupFile(activeToken, driveFile.id, tmp)
         }.onSuccess { file ->
-          val imported = withContext(Dispatchers.IO) {
-            file.inputStream().use { repository.importBackupOrBundleZip(it) }
+          if (file.length() < 300L) {
+            reportStatus("ダウンロードしたバックアップは空（1KB未満）のため復元を中止しました")
+          } else {
+            val report = withContext(Dispatchers.IO) {
+              file.inputStream().use { repository.mergeBackupOrBundleZip(it) }
+            }
+            reportStatus(
+              if (report.remoteWasEmpty) {
+                "バックアップ内に復元できるノートがありませんでした"
+              } else {
+                "Google Drive から復元完了（追加${report.addedNotebooks}件・更新${report.updatedNotebooks}件・削除${report.deletedNotebooks}件）"
+              },
+            )
           }
-          reportStatus(
-            if (imported.isNotEmpty()) "Google Drive から ${imported.size}件のノートを復元しました"
-            else "ダウンロードしたファイルからノートを復元できませんでした",
-          )
         }.onFailure { err ->
           reportStatus(err.message ?: "Google Drive ダウンロード失敗")
         }
@@ -1907,6 +2015,27 @@ class NotebookListViewModel(
           reportStatus(err.message ?: "IMAP 受信に失敗しました")
         }
     }
+  }
+
+  fun refreshKanariaModelState(context: Context) {
+    viewModelScope.launch(Dispatchers.IO) {
+      KanariaModelManager.refreshState(context)
+    }
+  }
+
+  fun downloadKanariaModel(context: Context) {
+    KanariaModelManager.startDownload(context)
+    reportStatus("Kanaria v1.0 音声認識モデルをダウンロード開始しました")
+  }
+
+  fun cancelKanariaDownload(context: Context) {
+    KanariaModelManager.cancelDownload(context)
+    reportStatus("モデルダウンロードをキャンセルしました")
+  }
+
+  fun deleteKanariaModel(context: Context) {
+    KanariaModelManager.deleteModels(context)
+    reportStatus("Kanaria v1.0 音声認識モデルを削除しました")
   }
 
   class Factory(private val repository: NotebookRepository) : ViewModelProvider.Factory {

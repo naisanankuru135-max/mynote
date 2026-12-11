@@ -159,7 +159,7 @@ fun CanvasObjectSelectionFrame(
                   if (activeHit.kind == CanvasObjectKind.TABLE) {
                     val tbl = currentObjects.tables.firstOrNull { it.id == activeHit.id }
                     if (tbl != null) {
-                      val s = currentScale.coerceAtLeast(0.1f)
+                      val s = currentScale.coerceAtLeast(0.02f)
                       val r = ((down.position.y / s) / tbl.cellHeightDp).toInt().coerceIn(0, tbl.rows - 1)
                       val c = ((down.position.x / s) / tbl.cellWidthDp).toInt().coerceIn(0, tbl.cols - 1)
                       currentOnEditTableCell(tbl.id, r, c)
@@ -180,7 +180,7 @@ fun CanvasObjectSelectionFrame(
               main.consume()
               if (moved || totalDist >= touchSlop) {
                 moved = true
-                val s = currentScale.coerceAtLeast(0.1f)
+                val s = currentScale.coerceAtLeast(0.02f)
                 currentOnMove(activeHit.kind, activeHit.id, delta.x / s, delta.y / s)
               }
             }
@@ -252,7 +252,7 @@ fun CanvasObjectSelectionFrame(
               main.consume()
               if (drag != Offset.Zero) {
                 resized = true
-                val s = currentScale.coerceAtLeast(0.1f)
+                val s = currentScale.coerceAtLeast(0.02f)
                 currentOnResize(currentHit.kind, currentHit.id, drag.x / s, drag.y / s)
               }
             }

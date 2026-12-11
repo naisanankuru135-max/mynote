@@ -95,6 +95,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -1357,11 +1358,18 @@ fun NotebookListScreen(
   }
 
   if (showSettingsDialog) {
+    LaunchedEffect(Unit) {
+      viewModel.refreshKanariaModelState(context)
+    }
     AppSettingsDialog(
       settings = uiState.settings,
       availableModels = uiState.availableModels,
       customFonts = uiState.customFonts,
       isFetchingModels = uiState.isFetchingModels,
+      kanariaModelState = uiState.kanariaModelState,
+      onDownloadKanaria = { viewModel.downloadKanariaModel(context) },
+      onCancelKanaria = { viewModel.cancelKanariaDownload(context) },
+      onDeleteKanaria = { viewModel.deleteKanariaModel(context) },
       onFetchModels = viewModel::fetchGeminiModels,
       onImportFont = { customFontPickerLauncher.launch(arrayOf("font/*", "application/octet-stream", "*/*")) },
       onConnectDrive = { viewModel.connectGoogleDrive(context, launchDriveConsent) },
@@ -3427,6 +3435,10 @@ private fun AppSettingsDialog(
   availableModels: List<String>,
   customFonts: List<String>,
   isFetchingModels: Boolean,
+  kanariaModelState: com.mynote.app.data.KanariaModelState = com.mynote.app.data.KanariaModelState(),
+  onDownloadKanaria: () -> Unit = {},
+  onCancelKanaria: () -> Unit = {},
+  onDeleteKanaria: () -> Unit = {},
   onFetchModels: (String) -> Unit,
   onImportFont: () -> Unit,
   onConnectDrive: () -> Unit,
@@ -3537,6 +3549,65 @@ private fun AppSettingsDialog(
               onClick = { imageGenModel = candidate },
               label = { Text(candidate, style = MaterialTheme.typography.labelSmall) },
             )
+          }
+        }
+
+        HorizontalDivider()
+        Text("オフライン日本語文字起こし（Kanaria v1.0）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        val totalMb = (kanariaModelState.totalBytes / (1024f * 1024f)).roundToInt()
+        val downloadedMb = (kanariaModelState.downloadedBytes / (1024f * 1024f)).roundToInt()
+        val installedMb = (kanariaModelState.installedBytes / (1024f * 1024f)).roundToInt()
+        Text(
+          text = "Parakeet Kanaria v1.0 (INT8) + Silero VAD ・ Apache 2.0 ・ 約${totalMb}MB ・ 音声をクラウド送信せず端末内のみで文字起こし",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        when {
+          kanariaModelState.isDownloading -> {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              LinearProgressIndicator(
+                progress = { kanariaModelState.progressFraction },
+                modifier = Modifier.fillMaxWidth(),
+              )
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Text(
+                  text = "ダウンロード中: ${kanariaModelState.currentFileName} (${downloadedMb}/${totalMb} MB)",
+                  style = MaterialTheme.typography.labelSmall,
+                )
+                TextButton(onClick = onCancelKanaria) {
+                  Text("キャンセル")
+                }
+              }
+            }
+          }
+          kanariaModelState.isInstalled -> {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Text(
+                text = "インストール済み（${installedMb} MB）・オフライン利用可能",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f),
+              )
+              OutlinedButton(onClick = onDeleteKanaria) {
+                Text("削除", color = MaterialTheme.colorScheme.error)
+              }
+            }
+          }
+          else -> {
+            kanariaModelState.errorMessage?.let { err ->
+              Text(err, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+            }
+            FilledTonalButton(onClick = onDownloadKanaria, modifier = Modifier.fillMaxWidth()) {
+              Text("Kanaria v1.0 モデルをダウンロード（約${totalMb} MB）")
+            }
           }
         }
 

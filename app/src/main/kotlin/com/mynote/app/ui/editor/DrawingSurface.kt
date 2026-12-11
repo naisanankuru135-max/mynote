@@ -403,7 +403,7 @@ fun DrawingSurface(
             }
             PenToolType.WIRE_PEN -> {
               customStrokePaint.color = baseColorInt
-              customStrokePaint.strokeWidth = (rawSize / currentCamera.zoom.coerceAtLeast(0.25f)).coerceIn(0.4f, 8f)
+              customStrokePaint.strokeWidth = (rawSize / currentCamera.zoom.coerceAtLeast(CanvasCamera.MIN_ZOOM)).coerceIn(0.4f, 8f)
               drawPath(path, customStrokePaint)
             }
             else -> Unit
@@ -767,7 +767,7 @@ fun DrawingSurface(
                 onDrag = { change, drag ->
                   change.consume()
                   val wPos = currentCamera.screenToWorldPoint(change.position, density)
-                  val s = (currentCamera.zoom * density).coerceAtLeast(0.1f)
+                  val s = (currentCamera.zoom * density).coerceAtLeast(0.02f)
                   currentOnNudgeDrag(wPos, Offset(drag.x / s, drag.y / s), nudgeRadiusDp)
                 },
                 onDragEnd = { currentOnNudgeEnd() },

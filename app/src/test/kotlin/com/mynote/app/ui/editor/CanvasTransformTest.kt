@@ -99,4 +99,14 @@ class CanvasTransformTest {
     assertEquals(initial, initial.transformBy(Offset(Float.NaN, 100f), Offset.Zero, 1.2f))
     assertEquals(initial, initial.transformBy(Offset(100f, 100f), Offset(Float.POSITIVE_INFINITY, 0f), 1.2f))
   }
+
+  @Test
+  fun transformBy_allowsZoomOutDownToFivePercent() {
+    assertEquals(0.05f, CanvasCamera.MIN_ZOOM, 0.0001f)
+    val cam = CanvasCamera(zoom = 0.25f)
+    val zoomedOut = cam.transformBy(Offset(400f, 400f), Offset.Zero, zoomChange = 0.2f)
+    assertEquals(0.05f, zoomedOut.zoom, 0.0001f)
+    val clamped = zoomedOut.transformBy(Offset(400f, 400f), Offset.Zero, zoomChange = 0.1f)
+    assertEquals(0.05f, clamped.zoom, 0.0001f)
+  }
 }

@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mynote.app.data.FileNotebookRepository
 import com.mynote.app.data.HandwritingAiEngine
+import com.mynote.app.data.KanariaOfflineTranscriber
 import com.mynote.app.ui.editor.UiBitmapCache
 import com.mynote.app.ui.theme.MyNoteTheme
 import com.mynote.app.widget.MyNoteHomeWidgetProvider
@@ -103,6 +104,7 @@ class MainActivity : FragmentActivity() {
     ) {
       UiBitmapCache.clearAll()
       HandwritingAiEngine.clearDictionaryCache()
+      KanariaOfflineTranscriber.releaseCache()
     }
   }
 

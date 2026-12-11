@@ -122,7 +122,7 @@ data class CanvasCamera(
   }
 
   companion object {
-    const val MIN_ZOOM = 0.25f
+    const val MIN_ZOOM = 0.05f
     const val MAX_ZOOM = 8.0f
 
     fun fitPageToViewport(

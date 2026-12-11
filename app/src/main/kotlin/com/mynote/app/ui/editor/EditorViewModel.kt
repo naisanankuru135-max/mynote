@@ -74,6 +74,9 @@ import com.mynote.app.data.ImageItem
 import com.mynote.app.data.ImmersiveReaderManager
 import com.mynote.app.data.ImmersiveReaderState
 import com.mynote.app.data.InternalLinkItem
+import com.mynote.app.data.KanariaModelManager
+import com.mynote.app.data.KanariaModelState
+import com.mynote.app.data.KanariaOfflineTranscriber
 import com.mynote.app.data.LassoFilter
 import com.mynote.app.data.LayerMeta
 import com.mynote.app.data.LiveSpeechTranscriber
@@ -292,7 +295,12 @@ data class EditorUiState(
   val showLiveCaptionPanel: Boolean = false,
   val isSpeechListening: Boolean = false,
   val liveSpeechTranscript: String = "",
+  val liveSpeechHint: String = "",
   val isSummarizingSpeech: Boolean = false,
+  val kanariaModelState: KanariaModelState = KanariaModelState(),
+  val isTranscribingAudio: Boolean = false,
+  val transcribingClipId: String? = null,
+  val transcribeProgress: Float = 0f,
   val showAiAgentSheet: Boolean = false,
   val aiAgentRunning: Boolean = false,
   val aiAgentLog: List<String> = emptyList(),
@@ -391,6 +399,7 @@ class EditorViewModel(
   private var timerJob: Job? = null
   private var pageLoadJob: Job? = null
   private var stripLoadJob: Job? = null
+  private var transcribeAudioJob: Job? = null
   private val stripLoadMutex = Mutex()
   private var lastViewportMetrics: Triple<Float, Float, Float>? = null
   private var convertToTextJob: Job? = null
@@ -414,6 +423,14 @@ class EditorViewModel(
   }
 
   private fun observeSpeech() {
+    viewModelScope.launch(Dispatchers.IO) {
+      KanariaModelManager.refreshState(getApplication())
+    }
+    viewModelScope.launch {
+      KanariaModelManager.state.collect { modelState ->
+        _uiState.update { it.copy(kanariaModelState = modelState) }
+      }
+    }
     viewModelScope.launch {
       liveSpeechTranscriber.isListening.collect { active ->
         _uiState.update { it.copy(isSpeechListening = active) }
@@ -422,6 +439,11 @@ class EditorViewModel(
     viewModelScope.launch {
       liveSpeechTranscriber.transcript.collect { text ->
         _uiState.update { it.copy(liveSpeechTranscript = text) }
+      }
+    }
+    viewModelScope.launch {
+      liveSpeechTranscriber.statusHint.collect { hint ->
+        _uiState.update { it.copy(liveSpeechHint = hint) }
       }
     }
   }
@@ -4900,33 +4922,148 @@ class EditorViewModel(
     persistDocument()
   }
 
-  // --- Gemini AI (Transcription, Summary, OCR, LaTeX Math, Q&A) ---
+  // --- Kanaria v1.0 Offline ASR & Gemini Study Integration ---
+
+  fun downloadKanariaModel() {
+    KanariaModelManager.startDownload(getApplication())
+    _uiState.update { it.copy(statusMessage = "Kanaria v1.0 音声認識モデルをダウンロードしています…") }
+  }
+
+  fun cancelKanariaDownload() {
+    KanariaModelManager.cancelDownload(getApplication())
+    _uiState.update { it.copy(statusMessage = "モデルダウンロードをキャンセルしました") }
+  }
 
   fun transcribeAndSummarizeClip(clip: AudioClipMeta) {
-    val settings = _uiState.value.settings
     val audioFile = repository.getAudioFile(notebookId, clip.fileName)
-    viewModelScope.launch {
-      _uiState.update { it.copy(aiBusy = true, aiResponseText = null) }
-      val result = GeminiApiClient.transcribeAndSummarizeAudio(
-        apiKey = settings.geminiApiKey,
-        model = settings.geminiModel,
+    if (!KanariaModelManager.isInstalled(getApplication())) {
+      _uiState.update {
+        it.copy(
+          aiResponseText = "オフライン文字起こしモデル（Kanaria v1.0・約274MB）が未ダウンロードです。上のボタンまたは設定画面からダウンロードしてください。",
+          statusMessage = "Kanaria v1.0 モデルをダウンロードしてください",
+        )
+      }
+      return
+    }
+    transcribeAudioJob?.cancel()
+    transcribeAudioJob = viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          isTranscribingAudio = true,
+          transcribingClipId = clip.id,
+          transcribeProgress = 0f,
+          aiResponseText = null,
+        )
+      }
+      val result = KanariaOfflineTranscriber.transcribeAudioFile(
+        context = getApplication(),
         audioFile = audioFile,
+        useBeamSearch = true,
+        onProgress = { progress, partial ->
+          _uiState.update { st ->
+            st.copy(
+              transcribeProgress = progress,
+              aiResponseText = if (partial.isNotBlank()) partial else st.aiResponseText,
+            )
+          }
+        },
       )
-      result.onSuccess { ai ->
+      result.onSuccess { res ->
+        val finalTranscript = res.timestampedText.ifBlank { res.plainText }
         _uiState.update { st ->
           val updatedClips = st.audioClips.map {
-            if (it.id == clip.id) it.copy(transcript = ai.transcript, aiSummary = ai.summary) else it
+            if (it.id == clip.id) it.copy(transcript = finalTranscript) else it
           }
           st.copy(
-            aiBusy = false,
+            isTranscribingAudio = false,
+            transcribingClipId = null,
+            transcribeProgress = 1f,
             audioClips = updatedClips,
-            aiResponseText = "【要約】\n${ai.summary}\n\n【文字起こし】\n${ai.transcript}",
+            aiResponseText = if (finalTranscript.isNotBlank()) {
+              "【オフライン文字起こし (Kanaria v1.0)】\n$finalTranscript"
+            } else {
+              "音声から発話が検出されませんでした。"
+            },
+            statusMessage = "オフライン文字起こしが完了しました（${res.segments.size}区間・${res.elapsedMs / 1000.0}秒）",
           )
         }
         persistDocument()
       }.onFailure { err ->
         _uiState.update {
-          it.copy(aiBusy = false, aiResponseText = "エラー: ${err.message}")
+          it.copy(
+            isTranscribingAudio = false,
+            transcribingClipId = null,
+            transcribeProgress = 0f,
+            aiResponseText = "オフライン文字起こしエラー: ${err.message}",
+          )
+        }
+      }
+    }
+  }
+
+  fun summarizeClipTranscriptWithGemini(clip: AudioClipMeta) {
+    val transcript = clip.transcript.trim()
+    if (transcript.isEmpty()) {
+      _uiState.update { it.copy(statusMessage = "先に「オフライン文字起こし」を実行してください") }
+      return
+    }
+    val settings = _uiState.value.settings
+    viewModelScope.launch {
+      _uiState.update { it.copy(aiBusy = true, aiResponseText = null) }
+      GeminiApiClient.generateText(
+        apiKey = settings.geminiApiKey,
+        model = settings.geminiModel,
+        prompt = "次の講義・音声の文字起こしを重要ポイント3〜6項目で簡潔に要約し、キーワードを解説してください:\n$transcript",
+      ).onSuccess { summary ->
+        _uiState.update { st ->
+          val updatedClips = st.audioClips.map {
+            if (it.id == clip.id) it.copy(aiSummary = summary) else it
+          }
+          st.copy(
+            aiBusy = false,
+            audioClips = updatedClips,
+            aiResponseText = "【AI要約】\n$summary\n\n【文字起こし】\n$transcript",
+            statusMessage = "文字起こしから AI 要約を生成しました",
+          )
+        }
+        persistDocument()
+      }.onFailure { err ->
+        _uiState.update { it.copy(aiBusy = false, aiResponseText = "エラー: ${err.message}") }
+      }
+    }
+  }
+
+  fun generateQuizFromTranscript(transcript: String, title: String = "講義音声") {
+    val clean = transcript.trim()
+    if (clean.isEmpty()) {
+      _uiState.update { it.copy(statusMessage = "文字起こしテキストが空です") }
+      return
+    }
+    val settings = _uiState.value.settings
+    viewModelScope.launch {
+      _uiState.update { it.copy(aiBusy = true, isSummarizingSpeech = true) }
+      GeminiApiClient.generateText(
+        apiKey = settings.geminiApiKey,
+        model = settings.geminiModel,
+        prompt = "次の文字起こし内容の理解度を確認するための復習問題（一問一答または4択）を5問作成し、最後に簡潔な解答・解説を付けてください:\n$clean",
+      ).onSuccess { quizText ->
+        addStickyNote("AI復習問題: $title", quizText, Offset(340f, 280f))
+        _uiState.update {
+          it.copy(
+            aiBusy = false,
+            isSummarizingSpeech = false,
+            aiResponseText = "【AI復習問題 ($title)】\n$quizText",
+            statusMessage = "文字起こしからAI復習問題を付箋に作成しました",
+          )
+        }
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(
+            aiBusy = false,
+            isSummarizingSpeech = false,
+            statusMessage = err.message ?: "問題生成に失敗しました",
+            aiResponseText = "エラー: ${err.message}",
+          )
         }
       }
     }
@@ -9240,6 +9377,7 @@ class EditorViewModel(
     liveMathJob?.cancel()
     pageLoadJob?.cancel()
     stripLoadJob?.cancel()
+    transcribeAudioJob?.cancel()
     timerJob?.cancel()
     laserTickerJob?.cancel()
     convertToTextJob?.cancel()

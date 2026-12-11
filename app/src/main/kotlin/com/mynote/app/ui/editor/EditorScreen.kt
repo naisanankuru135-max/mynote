@@ -2584,6 +2584,10 @@ private fun SingleEditorPane(
             isListening = uiState.isSpeechListening,
             transcript = uiState.liveSpeechTranscript,
             isSummarizing = uiState.isSummarizingSpeech,
+            statusHint = uiState.liveSpeechHint,
+            kanariaModelState = uiState.kanariaModelState,
+            onDownloadModel = viewModel::downloadKanariaModel,
+            onCancelDownload = viewModel::cancelKanariaDownload,
             onStartStop = {
               val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
@@ -2597,6 +2601,9 @@ private fun SingleEditorPane(
             onClear = viewModel::clearLiveSpeechTranscript,
             onInsertTranscriptToPage = viewModel::insertLiveSpeechToPage,
             onSummarizeWithAi = viewModel::summarizeLiveSpeechWithAi,
+            onGenerateQuiz = {
+              viewModel.generateQuizFromTranscript(uiState.liveSpeechTranscript, meta.title)
+            },
             onClose = viewModel::toggleLiveCaptionPanel,
           )
         }
@@ -3036,6 +3043,16 @@ private fun SingleEditorPane(
       onToggleNoiseSuppression = viewModel::toggleAudioNoiseSuppression,
       onAddAudioBookmark = { viewModel.addAudioRecordingBookmark() },
       onExportAllAudioZip = { audioZipCreateLauncher.launch("${meta.title}_audio.zip") },
+      kanariaModelState = uiState.kanariaModelState,
+      isTranscribingAudio = uiState.isTranscribingAudio,
+      transcribingClipId = uiState.transcribingClipId,
+      transcribeProgress = uiState.transcribeProgress,
+      onDownloadKanaria = viewModel::downloadKanariaModel,
+      onCancelKanaria = viewModel::cancelKanariaDownload,
+      onSummarizeClipTranscript = viewModel::summarizeClipTranscriptWithGemini,
+      onGenerateQuizFromClip = { clip ->
+        viewModel.generateQuizFromTranscript(clip.transcript, clip.title)
+      },
     )
   }
 

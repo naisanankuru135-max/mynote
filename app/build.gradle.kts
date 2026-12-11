@@ -1,3 +1,5 @@
+import java.net.URI
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
@@ -54,7 +56,25 @@ kotlin {
   jvmToolchain(21)
 }
 
+val sherpaOnnxVersion = "2.0.4"
+val sherpaOnnxAarName = "sherpa-onnx-static-link-onnxruntime-$sherpaOnnxVersion.aar"
+val sherpaOnnxAarFile = file("libs/$sherpaOnnxAarName")
+if (!sherpaOnnxAarFile.exists() || sherpaOnnxAarFile.length() < 10_000_000L) {
+  sherpaOnnxAarFile.parentFile.mkdirs()
+  val aarUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v$sherpaOnnxVersion/$sherpaOnnxAarName"
+  val tmpAar = file("libs/$sherpaOnnxAarName.tmp")
+  logger.lifecycle("Downloading $sherpaOnnxAarName from GitHub Releases...")
+  URI(aarUrl).toURL().openStream().use { input ->
+    tmpAar.outputStream().use { output -> input.copyTo(output) }
+  }
+  if (!tmpAar.renameTo(sherpaOnnxAarFile)) {
+    tmpAar.copyTo(sherpaOnnxAarFile, overwrite = true)
+    tmpAar.delete()
+  }
+}
+
 dependencies {
+  implementation(files("libs/$sherpaOnnxAarName"))
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)
   androidTestImplementation(composeBom)
