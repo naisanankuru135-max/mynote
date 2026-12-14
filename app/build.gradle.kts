@@ -13,11 +13,18 @@ android {
     applicationId = "com.mynote.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 13
-    versionName = "4.0.0"
+    versionCode = 14
+    versionName = "5.0.0"
   }
 
   buildTypes {
+    debug {
+      if (providers.gradleProperty("mynotePreview").orNull == "true") {
+        applicationIdSuffix = ".preview"
+        versionNameSuffix = "-preview"
+        sourceSets.getByName("debug").res.srcDir("src/preview/res")
+      }
+    }
     release {
       isMinifyEnabled = true
       isShrinkResources = true

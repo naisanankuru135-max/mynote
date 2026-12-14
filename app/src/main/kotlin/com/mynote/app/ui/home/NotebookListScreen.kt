@@ -14,6 +14,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -205,7 +207,8 @@ fun NotebookListScreen(
   val context = LocalContext.current
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
-  val screenCoroutineScope = rememberCoroutineScope()
+  var showHomeMenu by remember { mutableStateOf(false) }
+  var showTags by remember { mutableStateOf(false) }
 
   var showCreateDialog by remember { mutableStateOf(false) }
   var showQuickCreateSheet by remember { mutableStateOf(false) }
@@ -430,6 +433,17 @@ fun NotebookListScreen(
     cameraCaptureLauncher.launch(uri)
   }
 
+  LaunchedEffect(uiState.undoTrashIds) {
+    val ids = uiState.undoTrashIds
+    if (ids.isEmpty()) return@LaunchedEffect
+    val result = snackbarHostState.showSnackbar(
+      message = "${ids.size}冊をゴミ箱に移動しました",
+      actionLabel = "元に戻す",
+      duration = androidx.compose.material3.SnackbarDuration.Long,
+    )
+    viewModel.finishTrashNotice(ids, result == androidx.compose.material3.SnackbarResult.ActionPerformed)
+  }
+
   LaunchedEffect(uiState.statusMessage) {
     val msg = uiState.statusMessage ?: return@LaunchedEffect
     snackbarHostState.showSnackbar(msg)
@@ -445,6 +459,9 @@ fun NotebookListScreen(
     viewModel.selectFolder(activeFolder?.parentId)
   }
 
+  BackHandler(enabled = !uiState.isHierarchyMode) { viewModel.resetShelfFilters() }
+  BackHandler(enabled = uiState.isSelectionMode) { viewModel.clearSelection() }
+
   Scaffold(
     modifier = modifier.fillMaxSize(),
     snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -457,7 +474,7 @@ fun NotebookListScreen(
               text = if (activeFolder != null && uiState.isHierarchyMode) {
                 "フォルダ: ${activeFolder.name}"
               } else {
-                "ローカルファースト・デジタルノート"
+                "ノート一覧"
               },
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -467,86 +484,74 @@ fun NotebookListScreen(
           }
         },
         actions = {
-          if (uiState.filter != NotebookFilter.TRASH) {
-            Box {
-              IconButton(onClick = { showSortMenu = true }) {
-                Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "並び替え")
+          if (uiState.isSelectionMode) {
+            TextButton(onClick = viewModel::toggleSelectionMode) { Text("選択を終了") }
+          } else {
+            IconButton(onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) }) {
+              Icon(Icons.Default.PictureAsPdf, contentDescription = "PDFを読み込む")
+            }
+            TextButton(onClick = { showQuickCreateSheet = true }) {
+              Icon(Icons.Default.Add, contentDescription = null)
+              Text("作成")
+            }
+          }
+          Box {
+            IconButton(onClick = { showHomeMenu = true }) {
+              Icon(Icons.Default.MoreVert, contentDescription = "表示・学習・設定")
+            }
+            DropdownMenu(expanded = showHomeMenu, onDismissRequest = { showHomeMenu = false }) {
+              @Composable
+              fun action(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, run: () -> Unit) {
+                DropdownMenuItem(
+                  text = { Text(label) },
+                  leadingIcon = { Icon(icon, contentDescription = null) },
+                  onClick = { showHomeMenu = false; run() },
+                )
               }
-              DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
-                NotebookSortOrder.entries.forEach { order ->
-                  DropdownMenuItem(
-                    text = {
-                      Text(
-                        text = order.displayName,
-                        fontWeight = if (uiState.sortOrder == order) FontWeight.Bold else FontWeight.Normal,
-                      )
-                    },
-                    onClick = {
-                      showSortMenu = false
-                      viewModel.setSortOrder(order)
-                    },
-                  )
+              if (uiState.filter != NotebookFilter.TRASH) {
+                action("並び替え", Icons.AutoMirrored.Filled.Sort) { showSortMenu = true }
+                action(
+                  if (uiState.isListView || uiState.settings.compactHomeListMode) "グリッド表示" else "リスト表示",
+                  if (uiState.isListView || uiState.settings.compactHomeListMode) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
+                ) {
+                  if (uiState.settings.compactHomeListMode) viewModel.toggleCompactHomeListMode()
+                  if (uiState.isListView || !uiState.settings.compactHomeListMode) viewModel.toggleListView()
+                }
+                action(if (uiState.isSelectionMode) "選択を終了" else "複数選択・整理", Icons.Default.Checklist) {
+                  viewModel.toggleSelectionMode()
                 }
               }
+              androidx.compose.material3.HorizontalDivider()
+              action("設定", Icons.Default.Settings) { showSettingsDialog = true }
+              action("Google Drive 連携", Icons.Default.CloudSync) { showGoogleDriveSheet = true }
+              androidx.compose.material3.HorizontalDivider()
+              action("まとめノートを作る", Icons.AutoMirrored.Filled.LibraryBooks) { showBundleBuilder = true }
+              action("学習統計", Icons.Default.Analytics) {
+                viewModel.refreshStatsAndFonts()
+                showStudyDashboard = true
+              }
+              action("全ノート横断AI", Icons.Default.AutoAwesome) { showCrossAiDialog = true }
+              action("無料素材ギャラリー", Icons.Default.Palette) { showAssetGallery = true }
             }
-            IconButton(onClick = viewModel::toggleListView) {
-              Icon(
-                imageVector = if (uiState.isListView) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
-                contentDescription = "表示切替",
-              )
+            DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+              NotebookSortOrder.entries.forEach { order ->
+                DropdownMenuItem(
+                  text = { Text(if (uiState.sortOrder == order) "✓ " + order.displayName else order.displayName) },
+                  onClick = { showSortMenu = false; viewModel.setSortOrder(order) },
+                )
+              }
             }
-            IconButton(onClick = viewModel::toggleSelectionMode) {
-              Icon(
-                imageVector = Icons.Default.Checklist,
-                contentDescription = "複数選択・フォルダ整理",
-                tint = if (uiState.isSelectionMode) {
-                  MaterialTheme.colorScheme.primary
-                } else {
-                  MaterialTheme.colorScheme.onSurface
-                },
-              )
-            }
-          }
-          IconButton(onClick = { showAssetGallery = true }) {
-            Icon(Icons.Default.Palette, contentDescription = "無料素材ギャラリー")
-          }
-          IconButton(onClick = { showCrossAiDialog = true }) {
-            Icon(Icons.Default.AutoAwesome, contentDescription = "全ノート横断AI")
-          }
-          IconButton(onClick = {
-            viewModel.refreshStatsAndFonts()
-            showStudyDashboard = true
-          }) {
-            Icon(Icons.Default.Analytics, contentDescription = "学習統計")
-          }
-          IconButton(onClick = { showBundleBuilder = true }) {
-            Icon(Icons.AutoMirrored.Filled.LibraryBooks, contentDescription = "複数PDF・まとめノート")
-          }
-          IconButton(onClick = { showGoogleDriveSheet = true }) {
-            Icon(Icons.Default.CloudSync, contentDescription = "Google Drive 連携")
-          }
-          IconButton(onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) }) {
-            Icon(Icons.Default.PictureAsPdf, contentDescription = "PDFを読み込む")
-          }
-          IconButton(onClick = { showSettingsDialog = true }) {
-            Icon(Icons.Default.Settings, contentDescription = "設定")
           }
         },
       )
     },
     floatingActionButton = {
       if (uiState.filter != NotebookFilter.TRASH && !uiState.isSelectionMode) {
-        Row(
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          FilledTonalButton(onClick = { showQuickCreateSheet = true }) {
-            Text("クイック")
-          }
+        if (!uiState.isCurrentShelfEmpty && !uiState.isLoading) {
           ExtendedFloatingActionButton(
-            onClick = { showCreateDialog = true },
-            icon = { Icon(Icons.Default.Add, contentDescription = null) },
-            text = { Text("新規ノート") },
+            onClick = { viewModel.quickWrite(onOpenNotebook) },
+            icon = { Icon(Icons.Default.Edit, contentDescription = null) },
+            text = { Text("すぐ書く") },
           )
         }
       }
@@ -574,7 +579,7 @@ fun NotebookListScreen(
               }
             }
           },
-          placeholder = { Text("ノート名・タグで検索...") },
+          placeholder = { Text("ノート名・タグ・本文を検索") },
           singleLine = true,
           shape = RoundedCornerShape(16.dp),
           modifier = Modifier.fillMaxWidth(),
@@ -587,6 +592,24 @@ fun NotebookListScreen(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
+          if (uiState.allTags.isNotEmpty() && uiState.filter != NotebookFilter.TRASH) {
+            Box {
+              FilterChip(
+                selected = uiState.selectedTag != null,
+                onClick = { showTags = true },
+                label = { Text(uiState.selectedTag?.let { "#$it" } ?: "タグ ▾", maxLines = 1,
+                  overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 128.dp)) },
+              )
+              DropdownMenu(expanded = showTags, onDismissRequest = { showTags = false }) {
+                uiState.selectedTag?.let { tag ->
+                  DropdownMenuItem(text = { Text("タグを解除") }, onClick = { showTags = false; viewModel.selectTag(tag) })
+                }
+                uiState.allTags.forEach { tag ->
+                  DropdownMenuItem(text = { Text("#$tag") }, onClick = { showTags = false; viewModel.selectTag(tag) })
+                }
+              }
+            }
+          }
           NotebookFilter.entries.forEach { filter ->
             FilterChip(
               selected = uiState.filter == filter,
@@ -594,134 +617,17 @@ fun NotebookListScreen(
               label = { Text(filter.label) },
             )
           }
-          if (uiState.filter == NotebookFilter.TRASH && uiState.notebooks.isNotEmpty()) {
+          if (uiState.filter == NotebookFilter.TRASH && uiState.notebooks.isNotEmpty() && uiState.searchQuery.isBlank() && uiState.selectedTag == null) {
             TextButton(onClick = { showEmptyTrashConfirm = true }) {
               Text("ゴミ箱を空にする", color = MaterialTheme.colorScheme.error)
             }
           }
         }
 
-        if (uiState.dueFsrsTapes.isNotEmpty() && uiState.filter != NotebookFilter.TRASH) {
-          Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-            modifier = Modifier
-              .fillMaxWidth()
-              .clickable { showFsrsDialog = true },
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              Icon(
-                Icons.Default.School,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(18.dp),
-              )
-              Text(
-                text = "今日の復習 (FSRS): ${uiState.dueFsrsTapes.size}件の暗記テープが期限です",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-              )
-              Text(
-                text = "復習する",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-              )
-            }
-          }
+        uiState.pdfProgress?.let { progress ->
+          Text(progress, style = MaterialTheme.typography.bodyMedium)
+          androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
-
-        if (uiState.showBackupWarningBanner && !dismissBackupBanner && uiState.filter != NotebookFilter.TRASH) {
-          Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(18.dp))
-              Text(
-                text = "バックアップ未実行（14日以上）",
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.weight(1f),
-              )
-              TextButton(onClick = { showGoogleDriveSheet = true }) { Text("今すぐ保護") }
-              IconButton(onClick = { dismissBackupBanner = true }, modifier = Modifier.size(24.dp)) {
-                Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(16.dp))
-              }
-            }
-          }
-        }
-
-        // Tag Quick Filter Bar
-        if (uiState.allTags.isNotEmpty() && uiState.filter != NotebookFilter.TRASH) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Icon(
-              Icons.AutoMirrored.Filled.Label,
-              contentDescription = null,
-              modifier = Modifier.size(15.dp),
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            uiState.allTags.forEach { tag ->
-              FilterChip(
-                selected = uiState.selectedTag == tag,
-                onClick = { viewModel.selectTag(tag) },
-                label = { Text("#$tag", style = MaterialTheme.typography.labelSmall) },
-              )
-            }
-          }
-        }
-
-        // Double-tap Quick-Note strip (Spec Item 16)
-        if (uiState.filter != NotebookFilter.TRASH && !uiState.isSelectionMode) {
-          Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-            modifier = Modifier
-              .fillMaxWidth()
-              .combinedClickable(
-                onClick = {
-                  screenCoroutineScope.launch {
-                    snackbarHostState.showSnackbar("ダブルタップで即クイックノート、長押しで各種作成・スキャンができます")
-                  }
-                },
-                onDoubleClick = {
-                  viewModel.createNotebook(
-                    title = "クイックノート",
-                    mode = NotebookMode.PAGED,
-                    template = PaperTemplate.GRID,
-                    coverColorHex = COVER_COLOR_PRESETS[1],
-                    onCreated = onOpenNotebook,
-                  )
-                },
-                onLongClick = { showQuickCreateSheet = true },
-              ),
-          ) {
-            Text(
-              text = "ダブルタップで即クイックノート ／ 長押しで各種作成・スキャン",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            )
-          }
-        }
-
         DriveHomeShelfContent(
           modifier = Modifier.weight(1f),
           visibleFolders = uiState.visibleFolders,
@@ -735,6 +641,79 @@ fun NotebookListScreen(
           compactHomeListMode = uiState.settings.compactHomeListMode,
           isTrash = uiState.filter == NotebookFilter.TRASH,
           isLoading = uiState.isLoading,
+          loadFailed = uiState.shelfLoadFailed,
+          onRetry = viewModel::reloadShelf,
+          searching = uiState.searching,
+          filtered = uiState.searchQuery.isNotBlank() || uiState.selectedTag != null ||
+            uiState.filter !in listOf(NotebookFilter.ALL, NotebookFilter.TRASH),
+          onResetFilters = viewModel::resetShelfFilters,
+          showRecent = uiState.isHierarchyMode && !uiState.isSelectionMode,
+          notices = if (uiState.isHierarchyMode && !uiState.isSelectionMode &&
+            (uiState.dueFsrsTapes.isNotEmpty() || (uiState.showBackupWarningBanner && !dismissBackupBanner))) {
+            {
+              if (uiState.dueFsrsTapes.isNotEmpty() && uiState.filter != NotebookFilter.TRASH) {
+                Surface(
+                  shape = RoundedCornerShape(12.dp),
+                  color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showFsrsDialog = true },
+                ) {
+                  Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    Icon(
+                      Icons.Default.School,
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                      modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                      text = "今日の復習　${uiState.dueFsrsTapes.size}件",
+                      style = MaterialTheme.typography.labelLarge,
+                      color = MaterialTheme.colorScheme.onPrimaryContainer,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                      text = "復習する",
+                      style = MaterialTheme.typography.labelMedium,
+                      fontWeight = FontWeight.Bold,
+                      color = MaterialTheme.colorScheme.primary,
+                    )
+                  }
+                }
+              }
+
+              if (uiState.showBackupWarningBanner && !dismissBackupBanner && uiState.filter != NotebookFilter.TRASH) {
+                Surface(
+                  shape = RoundedCornerShape(12.dp),
+                  color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text(
+                      text = if (uiState.settings.lastBackupAtMs == 0L) "まだバックアップがありません" else "前回のバックアップから14日以上",
+                      style = MaterialTheme.typography.labelMedium,
+                      modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { showGoogleDriveSheet = true }) { Text("今すぐ保護") }
+                    IconButton(onClick = { dismissBackupBanner = true }, modifier = Modifier.size(48.dp)) {
+                      Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(16.dp))
+                    }
+                  }
+                }
+              }
+            }
+          } else null,
           isSelectionMode = uiState.isSelectionMode,
           selectedNotebookIds = uiState.selectedNotebookIds,
           resolveCoverFile = { meta -> meta.coverImageFileName?.let { repository.getMediaFile(meta.id, it) } },
@@ -779,7 +758,7 @@ fun NotebookListScreen(
                 pendingPinAction = PendingPinAction.Unlock(meta)
               }
               !meta.isLocked && uiState.settings.pinHashSha256 == null -> {
-                viewModel.reportStatus("先に右上の設定から4桁以上のPINを設定してください")
+                viewModel.reportStatus("右上のメニュー → 設定で4桁以上のPINを設定してください")
               }
               else -> {
                 viewModel.toggleLock(meta.id)
@@ -800,15 +779,7 @@ fun NotebookListScreen(
           onRestoreNotebook = { meta -> viewModel.restoreFromTrash(meta.id) },
           onDeleteNotebookPermanently = { pendingPermanentDeleteTarget = it },
           onDuplicateNotebook = { meta, strip -> viewModel.duplicateNotebook(meta, stripInternalLinks = strip) },
-          onQuickCreatePaged = {
-            viewModel.createNotebook(
-              title = "講義・学習ノート",
-              mode = NotebookMode.PAGED,
-              template = PaperTemplate.GRID,
-              coverColorHex = COVER_COLOR_PRESETS[0],
-              onCreated = onOpenNotebook,
-            )
-          },
+          onQuickCreatePaged = { viewModel.quickWrite(onOpenNotebook) },
           onQuickCreateInfinite = {
             viewModel.createNotebook(
               title = "無限マインドマップ",
@@ -942,15 +913,7 @@ fun NotebookListScreen(
   if (showQuickCreateSheet) {
     QuickCreateTileSheet(
       onDismiss = { showQuickCreateSheet = false },
-      onQuickCanvas = {
-        viewModel.createNotebook(
-          title = "クイックキャンバス",
-          mode = NotebookMode.PAGED,
-          template = PaperTemplate.GRID,
-          coverColorHex = COVER_COLOR_PRESETS[0],
-          onCreated = onOpenNotebook,
-        )
-      },
+      onQuickCanvas = { viewModel.quickWrite(onOpenNotebook) },
       onQuickDocument = {
         viewModel.createNotebook(
           title = "新規ドキュメント",
@@ -1488,6 +1451,13 @@ internal fun DriveHomeShelfContent(
   compactHomeListMode: Boolean = false,
   isTrash: Boolean = false,
   isLoading: Boolean = false,
+  loadFailed: Boolean = false,
+  onRetry: () -> Unit = {},
+  searching: Boolean = false,
+  filtered: Boolean = false,
+  showRecent: Boolean = false,
+  notices: (@Composable () -> Unit)? = null,
+  onResetFilters: () -> Unit = {},
   isSelectionMode: Boolean = false,
   selectedNotebookIds: Set<String> = emptySet(),
   resolveCoverFile: (NotebookMeta) -> File? = { null },
@@ -1522,6 +1492,10 @@ internal fun DriveHomeShelfContent(
   }
   val isShelfEmpty = visibleFolders.isEmpty() && notebooks.isEmpty()
   val useListLayout = isListView || compactHomeListMode
+  val recent = remember(notebooks, showRecent) {
+    if (showRecent && notebooks.size >= 2) notebooks.filterNot { it.isLocked }.maxByOrNull { it.updatedAtMs }
+    else null
+  }
 
   Column(
     modifier = modifier.fillMaxSize(),
@@ -1537,6 +1511,17 @@ internal fun DriveHomeShelfContent(
     }
 
     when {
+      loadFailed -> {
+        Column(
+          modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        ) {
+          Text("ノート一覧を読み込めませんでした", style = MaterialTheme.typography.titleMedium)
+          Text("端末の空き容量を確認してから、もう一度お試しください。")
+          Button(onClick = onRetry) { Text("再読み込み") }
+        }
+      }
       isLoading -> {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
           CircularProgressIndicator()
@@ -1545,7 +1530,9 @@ internal fun DriveHomeShelfContent(
       isShelfEmpty -> {
         EmptyNotebookShelf(
           isTrash = isTrash,
-          isHierarchyMode = isHierarchyMode,
+          searching = searching,
+          filtered = filtered,
+          onResetFilters = onResetFilters,
           inFolderName = activeFolder?.name,
           onQuickCreatePaged = onQuickCreatePaged,
           onQuickCreateInfinite = onQuickCreateInfinite,
@@ -1563,6 +1550,35 @@ internal fun DriveHomeShelfContent(
             .fillMaxSize()
             .testTag("drive_shelf_grid"),
         ) {
+          if (recent != null && !isTrash && !filtered && !isSelectionMode) {
+            item(key = "recent", span = { GridItemSpan(maxLineSpan) }) {
+              Surface(
+                onClick = { onOpenNotebookClick(recent) },
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.fillMaxWidth().testTag("continue_note"),
+              ) {
+                Row(
+                  modifier = Modifier.padding(14.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  Icon(Icons.Default.Edit, contentDescription = null)
+                  Column(Modifier.weight(1f)) {
+                    Text("最近更新したノート", style = MaterialTheme.typography.labelMedium)
+                    Text(recent.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                      style = MaterialTheme.typography.titleMedium)
+                  }
+                  Text("続ける", fontWeight = FontWeight.Bold)
+                }
+              }
+            }
+          }
+          if (notices != null) {
+            item(key = "notices", span = { GridItemSpan(maxLineSpan) }) {
+              Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { notices() }
+            }
+          }
           if (visibleFolders.isNotEmpty()) {
             item(key = "section_folders", span = { GridItemSpan(maxLineSpan) }) {
               DriveShelfSectionHeader(
@@ -2076,61 +2092,54 @@ private fun DriveStyleFolderListRow(
 @Composable
 private fun EmptyNotebookShelf(
   isTrash: Boolean,
-  isHierarchyMode: Boolean,
+  filtered: Boolean,
+  searching: Boolean,
+  onResetFilters: () -> Unit,
   inFolderName: String?,
   onQuickCreatePaged: () -> Unit,
   onQuickCreateInfinite: () -> Unit,
   onImportPdf: () -> Unit,
   onCreateFolder: (() -> Unit)? = null,
 ) {
-  Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-    Column(
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-      modifier = Modifier.padding(24.dp),
-    ) {
-      Text(
-        text = when {
-          isTrash -> "ゴミ箱は空です"
-          !isHierarchyMode -> "条件に一致するノートがありません"
-          inFolderName != null -> "「$inFolderName」フォルダは空です"
-          else -> "まだノートやフォルダがありません"
-        },
-        style = MaterialTheme.typography.titleMedium,
-      )
-      if (!isTrash) {
-        Text(
-          text = "ページ形式のノート・無限キャンバス・PDF注釈ノートをすぐに始められます。",
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Row(
-          modifier = Modifier.horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          OutlinedButton(onClick = onQuickCreatePaged) {
-            Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("方眼ノート")
-          }
-          OutlinedButton(onClick = onQuickCreateInfinite) {
-            Icon(Icons.Default.AllInclusive, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("無限キャンバス")
-          }
-          OutlinedButton(onClick = onImportPdf) {
-            Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("PDF読込")
-          }
-          if (onCreateFolder != null) {
-            OutlinedButton(onClick = onCreateFolder) {
-              Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(Modifier.width(6.dp))
-              Text("フォルダ作成")
-            }
-          }
+  Column(
+    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+  ) {
+    if (searching) {
+      CircularProgressIndicator()
+      Text("本文を検索中…")
+      return@Column
+    }
+    Text(
+      when {
+        filtered -> "条件に合うノートがありません"
+        isTrash -> "ゴミ箱は空です"
+        inFolderName != null -> "「$inFolderName」フォルダは空です"
+        else -> "最初のノートを作りましょう"
+      },
+      style = MaterialTheme.typography.titleLarge,
+    )
+    when {
+      filtered -> {
+        Text("キーワードを短くするか、絞り込みを解除してください。")
+        Button(onClick = onResetFilters) { Text("すべてのノートに戻る") }
+      }
+      isTrash -> {
+        Text("削除したノートはここから復元できます。")
+        OutlinedButton(onClick = onResetFilters) { Text("ノート一覧に戻る") }
+      }
+      else -> {
+        Text("方眼のページが開きます。指で書くときは「指で移動」をタップして切り替えます。",
+          color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Button(onClick = onQuickCreatePaged, modifier = Modifier.fillMaxWidth()) {
+          Icon(Icons.Default.Edit, contentDescription = null)
+          Spacer(Modifier.width(8.dp))
+          Text("すぐ書く")
         }
+        OutlinedButton(onClick = onImportPdf, modifier = Modifier.fillMaxWidth()) { Text("PDFに書き込む") }
+        OutlinedButton(onClick = onQuickCreateInfinite, modifier = Modifier.fillMaxWidth()) { Text("無限キャンバスを開く") }
+        if (onCreateFolder != null) TextButton(onClick = onCreateFolder) { Text("フォルダを作成") }
       }
     }
   }

@@ -4211,13 +4211,8 @@ internal fun EditorToolBar(
   onSelectTool: (EditorTool) -> Unit,
 ) {
   val content: @Composable () -> Unit = {
-    IconButton(onClick = onCycleToolbarEdge, modifier = Modifier.size(30.dp)) {
-      Icon(
-        Icons.Default.OpenWith,
-        contentDescription = "配置切替 (${toolbarPosition.displayName})",
-        modifier = Modifier.size(16.dp),
-      )
-    }
+    ToolChip(activeTool == EditorTool.PEN, Icons.Default.Edit, "ペン", showLabels) { onSelectTool(EditorTool.PEN) }
+    ToolChip(activeTool == EditorTool.ERASER, Icons.Default.AutoFixNormal, "消去", showLabels) { onSelectTool(EditorTool.ERASER) }
     FilterChip(
       selected = !stylusOnlyDrawing,
       onClick = onToggleStylusOnlyDrawing,
@@ -4226,11 +4221,23 @@ internal fun EditorToolBar(
       },
       label = {
         Text(
-          if (stylusOnlyDrawing) "指パン" else "指描きON",
+          if (stylusOnlyDrawing) "指で移動" else "指で描く",
           style = MaterialTheme.typography.labelSmall,
         )
       },
     )
+    ToolChip(activeTool == EditorTool.LASSO, Icons.Default.Gesture, "なげなわ", showLabels) { onSelectTool(EditorTool.LASSO) }
+    ToolChip(activeTool == EditorTool.SHAPE, Icons.Default.Category, "図形", showLabels) { onSelectTool(EditorTool.SHAPE) }
+    ToolChip(activeTool == EditorTool.TAPE, Icons.Default.VisibilityOff, "テープ", showLabels) { onSelectTool(EditorTool.TAPE) }
+    ToolChip(activeTool == EditorTool.VERTICAL_SPACE, Icons.Default.UnfoldMore, "縦余白", showLabels) { onSelectTool(EditorTool.VERTICAL_SPACE) }
+    ToolChip(activeTool == EditorTool.LASER, Icons.Default.Flare, "レーザー", showLabels) { onSelectTool(EditorTool.LASER) }
+    if (hasPdf) {
+      ToolChip(activeTool == EditorTool.PDF_TEXT_EDIT, Icons.Default.TextFields, "PDF文字", showLabels) { onSelectTool(EditorTool.PDF_TEXT_EDIT) }
+    }
+    ToolChip(activeTool == EditorTool.FILL_REGION, Icons.Default.FormatColorFill, "塗り潰し", showLabels) { onSelectTool(EditorTool.FILL_REGION) }
+    ToolChip(activeTool == EditorTool.NUDGE, Icons.Default.Waves, "押し曲げ", showLabels) { onSelectTool(EditorTool.NUDGE) }
+    ToolChip(activeTool == EditorTool.PAN, Icons.Default.PanTool, "移動", showLabels) { onSelectTool(EditorTool.PAN) }
+
     FilterChip(
       selected = isCanvasLocked,
       onClick = onToggleCanvasLock,
@@ -4254,23 +4261,16 @@ internal fun EditorToolBar(
         )
       },
     )
-    ToolChip(activeTool == EditorTool.PEN, Icons.Default.Edit, "ペン", showLabels) { onSelectTool(EditorTool.PEN) }
-    ToolChip(activeTool == EditorTool.ERASER, Icons.Default.AutoFixNormal, "消去", showLabels) { onSelectTool(EditorTool.ERASER) }
-    ToolChip(activeTool == EditorTool.LASSO, Icons.Default.Gesture, "なげなわ", showLabels) { onSelectTool(EditorTool.LASSO) }
-    ToolChip(activeTool == EditorTool.SHAPE, Icons.Default.Category, "図形", showLabels) { onSelectTool(EditorTool.SHAPE) }
-    ToolChip(activeTool == EditorTool.TAPE, Icons.Default.VisibilityOff, "テープ", showLabels) { onSelectTool(EditorTool.TAPE) }
-    ToolChip(activeTool == EditorTool.VERTICAL_SPACE, Icons.Default.UnfoldMore, "縦余白", showLabels) { onSelectTool(EditorTool.VERTICAL_SPACE) }
-    ToolChip(activeTool == EditorTool.LASER, Icons.Default.Flare, "レーザー", showLabels) { onSelectTool(EditorTool.LASER) }
-    if (hasPdf) {
-      ToolChip(activeTool == EditorTool.PDF_TEXT_EDIT, Icons.Default.TextFields, "PDF文字", showLabels) { onSelectTool(EditorTool.PDF_TEXT_EDIT) }
+    IconButton(onClick = onCycleToolbarEdge, modifier = Modifier.size(48.dp)) {
+      Icon(
+        Icons.Default.OpenWith,
+        contentDescription = "配置切替 (${toolbarPosition.displayName})",
+        modifier = Modifier.size(20.dp),
+      )
     }
-    ToolChip(activeTool == EditorTool.FILL_REGION, Icons.Default.FormatColorFill, "塗り潰し", showLabels) { onSelectTool(EditorTool.FILL_REGION) }
-    ToolChip(activeTool == EditorTool.NUDGE, Icons.Default.Waves, "押し曲げ", showLabels) { onSelectTool(EditorTool.NUDGE) }
-    ToolChip(activeTool == EditorTool.PAN, Icons.Default.PanTool, "移動", showLabels) { onSelectTool(EditorTool.PAN) }
-
     if (activeLayerLocked) {
       Text(
-        text = "ロック中",
+        text = "レイヤーを解除して編集",
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.error,
         modifier = Modifier.padding(horizontal = 6.dp),
@@ -4598,7 +4598,7 @@ private fun ToolChip(
   FilterChip(
     selected = selected,
     onClick = onClick,
-    leadingIcon = { Icon(icon, contentDescription = label, modifier = Modifier.size(16.dp)) },
+    leadingIcon = { Icon(icon, contentDescription = if (showLabel) null else label, modifier = Modifier.size(20.dp)) },
     label = {
       if (showLabel) {
         Text(label, style = MaterialTheme.typography.labelMedium)

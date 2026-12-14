@@ -103,6 +103,7 @@ data class NotebookListUiState(
   val isListView: Boolean = false,
   val isSelectionMode: Boolean = false,
   val selectedNotebookIds: Set<String> = emptySet(),
+  val searching: Boolean = false,
   val searchQuery: String = "",
   val filter: NotebookFilter = NotebookFilter.ALL,
   val settings: AppSettings = AppSettings(),
@@ -129,6 +130,9 @@ data class NotebookListUiState(
   val companionUrl: String = com.mynote.app.data.LocalHttpMirrorServer.getMirrorUrl(),
   val kanariaModelState: KanariaModelState = KanariaModelState(),
   val isLoading: Boolean = true,
+  val shelfLoadFailed: Boolean = false,
+  val pdfProgress: String? = null,
+  val undoTrashIds: List<String> = emptyList(),
   val statusMessage: String? = null,
 ) {
   val showBackupWarningBanner: Boolean
@@ -139,6 +143,22 @@ data class NotebookListUiState(
 
   val isCurrentShelfEmpty: Boolean
     get() = visibleFolders.isEmpty() && notebooks.isEmpty()
+}
+
+internal fun pdfImportSummary(imported: Int, total: Int): String = when {
+  imported == total -> "PDFを${imported}冊読み込みました"
+  imported == 0 -> "PDFを開けません。パスワード保護やファイルの状態を確認してください"
+  else -> "${imported}冊を保存しました。残り${total - imported}冊はPDFの保護や破損を確認してください"
+}
+
+private fun searchKey(value: String) =
+  java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFKC).lowercase()
+
+private fun searchTerms(query: String) = searchKey(query).split(Regex("""\s+""")).filter(String::isNotEmpty)
+
+private fun matchesNoteFields(meta: NotebookMeta, terms: List<String>): Boolean {
+  val fields = (listOf(meta.title) + meta.tags).map(::searchKey)
+  return terms.all { term -> fields.any { term in it } }
 }
 
 internal data class HomeShelfSnapshot(
@@ -185,6 +205,7 @@ internal fun computeHomeShelfSnapshot(
   }
 
   val source = if (filter == NotebookFilter.TRASH) trashed else active
+  val terms = searchTerms(query)
   val filtered = source.filter { meta ->
     val matchesFolder = if (isHierarchyMode) {
       if (effectiveFolderId == null) {
@@ -198,10 +219,8 @@ internal fun computeHomeShelfSnapshot(
     val matchesTag = effectiveTag == null || meta.tags.any {
       it == effectiveTag || it.startsWith("$effectiveTag/")
     }
-    val matchesQuery = query.isBlank() ||
-      meta.title.contains(query, ignoreCase = true) ||
-      meta.tags.any { it.contains(query, ignoreCase = true) } ||
-      meta.id in contentMatchedNotebookIds
+    val matchesQuery = terms.isEmpty() || meta.id in contentMatchedNotebookIds ||
+      matchesNoteFields(meta, terms)
     val matchesFilter = when (filter) {
       NotebookFilter.ALL, NotebookFilter.TRASH -> true
       NotebookFilter.PINNED -> meta.isPinned
@@ -268,6 +287,7 @@ internal fun buildFolderItemCountLabel(
 }
 
 private data class HomeFilterState(
+  val searching: Boolean = false,
   val query: String = "",
   val filter: NotebookFilter = NotebookFilter.ALL,
   val selectedFolderId: String? = null,
@@ -302,6 +322,9 @@ private data class HomeRemoteState(
   val isCompanionRunning: Boolean = com.mynote.app.data.LocalHttpMirrorServer.isRunning,
   val companionUrl: String = com.mynote.app.data.LocalHttpMirrorServer.getMirrorUrl(),
   val isReady: Boolean = false,
+  val shelfLoadFailed: Boolean = false,
+  val pdfProgress: String? = null,
+  val undoTrashIds: List<String> = emptyList(),
   val statusMessage: String? = null,
 )
 
@@ -359,6 +382,7 @@ class NotebookListViewModel(
       isListView = fs.isListView,
       isSelectionMode = fs.isSelectionMode,
       selectedNotebookIds = fs.selectedNotebookIds,
+      searching = fs.searching,
       searchQuery = fs.query,
       filter = fs.filter,
       settings = settings,
@@ -385,6 +409,9 @@ class NotebookListViewModel(
       companionUrl = rs.companionUrl,
       kanariaModelState = kanaria,
       isLoading = !rs.isReady,
+      shelfLoadFailed = rs.shelfLoadFailed,
+      pdfProgress = rs.pdfProgress,
+      undoTrashIds = rs.undoTrashIds,
       statusMessage = rs.statusMessage,
     )
   }.stateIn(
@@ -394,38 +421,42 @@ class NotebookListViewModel(
   )
 
   init {
+    reloadShelf()
+  }
+
+  fun reloadShelf() {
+    remoteState.update { it.copy(isReady = false, shelfLoadFailed = false) }
     viewModelScope.launch {
-      repository.refreshNotebooks()
-      repository.createQuickStartSampleNotebookIfNeeded()
-      val stats = repository.loadStudyStats()
-      val fonts = repository.getFontDir().listFiles()?.map { it.name }?.sorted().orEmpty()
-      val dueTapes = repository.loadDueFsrsTapes()
-      val csvStamps = repository.loadCsvTableStamps()
-      remoteState.update {
-        it.copy(
-          isReady = true,
-          studyStats = stats,
-          customFonts = fonts,
-          dueFsrsTapes = dueTapes,
-          customCsvStamps = csvStamps,
-        )
+      try {
+        repository.refreshNotebooks()
+        repository.createQuickStartSampleNotebookIfNeeded()
+      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        remoteState.update { it.copy(shelfLoadFailed = true) }
+        return@launch
       }
+      remoteState.update { it.copy(isReady = true) }
+      refreshStatsAndFonts()
     }
   }
 
   fun refreshStatsAndFonts() {
     viewModelScope.launch {
-      val stats = repository.loadStudyStats()
-      val fonts = repository.getFontDir().listFiles()?.map { it.name }?.sorted().orEmpty()
-      val dueTapes = repository.loadDueFsrsTapes()
-      val csvStamps = repository.loadCsvTableStamps()
-      remoteState.update {
-        it.copy(
-          studyStats = stats,
-          customFonts = fonts,
-          dueFsrsTapes = dueTapes,
-          customCsvStamps = csvStamps,
-        )
+      try {
+        val stats = repository.loadStudyStats()
+        val fonts = withContext(Dispatchers.IO) {
+          repository.getFontDir().listFiles()?.map { it.name }?.sorted().orEmpty()
+        }
+        val dueTapes = repository.loadDueFsrsTapes()
+        val csvStamps = repository.loadCsvTableStamps()
+        remoteState.update {
+          it.copy(studyStats = stats, customFonts = fonts, dueFsrsTapes = dueTapes, customCsvStamps = csvStamps)
+        }
+      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        reportStatus("学習情報を更新できませんでした。学習統計から再度お試しください")
       }
     }
   }
@@ -440,18 +471,33 @@ class NotebookListViewModel(
 
   private var contentSearchJob: kotlinx.coroutines.Job? = null
 
-  fun onSearchQueryChange(query: String) {
-    filterState.update { it.copy(query = query) }
+  fun resetShelfFilters() {
     contentSearchJob?.cancel()
-    if (query.isBlank()) {
-      filterState.update { it.copy(contentMatchedNotebookIds = emptySet()) }
-      return
+    filterState.update {
+      it.copy(query = "", filter = NotebookFilter.ALL, selectedTag = null,
+        searching = false, contentMatchedNotebookIds = emptySet(),
+        isSelectionMode = false, selectedNotebookIds = emptySet())
     }
+  }
+
+  fun onSearchQueryChange(query: String) {
+    contentSearchJob?.cancel()
+    filterState.update {
+      it.copy(query = query, contentMatchedNotebookIds = emptySet(), searching = query.isNotBlank())
+    }
+    if (query.isBlank()) return
     contentSearchJob = viewModelScope.launch {
       kotlinx.coroutines.delay(180L)
-      val matchedIds = repository.findMatchingNotebookIds(query)
+      val matchedIds = try {
+        repository.findMatchingNotebookIds(query)
+      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        reportStatus("本文を検索できませんでした。ノート名とタグの結果を表示しています")
+        emptySet()
+      }
       filterState.update { cur ->
-        if (cur.query == query) cur.copy(contentMatchedNotebookIds = matchedIds) else cur
+        if (cur.query == query) cur.copy(contentMatchedNotebookIds = matchedIds, searching = false) else cur
       }
     }
   }
@@ -460,6 +506,7 @@ class NotebookListViewModel(
     filterState.update {
       it.copy(
         filter = filter,
+        selectedTag = if (filter == NotebookFilter.TRASH) null else it.selectedTag,
         selectedFolderId = if (filter == NotebookFilter.TRASH || filter == NotebookFilter.UNFILED) null else it.selectedFolderId,
         isSelectionMode = if (filter == NotebookFilter.TRASH) false else it.isSelectionMode,
         selectedNotebookIds = if (filter == NotebookFilter.TRASH) emptySet() else it.selectedNotebookIds,
@@ -583,12 +630,40 @@ class NotebookListViewModel(
   }
 
   fun bulkMoveSelectedToTrash() {
-    val ids = uiState.value.selectedNotebookIds
+    trashWithUndo(uiState.value.selectedNotebookIds.toList())
+  }
+
+  private fun trashWithUndo(ids: List<String>) {
     if (ids.isEmpty()) return
     viewModelScope.launch {
-      ids.forEach { repository.moveToTrash(it) }
+      val moved = mutableListOf<String>()
+      try {
+        for (id in ids) {
+          repository.moveToTrash(id)
+          moved.add(id)
+        }
+      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        reportStatus("移動できなかったノートがあります。一覧を確認してください")
+      }
       clearSelection()
-      reportStatus("${ids.size}件のノートをゴミ箱へ移動しました")
+      if (moved.isNotEmpty()) remoteState.update { it.copy(undoTrashIds = moved) }
+    }
+  }
+
+  fun finishTrashNotice(ids: List<String>, undo: Boolean) {
+    remoteState.update { if (it.undoTrashIds == ids) it.copy(undoTrashIds = emptyList()) else it }
+    if (!undo) return
+    viewModelScope.launch {
+      try {
+        ids.forEach { repository.restoreFromTrash(it) }
+        reportStatus("ゴミ箱への移動を取り消しました")
+      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        reportStatus("復元できなかったノートがあります。ゴミ箱から再度お試しください")
+      }
     }
   }
 
@@ -697,6 +772,13 @@ class NotebookListViewModel(
 
   // --- Notebooks, Quick Create, Tags, Cover Design, Study Bundle ---
 
+  fun quickWrite(onCreated: (String) -> Unit) {
+    val stamp = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("M/d HH:mm"))
+    createNotebook("メモ $stamp", NotebookMode.PAGED, PaperTemplate.GRID, onCreated = onCreated)
+  }
+
+  private var creatingNote = false
+
   fun createNotebook(
     title: String,
     mode: NotebookMode,
@@ -714,40 +796,53 @@ class NotebookListViewModel(
     onCreated: (String) -> Unit,
   ) {
     val targetFolderId = uiState.value.selectedFolderId
+    if (creatingNote) return
+    creatingNote = true
     viewModelScope.launch {
-      val created = repository.createNotebook(
-        title = title,
-        mode = mode,
-        template = template,
-        coverColorHex = coverColorHex,
-        folderId = targetFolderId,
-        paperSize = paperSize,
-        paperOrientation = paperOrientation,
-        paperBackgroundColorHex = paperBackgroundColorHex,
-        paperTexture = paperTexture,
-        coverStyle = if (coverPhotoUri != null || aiGeneratedCoverBytes != null) CoverStyle.PHOTO else coverStyle,
-        tags = tags,
-      )
-      if (aiGeneratedCoverBytes != null && aiGeneratedCoverBytes.isNotEmpty()) {
-        val coverName = "cover_${UUID.randomUUID()}.jpg"
-        withContext(Dispatchers.IO) {
-          repository.getMediaFile(created.id, coverName).writeBytes(aiGeneratedCoverBytes)
-        }
-        repository.updateNotebookCover(created.id, coverColorHex, CoverStyle.PHOTO, coverName)
-      } else if (coverPhotoUri != null && context != null) {
-        val coverName = "cover_${UUID.randomUUID()}.jpg"
-        val copied = withContext(Dispatchers.IO) {
-          val dest = repository.getMediaFile(created.id, coverName)
-          context.contentResolver.openInputStream(coverPhotoUri)?.use { inp ->
-            dest.outputStream().use { out -> inp.copyTo(out) }
+      var createdId: String? = null
+      try {
+        val created = repository.createNotebook(
+          title = title,
+          mode = mode,
+          template = template,
+          coverColorHex = coverColorHex,
+          folderId = targetFolderId,
+          paperSize = paperSize,
+          paperOrientation = paperOrientation,
+          paperBackgroundColorHex = paperBackgroundColorHex,
+          paperTexture = paperTexture,
+          coverStyle = if (coverPhotoUri != null || aiGeneratedCoverBytes != null) CoverStyle.PHOTO else coverStyle,
+          tags = tags,
+        )
+        createdId = created.id
+        if (aiGeneratedCoverBytes != null && aiGeneratedCoverBytes.isNotEmpty()) {
+          val coverName = "cover_${UUID.randomUUID()}.jpg"
+          withContext(Dispatchers.IO) {
+            repository.getMediaFile(created.id, coverName).writeBytes(aiGeneratedCoverBytes)
           }
-          dest.exists() && dest.length() > 0L
-        }
-        if (copied) {
           repository.updateNotebookCover(created.id, coverColorHex, CoverStyle.PHOTO, coverName)
+        } else if (coverPhotoUri != null && context != null) {
+          val coverName = "cover_${UUID.randomUUID()}.jpg"
+          val copied = withContext(Dispatchers.IO) {
+            val dest = repository.getMediaFile(created.id, coverName)
+            context.contentResolver.openInputStream(coverPhotoUri)?.use { inp ->
+              dest.outputStream().use { out -> inp.copyTo(out) }
+            }
+            dest.exists() && dest.length() > 0L
+          }
+          if (copied) {
+            repository.updateNotebookCover(created.id, coverColorHex, CoverStyle.PHOTO, coverName)
+          }
         }
+      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        reportStatus(if (createdId == null) "作成できませんでした。端末の空き容量を確認してください"
+          else "ノートは作成しましたが、表紙を保存できませんでした")
+      } finally {
+        creatingNote = false
       }
-      onCreated(created.id)
+      createdId?.let(onCreated)
     }
   }
 
@@ -780,16 +875,42 @@ class NotebookListViewModel(
   }
 
   fun importPdf(context: Context, uri: Uri, onImported: (String) -> Unit) {
-    val targetFolderId = uiState.value.selectedFolderId
+    importPdfs(context, listOf(uri), onImported)
+  }
+
+  private fun importPdfs(context: Context, uris: List<Uri>, onImported: ((String) -> Unit)?) {
+    if (uris.isEmpty()) return
+    if (remoteState.value.pdfProgress != null) {
+      reportStatus("PDFを読み込み中です。完了後にもう一度選択してください")
+      return
+    }
+    val folder = uiState.value.selectedFolderId
     viewModelScope.launch {
-      val title = resolveFileName(context, uri).removeSuffix(".pdf").ifBlank { "PDFノート" }
-      val imported = repository.importPdfNotebook(context, uri, title, folderId = targetFolderId)
-      if (imported != null) {
-        reportStatus("PDF「${imported.title}」を読み込みました")
-        onImported(imported.id)
-      } else {
-        reportStatus("PDFの読み込みに失敗しました")
+      var count = 0
+      var lastId: String? = null
+      try {
+        uris.forEachIndexed { index, uri ->
+          remoteState.update { it.copy(pdfProgress = "PDFを読み込み中　${index + 1} / ${uris.size}") }
+          val result = try {
+            val title = withContext(Dispatchers.IO) {
+              resolveFileName(context, uri).substringBeforeLast('.').ifBlank { "PDFノート" }
+            }
+            repository.importPdfNotebook(context, uri, title, folderId = folder)
+          } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+          } catch (_: Exception) {
+            null
+          }
+          if (result != null) {
+            count++
+            lastId = result.id
+          }
+        }
+      } finally {
+        remoteState.update { it.copy(pdfProgress = null) }
       }
+      if (onImported != null && lastId != null) onImported(lastId!!)
+      else reportStatus(pdfImportSummary(count, uris.size))
     }
   }
 
@@ -1362,12 +1483,7 @@ class NotebookListViewModel(
     viewModelScope.launch { repository.renameNotebook(notebookId, newTitle) }
   }
 
-  fun moveToTrash(notebookId: String) {
-    viewModelScope.launch {
-      repository.moveToTrash(notebookId)
-      reportStatus("ゴミ箱に移動しました")
-    }
-  }
+  fun moveToTrash(notebookId: String) = trashWithUndo(listOf(notebookId))
 
   fun restoreFromTrash(notebookId: String) {
     viewModelScope.launch {
@@ -1543,16 +1659,7 @@ class NotebookListViewModel(
   }
 
   fun importMultiplePdfNotebooks(context: Context, uris: List<Uri>) {
-    if (uris.isEmpty()) return
-    viewModelScope.launch {
-      var imported = 0
-      for (uri in uris) {
-        val name = resolveFileName(context, uri).substringBeforeLast('.')
-        val meta = repository.importPdfNotebook(context, uri, title = name)
-        if (meta != null) imported++
-      }
-      reportStatus("${imported}冊のPDFを一括インポートしました")
-    }
+    importPdfs(context, uris.distinct(), null)
   }
 
   fun loadSmartAccessBundle() {

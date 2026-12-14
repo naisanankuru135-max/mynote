@@ -124,34 +124,56 @@ fun QuickCreateTileSheet(
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
         .padding(horizontal = 20.dp, vertical = 10.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Text("クイック作成", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      Text("ノートを作成", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
       FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
       ) {
-        QuickTileItem(Icons.Default.Draw, "自由に描く") { onDismiss(); onQuickCanvas() }
+        QuickTileItem(Icons.Default.TextFields, "用紙・表紙を選ぶ") { onDismiss(); onQuickText() }
+        QuickTileItem(Icons.Default.Draw, "方眼にすぐ書く") { onDismiss(); onQuickCanvas() }
         QuickTileItem(Icons.Default.TextFields, "ドキュメント形式") { onDismiss(); onQuickDocument() }
-        QuickTileItem(Icons.Default.TextFields, "詳細作成") { onDismiss(); onQuickText() }
         QuickTileItem(Icons.Default.Mic, "音声録音ノート") { onDismiss(); onQuickAudio() }
+        QuickTileItem(Icons.Default.CreateNewFolder, "フォルダ作成") { onDismiss(); onCreateFolder() }
+        QuickTileItem(Icons.Default.Draw, "デジタルダイアリー") { onDismiss(); onCreateDiary() }
+      }
+      Text("ファイルを取り込む", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
         QuickTileItem(Icons.Default.PictureAsPdf, "PDF読込") { onDismiss(); onImportPdf() }
         QuickTileItem(Icons.Default.PictureAsPdf, "複数PDF一括") { onDismiss(); onImportMultiPdf() }
         QuickTileItem(Icons.Default.DocumentScanner, "書類スキャン") { onDismiss(); onDocumentScan() }
         QuickTileItem(Icons.Default.CameraAlt, "カメラ撮影") { onDismiss(); onTakePhoto() }
-        QuickTileItem(Icons.Default.CreateNewFolder, "フォルダ作成") { onDismiss(); onCreateFolder() }
-        QuickTileItem(Icons.Default.Draw, "デジタルダイアリー") { onDismiss(); onCreateDiary() }
-        QuickTileItem(Icons.Default.Search, "スマート集約") { onDismiss(); onOpenSmartViews() }
         QuickTileItem(Icons.Default.TextFields, "Office / EPUB取込") { onDismiss(); onImportOfficeEpub() }
         QuickTileItem(Icons.Default.TextFields, "Markdown取込") { onDismiss(); onImportMarkdown() }
         QuickTileItem(Icons.Default.Search, "Webクリッパー") { onDismiss(); onOpenWebClipper() }
+        QuickTileItem(Icons.Default.TextFields, "メール取込 (.eml/IMAP)") { onDismiss(); onOpenEmailToNote() }
+      }
+      Text("学習・整理", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        QuickTileItem(Icons.Default.Search, "スマート集約") { onDismiss(); onOpenSmartViews() }
         QuickTileItem(Icons.Default.Mic, "AI音声要約") { onDismiss(); onOpenAudioOverview() }
+        QuickTileItem(Icons.Default.Search, "引用AI検索") { onDismiss(); onOpenCitationAsk() }
+      }
+      Text("端末と連携", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
         QuickTileItem(Icons.Default.Mic, "ウォッチ音声同期") { onDismiss(); onOpenWearVoiceSync() }
         QuickTileItem(Icons.Default.Draw, "画面オフ・常駐メモ") { onDismiss(); onOpenScreenOffOverlay() }
-        QuickTileItem(Icons.Default.Search, "引用AI検索") { onDismiss(); onOpenCitationAsk() }
-        QuickTileItem(Icons.Default.TextFields, "メール取込 (.eml/IMAP)") { onDismiss(); onOpenEmailToNote() }
         QuickTileItem(Icons.Default.Search, "E-Ink / PC・Web連携") { onDismiss(); onOpenEinkCompanion() }
       }
       Spacer(Modifier.height(14.dp))
@@ -209,6 +231,7 @@ fun StudyDashboardSheet(
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
         .padding(horizontal = 20.dp, vertical = 10.dp),
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {

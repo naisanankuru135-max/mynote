@@ -2,6 +2,7 @@ package com.mynote.app
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -14,6 +15,13 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import com.mynote.app.data.FileNotebookRepository
+import androidx.compose.runtime.collectAsState
+import com.mynote.app.ui.home.NotebookListViewModel
+import org.junit.rules.TemporaryFolder
+import kotlinx.coroutines.runBlocking
+import com.mynote.app.ui.home.pdfImportSummary
 import com.mynote.app.data.NotebookFolder
 import com.mynote.app.data.NotebookMeta
 import com.mynote.app.data.NotebookSortOrder
@@ -371,5 +379,147 @@ class HomeDriveShelfTest {
     composeTestRule.onNodeWithTag("folder_menu_f-lec").performClick()
     composeTestRule.onNodeWithText("フォルダを削除").performClick()
     assertEquals("f-lec", deletedId)
+  }
+
+  @Test
+  fun mixedWidthTermsMatchAcrossTitlesAndTags() {
+    val note = NotebookMeta(title = "数学Ａ", tags = listOf("Exam/中間"))
+    fun results(query: String) = computeHomeShelfSnapshot(
+      active = listOf(note), trashed = emptyList(), folders = emptyList(),
+      filter = NotebookFilter.ALL, query = query, selectedFolderId = null,
+      selectedTag = null, sortOrder = NotebookSortOrder.UPDATED_DESC,
+    ).notebooks
+    assertEquals(listOf(note), results(" ＥＸＡＭ　数学a  "))
+    assertTrue(results("数学 期末").isEmpty())
+  }
+
+  @Test
+  fun pdfSummaryDistinguishesPartialAndTotalFailure() {
+    assertTrue(pdfImportSummary(2, 3).contains("残り1冊"))
+    assertTrue(pdfImportSummary(0, 1).contains("パスワード"))
+    assertEquals("PDFを2冊読み込みました", pdfImportSummary(2, 2))
+  }
+
+  @Composable
+  private fun shelf(
+    notes: List<NotebookMeta> = emptyList(),
+    filtered: Boolean = false,
+    searching: Boolean = false,
+    trash: Boolean = false,
+    failed: Boolean = false,
+    onRetry: () -> Unit = {},
+    onWrite: () -> Unit = {},
+    onReset: () -> Unit = {},
+    onOpen: (NotebookMeta) -> Unit = {},
+  ) {
+    MyNoteTheme {
+      DriveHomeShelfContent(
+        visibleFolders = emptyList(), allFolders = emptyList(), notebooks = notes,
+        folderNotebookCounts = emptyMap(), folderSubfolderCounts = emptyMap(),
+        selectedFolderId = null, isHierarchyMode = !filtered && !trash, isListView = true,
+        loadFailed = failed, onRetry = onRetry,
+        showRecent = true, filtered = filtered, searching = searching, isTrash = trash,
+        onQuickCreatePaged = onWrite, onResetFilters = onReset, onOpenNotebookClick = onOpen,
+      )
+    }
+  }
+
+  @Test
+  @Config(qualifiers = "w320dp-h480dp-mdpi")
+  fun smallPhoneEmptyShelfHasOneTapWritingAndReachableFolderCreation() {
+    var writes = 0
+    composeTestRule.setContent { shelf(onWrite = { writes++ }) }
+    composeTestRule.onNodeWithText("すぐ書く").assertIsDisplayed().performClick()
+    assertEquals(1, writes)
+    composeTestRule.onNodeWithText("フォルダを作成").performScrollTo().assertIsDisplayed()
+  }
+
+  @Test
+  fun emptySearchOffersResetInsteadOfCreatingUnrelatedNotebook() {
+    var reset = false
+    composeTestRule.setContent { shelf(filtered = true, onReset = { reset = true }) }
+    composeTestRule.onNodeWithText("すぐ書く").assertDoesNotExist()
+    composeTestRule.onNodeWithText("すべてのノートに戻る").performClick()
+    assertTrue(reset)
+  }
+
+  @Test
+  fun searchInProgressDoesNotAnnounceNoMatches() {
+    composeTestRule.setContent { shelf(filtered = true, searching = true) }
+    composeTestRule.onNodeWithText("本文を検索中…").assertIsDisplayed()
+    composeTestRule.onNodeWithText("条件に合うノートがありません").assertDoesNotExist()
+  }
+
+  @Test
+  fun emptyTrashCanReturnToLibrary() {
+    var reset = false
+    composeTestRule.setContent { shelf(trash = true, onReset = { reset = true }) }
+    composeTestRule.onNodeWithText("ノート一覧に戻る").performClick()
+    assertTrue(reset)
+  }
+
+  @Test
+  fun continueSkipsLockedAndUsesLatestVisibleNote() {
+    val notes = listOf(
+      NotebookMeta(title = "新しい", updatedAtMs = 2),
+      NotebookMeta(title = "ロック", updatedAtMs = 3, isLocked = true),
+      NotebookMeta(title = "以前", updatedAtMs = 1),
+    )
+    var opened: String? = null
+    composeTestRule.setContent { shelf(notes, onOpen = { opened = it.id }) }
+    composeTestRule.onNodeWithTag("continue_note").performClick()
+    assertEquals(notes.first().id, opened)
+  }
+
+  @Test
+  fun loadErrorOffersRetryInsteadOfEmptyShelf() {
+    var retried = false
+    composeTestRule.setContent { shelf(failed = true, onRetry = { retried = true }) }
+    composeTestRule.onNodeWithText("すぐ書く").assertDoesNotExist()
+    composeTestRule.onNodeWithText("再読み込み").performClick()
+    assertTrue(retried)
+  }
+
+  @Test
+  fun filteredResultsNeverPromoteRecentNotes() {
+    composeTestRule.setContent { shelf(notes = sampleActiveNotes, filtered = true) }
+    composeTestRule.onNodeWithTag("continue_note").assertDoesNotExist()
+  }
+
+  @get:Rule
+  val temporaryFolder = TemporaryFolder()
+
+  @Test
+  @Config(qualifiers = "w360dp-h640dp-mdpi")
+  fun viewModelWritesRealNoteAndUndoesTrash() {
+    val repository = FileNotebookRepository(temporaryFolder.newFolder())
+    lateinit var model: NotebookListViewModel
+    var opened by mutableStateOf<String?>(null)
+    composeTestRule.runOnIdle { model = NotebookListViewModel(repository) }
+    composeTestRule.setContent {
+      val state by model.uiState.collectAsState()
+      androidx.compose.material3.Text(state.notebooks.size.toString())
+    }
+    fun waitForHome(condition: () -> Boolean) {
+      composeTestRule.waitUntil(10000) {
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        check(!model.uiState.value.shelfLoadFailed) { "Shelf initialization failed" }
+        condition()
+      }
+    }
+    waitForHome { !model.uiState.value.isLoading }
+    composeTestRule.runOnIdle { model.quickWrite { opened = it } }
+    waitForHome { opened != null }
+    val id = requireNotNull(opened)
+    val document = runBlocking { repository.loadNotebookDocument(id) }
+    assertTrue(requireNotNull(document).meta.title.startsWith("メモ "))
+    assertTrue(document.pages.isNotEmpty())
+    composeTestRule.runOnIdle { model.moveToTrash(id) }
+    waitForHome { model.uiState.value.undoTrashIds == listOf(id) && model.uiState.value.notebooks.none { it.id == id } }
+    composeTestRule.runOnIdle { model.finishTrashNotice(model.uiState.value.undoTrashIds, undo = true) }
+    waitForHome {
+      model.uiState.value.undoTrashIds.isEmpty() && model.uiState.value.notebooks.any { it.id == id }
+    }
+    assertEquals(document.pages, runBlocking { repository.loadNotebookDocument(id) }?.pages)
   }
 }
