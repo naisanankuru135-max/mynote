@@ -309,7 +309,9 @@ fun parsePageRangeExpression(input: String, maxPages: Int): Set<Int> {
     .replace('－', '-')
     .replace('–', '-')
     .replace('—', '-')
-    .trim()
+    .replace('−', '-')
+    .replace('　', ' ')
+    .replace(Regex("""[ \t]*-[ \t]*"""), "-")
   val result = linkedSetOf<Int>()
   normalized.split(",", " ", "\t", "\n")
     .map { it.trim() }
@@ -319,9 +321,9 @@ fun parsePageRangeExpression(input: String, maxPages: Int): Set<Int> {
         val parts = token.split('-', limit = 2)
         val a = parts.getOrNull(0)?.trim()?.toIntOrNull()
         val b = parts.getOrNull(1)?.trim()?.toIntOrNull()
-        if (a != null && b != null) {
-          val start = minOf(a, b).coerceIn(1, maxPages)
-          val end = maxOf(a, b).coerceIn(1, maxPages)
+        if (a != null && b != null && a > 0 && b > 0) {
+          val start = minOf(a, b)
+          val end = maxOf(a, b).coerceAtMost(maxPages)
           for (p in start..end) {
             result.add(p - 1)
           }
@@ -334,6 +336,28 @@ fun parsePageRangeExpression(input: String, maxPages: Int): Set<Int> {
       }
     }
   return result
+}
+
+internal class StudyBundleSelection {
+  val selectedPages = mutableStateMapOf<String, Set<Int>>()
+  val selectionOrder = mutableStateListOf<String>()
+  // Keep a notebook's position while a range is incomplete (e.g. "1-").
+  private val pendingPositions = mutableMapOf<String, Int>()
+
+  fun updateSelection(notebookId: String, nextSet: Set<Int>, editingRange: Boolean = false) {
+    selectedPages[notebookId] = nextSet
+    if (nextSet.isNotEmpty()) {
+      val position = pendingPositions.remove(notebookId) ?: selectionOrder.size
+      if (notebookId !in selectionOrder) {
+        selectionOrder.add(position.coerceAtMost(selectionOrder.size), notebookId)
+      }
+    } else {
+      val position = selectionOrder.indexOf(notebookId)
+      if (!editingRange) pendingPositions.remove(notebookId)
+      else if (position >= 0) pendingPositions[notebookId] = position
+      selectionOrder.remove(notebookId)
+    }
+  }
 }
 
 /**
@@ -354,18 +378,10 @@ fun StudyBundleBuilderDialog(
   val expandedIds = remember { mutableStateMapOf<String, Boolean>() }
   val loadingIds = remember { mutableStateMapOf<String, Boolean>() }
   val loadedDocs = remember { mutableStateMapOf<String, NotebookDocument>() }
-  val selectedPages = remember { mutableStateMapOf<String, Set<Int>>() }
-  val selectionOrder = remember { mutableStateListOf<String>() }
+  val selection = remember { StudyBundleSelection() }
+  val selectedPages = selection.selectedPages
+  val selectionOrder = selection.selectionOrder
   val rangeInputs = remember { mutableStateMapOf<String, String>() }
-
-  fun updateSelection(notebookId: String, nextSet: Set<Int>) {
-    selectedPages[notebookId] = nextSet
-    if (nextSet.isNotEmpty()) {
-      if (notebookId !in selectionOrder) selectionOrder.add(notebookId)
-    } else {
-      selectionOrder.remove(notebookId)
-    }
-  }
 
   fun ensureLoaded(notebookId: String, onLoaded: ((NotebookDocument) -> Unit)? = null) {
     val cached = loadedDocs[notebookId]
@@ -458,13 +474,13 @@ fun StudyBundleBuilderDialog(
                     if (doc == null) {
                       ensureLoaded(meta.id) { loaded ->
                         val loadedCount = loaded.pages.size.coerceAtLeast(1)
-                        updateSelection(
+                        selection.updateSelection(
                           meta.id,
                           if (selSet.size == loadedCount) emptySet() else (0 until loadedCount).toSet(),
                         )
                       }
                     } else {
-                      updateSelection(meta.id, toggleTarget)
+                      selection.updateSelection(meta.id, toggleTarget)
                     }
                   },
                   modifier = Modifier.size(30.dp),
@@ -560,19 +576,19 @@ fun StudyBundleBuilderDialog(
                     ) {
                       FilterChip(
                         selected = selSet.size == doc.pages.size,
-                        onClick = { updateSelection(meta.id, (0 until doc.pages.size).toSet()) },
+                        onClick = { selection.updateSelection(meta.id, (0 until doc.pages.size).toSet()) },
                         label = { Text("全選択", style = MaterialTheme.typography.labelSmall) },
                       )
                       FilterChip(
                         selected = false,
-                        onClick = { updateSelection(meta.id, emptySet()) },
+                        onClick = { selection.updateSelection(meta.id, emptySet()) },
                         label = { Text("全解除", style = MaterialTheme.typography.labelSmall) },
                       )
                       FilterChip(
                         selected = false,
                         onClick = {
                           rangeInputs[meta.id] = ""
-                          updateSelection(meta.id, emptySet())
+                          selection.updateSelection(meta.id, emptySet())
                         },
                         label = { Text("クリア", style = MaterialTheme.typography.labelSmall) },
                       )
@@ -581,14 +597,20 @@ fun StudyBundleBuilderDialog(
                       verticalAlignment = Alignment.CenterVertically,
                       horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                      val rangeInput = rangeInputs[meta.id].orEmpty()
+                      val parsedRange = remember(rangeInput, doc.pages.size) {
+                        parsePageRangeExpression(rangeInput, doc.pages.size)
+                      }
+                      val invalidRange = rangeInput.isNotBlank() && parsedRange.isEmpty()
                       OutlinedTextField(
-                        value = rangeInputs[meta.id].orEmpty(),
+                        value = rangeInput,
+                        isError = invalidRange,
+                        supportingText = if (invalidRange) {
+                          { Text("1〜${doc.pages.size}のページ番号を指定してください") }
+                        } else null,
                         onValueChange = { expr ->
                           rangeInputs[meta.id] = expr
-                          val parsed = parsePageRangeExpression(expr, doc.pages.size)
-                          if (parsed.isNotEmpty()) {
-                            updateSelection(meta.id, parsed)
-                          }
+                          selection.updateSelection(meta.id, parsePageRangeExpression(expr, doc.pages.size), editingRange = true)
                         },
                         placeholder = { Text("例: 1-5, 12, 18-20", style = MaterialTheme.typography.labelSmall) },
                         label = { Text("ページ範囲指定", style = MaterialTheme.typography.labelSmall) },
@@ -597,8 +619,7 @@ fun StudyBundleBuilderDialog(
                       )
                       TextButton(
                         onClick = {
-                          val parsed = parsePageRangeExpression(rangeInputs[meta.id].orEmpty(), doc.pages.size)
-                          updateSelection(meta.id, parsed)
+                          selection.updateSelection(meta.id, parsedRange)
                         },
                       ) { Text("反映") }
                     }
@@ -612,7 +633,7 @@ fun StudyBundleBuilderDialog(
                         FilterChip(
                           selected = checked,
                           onClick = {
-                            updateSelection(meta.id, if (checked) selSet - idx else selSet + idx)
+                            selection.updateSelection(meta.id, if (checked) selSet - idx else selSet + idx)
                           },
                           label = { Text("P.${idx + 1}", style = MaterialTheme.typography.labelSmall) },
                         )
