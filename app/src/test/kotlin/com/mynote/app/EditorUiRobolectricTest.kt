@@ -32,6 +32,7 @@ import com.mynote.app.ui.editor.CanvasCamera
 import com.mynote.app.ui.editor.CanvasObjectsOverlay
 import com.mynote.app.ui.editor.DrawingSurface
 import com.mynote.app.ui.editor.EditorTool
+import com.mynote.app.ui.editor.eraserGestures
 import com.mynote.app.ui.editor.EditorToolBar
 import com.mynote.app.ui.editor.LayerRenderData
 import com.mynote.app.ui.theme.MyNoteTheme
@@ -297,6 +298,38 @@ class EditorUiRobolectricTest {
     assertNodeInsideContainer("object_selection_action_bar", minTopPx = 110f * densityPx)
     assertNodeInsideContainer("object_selection_delete_button", minTopPx = 110f * densityPx)
     assertNodeInsideContainer("lasso_action_bar", minTopPx = 110f * densityPx)
+  }
+
+  @Test
+  fun eraserTapAndDragEachMakeOneUndoGroupButPinchDoesNotErase() {
+    var starts = 0
+    var ends = 0
+    val points = mutableListOf<Offset>()
+    var stylusOnly by mutableStateOf(false)
+    composeTestRule.setContent {
+      Box(Modifier.fillMaxSize().testTag("erase_target").eraserGestures(
+        stylusOnly, { starts++ }, { position, _ -> points.add(position) }, { ends++ },
+      ))
+    }
+    val target = composeTestRule.onNodeWithTag("erase_target")
+    target.performTouchInput { click(Offset(80f, 80f)) }
+    assertEquals(listOf(Offset(80f, 80f)), points)
+    target.performTouchInput {
+      down(Offset(100f, 100f))
+      moveTo(Offset(300f, 200f))
+      up()
+    }
+    assertEquals(Offset(300f, 200f), points.last())
+    target.performTouchInput {
+      down(0, Offset(80f, 80f))
+      down(1, Offset(310f, 310f))
+      up(1)
+      up(0)
+    }
+    composeTestRule.runOnIdle { stylusOnly = true }
+    target.performTouchInput { click(Offset(80f, 80f)) }
+    assertEquals(2, starts)
+    assertEquals(starts, ends)
   }
 
   @Test

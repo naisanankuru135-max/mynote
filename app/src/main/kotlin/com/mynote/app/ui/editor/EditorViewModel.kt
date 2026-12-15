@@ -1399,7 +1399,7 @@ class EditorViewModel(
       } else {
         state.stripLayerStrokes[pageId]?.get(layerId)
       } ?: emptyList()
-      return
+      if (state.eraserMode != EraserMode.PARTIAL_SEGMENT) return
     }
 
     val working = secondaryEraseWorkingStrokes
@@ -1407,7 +1407,8 @@ class EditorViewModel(
       ?: emptyList()
     val worldToScreen: AndroidMatrix = paneCamera.worldToScreenAndroidMatrix(density)
     val meshToEraser: AffineTransform = createAffineTransform(worldToScreen) ?: AffineTransform.IDENTITY
-    val segment = MutableSegment(prev, currentVec)
+    val from = prev ?: currentVec
+    val segment = MutableSegment(from, currentVec)
     val effectivePad = state.settings.eraserSize.radiusPx(density, pressure, state.settings.pressureEraseEnabled)
     val eraserBox = MutableParallelogram().populateFromSegmentAndPadding(segment, effectivePad)
 
@@ -1431,19 +1432,20 @@ class EditorViewModel(
         }
         state.eraserMode == EraserMode.PARTIAL_SEGMENT -> {
           val worldPt = paneCamera.screenToWorldPoint(Offset(screenX, screenY), density)
-          val radiusDp = (effectivePad / (paneCamera.zoom * density))
+          val start = paneCamera.screenToWorldPoint(Offset(from.x, from.y), density)
+          val radiusDp = effectivePad / (paneCamera.zoom * density)
           working.flatMap { item ->
             if ((!skipHighlighter || item.stroke.brush.family != StockBrushes.highlighter()) &&
               item.stroke.shape.intersects(eraserBox, meshToEraser)
             ) {
-              StrokeTransform.erasePartialSegment(item, worldPt.x, worldPt.y, radiusDp)
+              StrokeTransform.erasePartialSegment(item, worldPt.x, worldPt.y, radiusDp, start.x, start.y)
             } else {
               listOf(item)
             }
           }
         }
         state.eraserMode == EraserMode.ZERO_WIDTH_SLICE -> {
-          val prevW = paneCamera.screenToWorldPoint(Offset(prev.x, prev.y), density)
+          val prevW = paneCamera.screenToWorldPoint(Offset(from.x, from.y), density)
           val currW = paneCamera.screenToWorldPoint(Offset(screenX, screenY), density)
           working.flatMap { item ->
             if ((!skipHighlighter || item.stroke.brush.family != StockBrushes.highlighter()) &&
@@ -2219,7 +2221,7 @@ class EditorViewModel(
       }
       previousErasePoint = currentVec
       eraseWorkingStrokes = state.layerStrokes[state.activeLayerId].orEmpty()
-      return
+      if (state.eraserMode != EraserMode.PARTIAL_SEGMENT) return
     }
 
     val layerId = state.activeLayerId
@@ -2230,7 +2232,8 @@ class EditorViewModel(
     val pageCam = VerticalStripLayout.pageCameraFor(state.camera, stripOffsetYDp(state), density)
     val worldToScreen: AndroidMatrix = pageCam.worldToScreenAndroidMatrix(density)
     val meshToEraser: AffineTransform = createAffineTransform(worldToScreen) ?: AffineTransform.IDENTITY
-    val segment = MutableSegment(prev, currentVec)
+    val from = prev ?: currentVec
+    val segment = MutableSegment(from, currentVec)
     val effectivePad = state.settings.eraserSize.radiusPx(density, pressure, state.settings.pressureEraseEnabled)
     val eraserBox = MutableParallelogram().populateFromSegmentAndPadding(segment, effectivePad)
 
@@ -2257,19 +2260,20 @@ class EditorViewModel(
       }
       state.eraserMode == EraserMode.PARTIAL_SEGMENT -> {
         val worldPt = pageCam.screenToWorldPoint(Offset(screenX, screenY), density)
-        val radiusDp = (effectivePad / (pageCam.zoom * density))
+        val start = pageCam.screenToWorldPoint(Offset(from.x, from.y), density)
+        val radiusDp = effectivePad / (pageCam.zoom * density)
         working.flatMap { item ->
           if ((!skipHighlighter || item.stroke.brush.family != StockBrushes.highlighter()) &&
             item.stroke.shape.intersects(eraserBox, meshToEraser)
           ) {
-            StrokeTransform.erasePartialSegment(item, worldPt.x, worldPt.y, radiusDp)
+            StrokeTransform.erasePartialSegment(item, worldPt.x, worldPt.y, radiusDp, start.x, start.y)
           } else {
             listOf(item)
           }
         }
       }
       state.eraserMode == EraserMode.ZERO_WIDTH_SLICE -> {
-        val prevW = pageCam.screenToWorldPoint(Offset(prev.x, prev.y), density)
+        val prevW = pageCam.screenToWorldPoint(Offset(from.x, from.y), density)
         val currW = pageCam.screenToWorldPoint(Offset(screenX, screenY), density)
         working.flatMap { item ->
           if ((!skipHighlighter || item.stroke.brush.family != StockBrushes.highlighter()) &&

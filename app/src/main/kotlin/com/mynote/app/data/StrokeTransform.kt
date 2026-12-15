@@ -273,101 +273,102 @@ object StrokeTransform {
     centerX: Float,
     centerY: Float,
     radiusDp: Float,
-  ): List<List<Pair<Float, Float>>>? {
-    if (points.size < 2) return null
-    val rSq = radiusDp * radiusDp
-    var touched = false
-    val result = mutableListOf<MutableList<Pair<Float, Float>>>()
-    var current = mutableListOf<Pair<Float, Float>>()
+  ) = splitBySweep(points, centerX, centerY, centerX, centerY, radiusDp)
+    ?.map { part -> part.map { it.x to it.y } }
 
-    fun isInside(x: Float, y: Float): Boolean {
-      val dx = x - centerX
-      val dy = y - centerY
-      return (dx * dx + dy * dy) <= rSq
+  internal data class CutPoint(val x: Float, val y: Float, val sourceIndex: Int, val fraction: Double)
+
+  // A moving circular eraser covers a rectangle and two round ends. Intersect each
+  // ink edge with all three in the eraser's coordinate system. The union is convex.
+  internal fun splitBySweep(
+    points: List<Pair<Float, Float>>,
+    startX: Float, startY: Float, endX: Float, endY: Float, radius: Float,
+  ): List<List<CutPoint>>? {
+    if (points.size < 2 || radius <= 0f) return null
+    val dx = endX.toDouble() - startX
+    val dy = endY.toDouble() - startY
+    val length = kotlin.math.hypot(dx, dy)
+    val cos = if (length == 0.0) 1.0 else dx / length
+    val sin = if (length == 0.0) 0.0 else dy / length
+    val r = radius.toDouble()
+    val parts = mutableListOf<List<CutPoint>>()
+    var part = mutableListOf<CutPoint>()
+    var changed = false
+    fun finish() {
+      if (part.size >= 2) parts.add(part)
+      part = mutableListOf()
     }
-
-    fun segmentCircleIntersections(
-      ax: Float,
-      ay: Float,
-      bx: Float,
-      by: Float,
-    ): List<Float> {
-      val fx = ax - centerX
-      val fy = ay - centerY
-      val dx = bx - ax
-      val dy = by - ay
-      val a = dx * dx + dy * dy
-      if (a <= 1e-6f) return emptyList()
-      val b = 2f * (fx * dx + fy * dy)
-      val c = fx * fx + fy * fy - rSq
-      val disc = b * b - 4f * a * c
-      if (disc < 0f) return emptyList()
-      val sqrtDisc = sqrt(disc)
-      val t1 = (-b - sqrtDisc) / (2f * a)
-      val t2 = (-b + sqrtDisc) / (2f * a)
-      return buildList {
-        if (t1 in 0f..1f) add(t1)
-        if (t2 in 0f..1f && kotlin.math.abs(t2 - t1) > 1e-4f) add(t2)
-      }.sorted()
-    }
-
-    if (!isInside(points[0].first, points[0].second)) {
-      current.add(points[0])
-    } else {
-      touched = true
-    }
-
-    for (i in 1 until points.size) {
-      val (ax, ay) = points[i - 1]
-      val (bx, by) = points[i]
-      val aIn = isInside(ax, ay)
-      val bIn = isInside(bx, by)
-      val ts = segmentCircleIntersections(ax, ay, bx, by)
-
-      when {
-        aIn && bIn -> {
-          touched = true
-        }
-        !aIn && bIn -> {
-          touched = true
-          val tEnter = ts.firstOrNull()
-          if (tEnter != null && tEnter > 1e-3f) {
-            current.add((ax + (bx - ax) * tEnter) to (ay + (by - ay) * tEnter))
-          }
-          if (current.size >= 2) result.add(current)
-          current = mutableListOf()
-        }
-        aIn && !bIn -> {
-          touched = true
-          val tExit = ts.lastOrNull()
-          if (tExit != null && tExit < 1f - 1e-3f) {
-            current.add((ax + (bx - ax) * tExit) to (ay + (by - ay) * tExit))
-          }
-          current.add(bx to by)
-        }
-        else -> {
-          if (ts.size >= 2) {
-            touched = true
-            val tEnter = ts.first()
-            val tExit = ts.last()
-            if (tEnter > 1e-3f) {
-              current.add((ax + (bx - ax) * tEnter) to (ay + (by - ay) * tEnter))
-            }
-            if (current.size >= 2) result.add(current)
-            current = mutableListOf()
-            if (tExit < 1f - 1e-3f) {
-              current.add((ax + (bx - ax) * tExit) to (ay + (by - ay) * tExit))
-            }
-            current.add(bx to by)
-          } else {
-            current.add(bx to by)
-          }
+    for (i in 0 until points.lastIndex) {
+      val (ax, ay) = points[i]
+      val (bx, by) = points[i + 1]
+      val vx = bx.toDouble() - ax
+      val vy = by.toDouble() - ay
+      val x = (ax - startX) * cos + (ay - startY) * sin
+      val y = (ay - startY) * cos - (ax - startX) * sin
+      val u = vx * cos + vy * sin
+      val v = vy * cos - vx * sin
+      var enter = 1.0
+      var exit = 0.0
+      fun include(lo: Double, hi: Double) {
+        val a = maxOf(0.0, lo)
+        val b = minOf(1.0, hi)
+        if (a < b) {
+          enter = minOf(enter, a)
+          exit = maxOf(exit, b)
         }
       }
+      val speedSq = u * u + v * v
+      fun cap(cx: Double) {
+        val offset = x - cx
+        if (speedSq == 0.0) {
+          if (offset * offset + y * y < r * r) include(0.0, 1.0)
+          return
+        }
+        val cross = offset * v - y * u
+        val discriminant = r * r * speedSq - cross * cross
+        if (discriminant <= 0.0) return
+        val mid = -(offset * u + y * v) / speedSq
+        val half = sqrt(discriminant) / speedSq
+        include(mid - half, mid + half)
+      }
+      cap(0.0)
+      if (length > 0.0) {
+        cap(length)
+        var lo = 0.0
+        var hi = 1.0
+        fun slab(origin: Double, delta: Double, min: Double, max: Double) {
+          if (delta == 0.0) {
+            if (origin <= min || origin >= max) hi = 0.0
+          } else {
+            val a = (min - origin) / delta
+            val b = (max - origin) / delta
+            lo = maxOf(lo, minOf(a, b))
+            hi = minOf(hi, maxOf(a, b))
+          }
+        }
+        slab(x, u, 0.0, length)
+        slab(y, v, -r, r)
+        include(lo, hi)
+      }
+      fun point(t: Double) = CutPoint((ax + vx * t).toFloat(), (ay + vy * t).toFloat(), i, t)
+      if (enter < exit) {
+        changed = true
+        if (enter > 0.0) {
+          if (part.isEmpty()) part.add(point(0.0))
+          part.add(point(enter))
+        }
+        finish()
+        if (exit < 1.0) {
+          part.add(point(exit))
+          part.add(point(1.0))
+        }
+      } else {
+        if (part.isEmpty()) part.add(point(0.0))
+        part.add(point(1.0))
+      }
     }
-
-    if (current.size >= 2) result.add(current)
-    return if (!touched) null else result
+    finish()
+    return if (changed) parts else null
   }
 
   /**
@@ -430,66 +431,34 @@ object StrokeTransform {
     centerX: Float,
     centerY: Float,
     radiusDp: Float,
+    startX: Float = centerX,
+    startY: Float = centerY,
   ): List<TimedStroke> {
     val src = timedStroke.stroke
     val inp = src.inputs
     if (inp.size == 1) {
       val point = StrokeInput().also { inp.populate(0, it) }
-      return if (kotlin.math.hypot(point.x - centerX, point.y - centerY) <= radiusDp) emptyList()
-      else listOf(timedStroke)
+      return if (segmentIntersectsCircle(startX, startY, centerX, centerY, point.x, point.y, radiusDp))
+        emptyList() else listOf(timedStroke)
     }
-    if (inp.size == 0) return listOf(timedStroke)
-
-    val rawInputs = Array(inp.size) { idx -> StrokeInput().also { inp.populate(idx, it) } }
-    val coords = rawInputs.map { it.x to it.y }
-    val splitPolys = splitPolylineByCircle(coords, centerX, centerY, radiusDp) ?: return listOf(timedStroke)
-    if (splitPolys.isEmpty()) return emptyList()
-
-    val firstTemplate = rawInputs.first()
-    val totalRawSpan = (rawInputs.last().elapsedTimeMillis - firstTemplate.elapsedTimeMillis).coerceAtLeast(1L)
-    val totalArc = (1 until rawInputs.size).sumOf { idx ->
-      kotlin.math.hypot(
-        (rawInputs[idx].x - rawInputs[idx - 1].x).toDouble(),
-        (rawInputs[idx].y - rawInputs[idx - 1].y).toDouble(),
-      )
-    }.toFloat().coerceAtLeast(1f)
-
-    fun nearestInput(px: Float, py: Float): Pair<StrokeInput, Float> {
-      var bestIdx = 0
-      var bestDistSq = Float.POSITIVE_INFINITY
-      for (i in rawInputs.indices) {
-        val dx = rawInputs[i].x - px
-        val dy = rawInputs[i].y - py
-        val dSq = dx * dx + dy * dy
-        if (dSq < bestDistSq) {
-          bestDistSq = dSq
-          bestIdx = i
-        }
-      }
-      return rawInputs[bestIdx] to (bestIdx.toFloat() / (rawInputs.size - 1).coerceAtLeast(1))
+    val raw = Array(inp.size) { idx -> StrokeInput().also { inp.populate(idx, it) } }
+    val parts = splitBySweep(raw.map { it.x to it.y }, startX, startY, centerX, centerY, radiusDp)
+      ?: return listOf(timedStroke)
+    fun time(point: CutPoint): Long {
+      val a = raw[point.sourceIndex].elapsedTimeMillis
+      val b = raw[point.sourceIndex + 1].elapsedTimeMillis
+      return a + ((b - a) * point.fraction).toLong()
     }
-
-    return splitPolys.map { poly ->
+    return parts.map { poly ->
       val batch = MutableStrokeInputBatch()
-      val (_, tStart) = nearestInput(poly.first().first, poly.first().second)
-      val baseElapsed = (tStart * totalRawSpan).toLong()
-      var previousElapsed = 0L
-      var runningPolyArc = 0f
-      for (idx in poly.indices) {
-        val (px, py) = poly[idx]
-        if (idx > 0) {
-          runningPolyArc += kotlin.math.hypot(px - poly[idx - 1].first, py - poly[idx - 1].second)
-        }
-        val (nearest, _) = nearestInput(px, py)
-        val elapsed = ((runningPolyArc / totalArc) * totalRawSpan).toLong()
-          .coerceAtLeast(nearest.elapsedTimeMillis - firstTemplate.elapsedTimeMillis - baseElapsed)
-          .coerceAtLeast(previousElapsed)
-        previousElapsed = elapsed
+      val startTime = time(poly.first())
+      for (point in poly) {
+        val nearest = raw[point.sourceIndex + if (point.fraction < 0.5) 0 else 1]
         batch.add(
           type = nearest.toolType,
-          x = px,
-          y = py,
-          elapsedTimeMillis = elapsed,
+          x = point.x,
+          y = point.y,
+          elapsedTimeMillis = time(point) - startTime,
           strokeUnitLengthCm = nearest.strokeUnitLengthCm,
           pressure = nearest.pressure,
           tiltRadians = nearest.tiltRadians,

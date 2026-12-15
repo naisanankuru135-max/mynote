@@ -491,6 +491,38 @@ class HomeDriveShelfTest {
 
   @Test
   @Config(qualifiers = "w360dp-h640dp-mdpi")
+  fun loadedHomeOpensNewPageFromPhoneFab() {
+    val repository = FileNotebookRepository(temporaryFolder.newFolder())
+    lateinit var model: NotebookListViewModel
+    var opened by mutableStateOf<String?>(null)
+    composeTestRule.runOnIdle { model = NotebookListViewModel(repository) }
+    composeTestRule.setContent {
+      val state by model.uiState.collectAsState()
+      if (!state.isLoading) {
+        MyNoteTheme {
+          com.mynote.app.ui.home.NotebookListScreen(
+            repository = repository, viewModel = model, onOpenNotebook = { opened = it },
+          )
+        }
+      }
+    }
+    fun awaitHome(test: () -> Boolean) {
+      composeTestRule.waitUntil(12000) {
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        check(!model.uiState.value.shelfLoadFailed)
+        test()
+      }
+    }
+    awaitHome { !model.uiState.value.isLoading }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("すぐ書く").assertIsDisplayed().performClick()
+    awaitHome { opened != null }
+    val saved = runBlocking { repository.loadNotebookDocument(requireNotNull(opened)) }
+    assertTrue(requireNotNull(saved).pages.isNotEmpty())
+  }
+
+  @Test
+  @Config(qualifiers = "w360dp-h640dp-mdpi")
   fun viewModelWritesRealNoteAndUndoesTrash() {
     val repository = FileNotebookRepository(temporaryFolder.newFolder())
     lateinit var model: NotebookListViewModel

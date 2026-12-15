@@ -1,5 +1,6 @@
 package com.mynote.app.ui.editor
 
+import com.mynote.app.data.EraserSize
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -148,6 +149,8 @@ fun DrawingSurface(
   onPdfTextTap: (worldPos: Offset) -> Unit = {},
   onPointerDownOnCanvas: () -> Unit = {},
   hideAllAnnotations: Boolean = false,
+  eraserSize: EraserSize = EraserSize.SMALL,
+  pressureEraseEnabled: Boolean = true,
   onEraseDragWithPressure: ((screenX: Float, screenY: Float, pressure: Float) -> Unit)? = null,
   onFourFingerTap: () -> Unit = {},
   penSoundEnabled: Boolean = false,
@@ -244,6 +247,13 @@ fun DrawingSurface(
   val currentActiveLayerLocked by rememberUpdatedState(activeLayerLocked)
   val currentOnStrokesFinished by rememberUpdatedState(onStrokesFinished)
   val currentDensity by rememberUpdatedState(density)
+  var eraserCursor by remember { mutableStateOf<Pair<Offset, Float>?>(null) }
+  val eraseSample by rememberUpdatedState<(Offset, Float) -> Unit> { position, pressure ->
+    eraserCursor = position to pressure
+    val handler = currentOnEraseDragWithPressure
+    if (handler != null) handler(position.x, position.y, pressure)
+    else currentOnEraseDrag(position.x, position.y)
+  }
   val currentOnMouseWheelScroll by rememberUpdatedState(onMouseWheelScroll)
   val currentOnMouseWheelZoom by rememberUpdatedState(onMouseWheelZoom)
   val currentOnTapFloodFill by rememberUpdatedState(onTapFloodFill)
@@ -576,7 +586,7 @@ fun DrawingSurface(
       }
 
       // Stylus hover cursor nib preview (Spec Item 23)
-      hoverScreenPos?.let { hp ->
+      hoverScreenPos?.takeIf { activeTool == EditorTool.PEN }?.let { hp ->
         val brushSize = currentBrushState?.size ?: 3f
         val radiusPx = ((brushSize * currentCamera.zoom * density) / 2f).coerceIn(3f, 36f)
         drawCircle(
@@ -607,25 +617,15 @@ fun DrawingSurface(
 
       EditorTool.ERASER -> if (!activeLayerLocked) {
         Box(
-          modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(Unit) {
-              detectDragGestures(
-                onDragStart = { currentOnEraseStart() },
-                onDragEnd = { currentOnEraseEnd() },
-                onDragCancel = { currentOnEraseEnd() },
-                onDrag = { change, _ ->
-                  val pressure = change.pressure.takeIf { it > 0f } ?: 0.5f
-                  val pressureHandler = currentOnEraseDragWithPressure
-                  if (pressureHandler != null) {
-                    pressureHandler(change.position.x, change.position.y, pressure)
-                  } else {
-                    currentOnEraseDrag(change.position.x, change.position.y)
-                  }
-                  change.consume()
-                },
-              )
+          modifier = Modifier.fillMaxSize().eraserGestures(
+            stylusOnly = stylusOnlyDrawing,
+            start = { currentOnEraseStart() },
+            sample = { pos, pressure -> eraseSample(pos, pressure) },
+            finish = {
+              eraserCursor = null
+              currentOnEraseEnd()
             },
+          ),
         )
       }
 
@@ -831,6 +831,7 @@ fun DrawingSurface(
                 if (gestureActive) {
                   if (erasingWithStylus) {
                     erasingWithStylus = false
+                    eraserCursor = null
                     currentOnEraseEnd()
                   }
                   if (lassoingWithStylus) {
@@ -877,7 +878,7 @@ fun DrawingSurface(
                       }
                     }
                     PointerEventType.Move, PointerEventType.Enter -> {
-                      if (hoverStylus != null && currentActiveToolState == EditorTool.PEN) {
+                      if (hoverStylus != null && (currentActiveToolState == EditorTool.PEN || currentActiveToolState == EditorTool.ERASER)) {
                         hoverScreenPos = hoverStylus.position
                       }
                     }
@@ -939,12 +940,7 @@ fun DrawingSurface(
                       currentOnEraseStart()
                     }
                     val pressure = activeStylusChange.pressure.takeIf { it > 0f } ?: 0.5f
-                    val pressureHandler = currentOnEraseDragWithPressure
-                    if (pressureHandler != null) {
-                      pressureHandler(activeStylusChange.position.x, activeStylusChange.position.y, pressure)
-                    } else {
-                      currentOnEraseDrag(activeStylusChange.position.x, activeStylusChange.position.y)
-                    }
+                    eraseSample(activeStylusChange.position, pressure)
                     activeStylusChange.consume()
                   }
                   StylusButtonAction.LASSO -> {
@@ -1092,6 +1088,17 @@ fun DrawingSurface(
         },
     )
 
+    // Draw above the ink without making the cursor a pointer target.
+    Canvas(Modifier.fillMaxSize()) {
+      val cursor = eraserCursor
+      val center = cursor?.first ?: hoverScreenPos?.takeIf { activeTool == EditorTool.ERASER }
+      if (center != null && !activeLayerLocked) {
+        val radius = eraserSize.radiusPx(density, cursor?.second ?: 0.5f, pressureEraseEnabled)
+        drawCircle(Color.White, radius, center, style = ComposeStroke(width = 2f * density))
+        drawCircle(Color(0xFF115E59), radius, center, style = ComposeStroke(width = density))
+      }
+    }
+
     // Layer 2c: Final-pass canvas pointer-down dismiss observer (sits on top of Layer 2b with sibling
     // fallthrough so Layer 2b, Layer 2a/InProgressStrokes, and Canvas all receive events untouched,
     // while still running on PointerEventPass.Final even when Layer 2a holds a non-fallthrough tool).
@@ -1205,5 +1212,43 @@ private class PointerInputSiblingFallthroughElement(
   override fun InspectorInfo.inspectableProperties() {
     name = "pointerInputWithSiblingFallthrough"
     properties["key1"] = key1
+  }
+}
+
+// Delay touch until a tap or deliberate drag so the first finger of a pinch cannot erase.
+internal fun Modifier.eraserGestures(
+  stylusOnly: Boolean,
+  start: () -> Unit,
+  sample: (Offset, Float) -> Unit,
+  finish: () -> Unit,
+): Modifier = pointerInput(stylusOnly) {
+  awaitEachGesture {
+    val down = awaitFirstDown(requireUnconsumed = false)
+    val touch = down.type == PointerType.Touch
+    if (down.isConsumed || (touch && stylusOnly)) return@awaitEachGesture
+    var started = false
+    fun begin() {
+      started = true
+      start()
+      sample(down.position, down.pressure.takeIf { it > 0f } ?: 0.5f)
+    }
+    try {
+      if (!touch) begin()
+      while (true) {
+        val event = awaitPointerEvent()
+        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+        if (change.isConsumed || (touch && event.changes.any { it.id != down.id && it.pressed })) break
+        if (!change.pressed) {
+          if (!started) begin()
+          break
+        }
+        if (!started && (change.position - down.position).getDistance() < viewConfiguration.touchSlop) continue
+        if (!started) begin()
+        sample(change.position, change.pressure.takeIf { it > 0f } ?: 0.5f)
+        change.consume()
+      }
+    } finally {
+      if (started) finish()
+    }
   }
 }

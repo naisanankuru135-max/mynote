@@ -6,6 +6,57 @@ import org.junit.Test
 class StrokeTransformTest {
 
   @Test
+  fun fastDiagonalEraseCutsOnlyTheSweptBand() {
+    val line = listOf(0f to 50f, 100f to 50f)
+    val result = StrokeTransform.splitBySweep(line, 0f, 0f, 100f, 100f, 2f)!!
+    assertEquals(2, result.size)
+    assertEquals(47.17157f, result[0].last().x, 0.0001f)
+    assertEquals(52.82843f, result[1].first().x, 0.0001f)
+    val reversed = StrokeTransform.splitBySweep(line, 100f, 100f, 0f, 0f, 2f)!!
+    assertEquals(result[0].last().x, reversed[0].last().x, 0.0001f)
+  }
+
+  @Test
+  fun erasingAlongLineKeepsParallelNeighborAndRoundEndCorners() {
+    val line = listOf(0f to 0f, 30f to 0f, 90f to 0f)
+    assertEquals(null, StrokeTransform.splitBySweep(line, 10f, 4f, 50f, 4f, 4f))
+    assertEquals(null, StrokeTransform.splitBySweep(line, 93f, 3f, 120f, 3f, 4f))
+    val parts = StrokeTransform.splitBySweep(line, 10f, 0f, 50f, 0f, 4f)!!
+    assertEquals(6f, parts.first().last().x, 0.001f)
+    assertEquals(54f, parts.last().first().x, 0.001f)
+    assertEquals(1, parts.last().first().sourceIndex)
+    assertEquals(true, StrokeTransform.splitBySweep(line, 0f, 0f, 90f, 0f, 2f)!!.isEmpty())
+  }
+
+  @Test
+  fun selfCrossingLineKeepsInputOrderAfterMultipleCuts() {
+    val path = listOf(0f to 0f, 20f to 20f, 0f to 20f, 20f to 0f)
+    val parts = StrokeTransform.splitBySweep(path, 10f, 10f, 10f, 10f, 2f)!!
+    assertEquals(3, parts.size)
+    val times = parts.flatten().map { it.sourceIndex + it.fraction }
+    assertEquals(times.sorted(), times)
+  }
+
+  @Test
+  fun sweepAgreesWithDistanceForManyPointSamples() {
+    val rng = kotlin.random.Random(51)
+    repeat(120) {
+      val sx = rng.nextFloat() * 100
+      val sy = rng.nextFloat() * 80
+      val ex = rng.nextFloat() * 100
+      val ey = rng.nextFloat() * 80
+      val y = rng.nextFloat() * 80
+      val line = listOf(0f to y, 100f to y)
+      val parts = StrokeTransform.splitBySweep(line, sx, sy, ex, ey, 4f)
+      for (x in 1..99) {
+        val hit = StrokeTransform.segmentIntersectsCircle(sx, sy, ex, ey, x.toFloat(), y, 4f)
+        val kept = parts == null || parts.any { x.toFloat() in it.first().x..it.last().x }
+        assertEquals(!hit, kept)
+      }
+    }
+  }
+
+  @Test
   fun smallEraserLeavesNearbyInkAndBothEndsIntact() {
     val settings = AppSettings()
     assertEquals(EraserMode.PARTIAL_SEGMENT, settings.eraserMode)

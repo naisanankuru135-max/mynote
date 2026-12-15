@@ -548,11 +548,11 @@ fun NotebookListScreen(
     floatingActionButton = {
       if (uiState.filter != NotebookFilter.TRASH && !uiState.isSelectionMode) {
         if (!uiState.isCurrentShelfEmpty && !uiState.isLoading) {
-          ExtendedFloatingActionButton(
-            onClick = { viewModel.quickWrite(onOpenNotebook) },
-            icon = { Icon(Icons.Default.Edit, contentDescription = null) },
-            text = { Text("すぐ書く") },
-          )
+          ExtendedFloatingActionButton(onClick = { viewModel.quickWrite(onOpenNotebook) }) {
+            Icon(Icons.Default.Edit, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("すぐ書く")
+          }
         }
       }
     },
