@@ -326,6 +326,25 @@ private fun SingleEditorPane(
   val context = LocalContext.current
   val app = context.applicationContext as Application
   val isSystemDark = isSystemInDarkTheme()
+  // Verify the native renderer before starting loads or scheduling any editor saves.
+  val strokeRenderer = remember {
+    try {
+      CanvasStrokeRenderer.create()
+    } catch (error: LinkageError) {
+      android.util.Log.e("MyNote", "Unable to load AndroidX Ink", error)
+      null
+    }
+  }
+  if (strokeRenderer == null) {
+    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+      Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("手書き機能を起動できませんでした")
+        Text("ノートは変更していません。アプリを再起動して、もう一度お試しください。")
+        TextButton(onClick = onBack) { Text("一覧へ戻る") }
+      }
+    }
+    return
+  }
   val viewModel: EditorViewModel = viewModel(
     key = "editor_${notebookId}_${initialPageIndex}_$paneKey",
     factory = EditorViewModel.Factory(app, repository, notebookId, initialPageIndex, isSystemDark),
@@ -333,7 +352,6 @@ private fun SingleEditorPane(
 
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val density = LocalDensity.current.density
-  val strokeRenderer = remember { CanvasStrokeRenderer.create() }
   val snackbarHostState = remember { SnackbarHostState() }
 
   var viewportSize by remember { mutableStateOf(IntSize.Zero) }
@@ -827,6 +845,7 @@ private fun SingleEditorPane(
       Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(uiState.errorMessage ?: "ノートを開けませんでした")
         Spacer(Modifier.height(12.dp))
+        TextButton(onClick = viewModel::retryOpen) { Text("もう一度開く") }
         TextButton(onClick = onBack) { Text("一覧へ戻る") }
       }
     }

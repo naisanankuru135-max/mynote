@@ -62,97 +62,103 @@ fun MainNavigation(
 
   LaunchedEffect(incomingAction) {
     val action = incomingAction ?: return@LaunchedEffect
-    when (action) {
-      is IncomingAppAction.StartFsrsReview -> {
-        openFsrsFromWidget = true
-      }
-      is IncomingAppAction.QuickNote -> {
-        val created = repository.createNotebook(
-          title = "クイックメモ",
-          mode = NotebookMode.PAGED,
-          template = PaperTemplate.GRID,
-          coverColorHex = COVER_COLOR_PRESETS[1],
-        )
-        backStack.add(Editor(created.id))
-      }
-      is IncomingAppAction.OpenNotebook -> {
-        val doc = repository.loadNotebookDocument(action.notebookId)
-        val settings = repository.loadSettings()
-        if (doc?.meta?.isLocked == true && (settings.pinHashSha256 != null || BiometricUnlockHelper.canAuthenticate(uiContext))) {
-          pendingLockedOpen = PendingLockedOpen(
-            notebookId = action.notebookId,
-            title = doc.meta.title,
-            pinHash = settings.pinHashSha256,
+    try {
+      when (action) {
+        is IncomingAppAction.StartFsrsReview -> {
+          openFsrsFromWidget = true
+        }
+        is IncomingAppAction.QuickNote -> {
+          val created = repository.createNotebook(
+            title = "クイックメモ",
+            mode = NotebookMode.PAGED,
+            template = PaperTemplate.GRID,
+            coverColorHex = COVER_COLOR_PRESETS[1],
           )
-        } else if (doc != null) {
-          backStack.add(Editor(action.notebookId))
+          backStack.add(Editor(created.id))
         }
-      }
-      is IncomingAppAction.ImportPdf -> {
-        val meta = repository.importPdfNotebook(context, action.uri, title = "共有PDFノート")
-        if (meta != null) {
-          backStack.add(Editor(meta.id))
-        }
-      }
-      is IncomingAppAction.CreateTextNote -> {
-        val created = repository.createNotebook(
-          title = "共有テキストメモ",
-          mode = NotebookMode.PAGED,
-          template = PaperTemplate.RULED,
-          coverColorHex = COVER_COLOR_PRESETS[0],
-        )
-        val firstPageId = created.pageIds.firstOrNull()
-        if (firstPageId != null) {
-          repository.savePageObjects(
-            created.id,
-            firstPageId,
-            PageObjects(textBoxes = listOf(TextBoxItem(x = 48f, y = 48f, widthDp = 640f, text = action.text))),
-          )
-        }
-        backStack.add(Editor(created.id))
-      }
-      is IncomingAppAction.ImportImage -> {
-        val created = repository.createNotebook(
-          title = "画像取り込みノート",
-          mode = NotebookMode.PAGED,
-          template = PaperTemplate.BLANK,
-          coverColorHex = COVER_COLOR_PRESETS[2],
-        )
-        val firstPageId = created.pageIds.firstOrNull()
-        if (firstPageId != null) {
-          withContext(Dispatchers.IO) {
-            val fileName = "img_${UUID.randomUUID()}.png"
-            val dest = repository.getMediaFile(created.id, fileName)
-            context.contentResolver.openInputStream(action.uri)?.use { input ->
-              dest.outputStream().use { out -> input.copyTo(out) }
-            }
-            if (dest.exists() && dest.length() > 0L) {
-              val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-              BitmapFactory.decodeFile(dest.absolutePath, opts)
-              val aspect = if (opts.outWidth > 0 && opts.outHeight > 0) {
-                opts.outHeight.toFloat() / opts.outWidth.toFloat()
-              } else 0.75f
-              val w = 480f
-              val h = (w * aspect).coerceIn(120f, 900f)
-              repository.savePageObjects(
-                created.id,
-                firstPageId,
-                PageObjects(images = listOf(ImageItem(fileName = fileName, x = 80f, y = 80f, widthDp = w, heightDp = h))),
-              )
-            }
+        is IncomingAppAction.OpenNotebook -> {
+          val doc = repository.loadNotebookDocument(action.notebookId)
+          val settings = repository.loadSettings()
+          if (doc?.meta?.isLocked == true && (settings.pinHashSha256 != null || BiometricUnlockHelper.canAuthenticate(uiContext))) {
+            pendingLockedOpen = PendingLockedOpen(
+              notebookId = action.notebookId,
+              title = doc.meta.title,
+              pinHash = settings.pinHashSha256,
+            )
+          } else if (doc != null) {
+            backStack.add(Editor(action.notebookId))
           }
         }
-        backStack.add(Editor(created.id))
-      }
-      is IncomingAppAction.ImportEmail -> {
-        val raw = withContext(Dispatchers.IO) {
-          context.contentResolver.openInputStream(action.uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+        is IncomingAppAction.ImportPdf -> {
+          val meta = repository.importPdfNotebook(context, action.uri, title = "共有PDFノート")
+          if (meta != null) {
+            backStack.add(Editor(meta.id))
+          }
         }
-        val parsed = com.mynote.app.data.EmailToNoteManager.parseRawEmail(raw)
-        com.mynote.app.data.EmailToNoteManager.ingestParsedEmailIntoRepository(context, repository, parsed).getOrNull()?.let { nbId ->
-          backStack.add(Editor(nbId))
+        is IncomingAppAction.CreateTextNote -> {
+          val created = repository.createNotebook(
+            title = "共有テキストメモ",
+            mode = NotebookMode.PAGED,
+            template = PaperTemplate.RULED,
+            coverColorHex = COVER_COLOR_PRESETS[0],
+          )
+          val firstPageId = created.pageIds.firstOrNull()
+          if (firstPageId != null) {
+            repository.savePageObjects(
+              created.id,
+              firstPageId,
+              PageObjects(textBoxes = listOf(TextBoxItem(x = 48f, y = 48f, widthDp = 640f, text = action.text))),
+            )
+          }
+          backStack.add(Editor(created.id))
+        }
+        is IncomingAppAction.ImportImage -> {
+          val created = repository.createNotebook(
+            title = "画像取り込みノート",
+            mode = NotebookMode.PAGED,
+            template = PaperTemplate.BLANK,
+            coverColorHex = COVER_COLOR_PRESETS[2],
+          )
+          val firstPageId = created.pageIds.firstOrNull()
+          if (firstPageId != null) {
+            withContext(Dispatchers.IO) {
+              val fileName = "img_${UUID.randomUUID()}.png"
+              val dest = repository.getMediaFile(created.id, fileName)
+              context.contentResolver.openInputStream(action.uri)?.use { input ->
+                dest.outputStream().use { out -> input.copyTo(out) }
+              }
+              if (dest.exists() && dest.length() > 0L) {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(dest.absolutePath, opts)
+                val aspect = if (opts.outWidth > 0 && opts.outHeight > 0) {
+                  opts.outHeight.toFloat() / opts.outWidth.toFloat()
+                } else 0.75f
+                val w = 480f
+                val h = (w * aspect).coerceIn(120f, 900f)
+                repository.savePageObjects(
+                  created.id,
+                  firstPageId,
+                  PageObjects(images = listOf(ImageItem(fileName = fileName, x = 80f, y = 80f, widthDp = w, heightDp = h))),
+                )
+              }
+            }
+          }
+          backStack.add(Editor(created.id))
+        }
+        is IncomingAppAction.ImportEmail -> {
+          val raw = withContext(Dispatchers.IO) {
+            context.contentResolver.openInputStream(action.uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+          }
+          val parsed = com.mynote.app.data.EmailToNoteManager.parseRawEmail(raw)
+          com.mynote.app.data.EmailToNoteManager.ingestParsedEmailIntoRepository(context, repository, parsed).getOrNull()?.let { nbId ->
+            backStack.add(Editor(nbId))
+          }
         }
       }
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+      throw cancelled
+    } catch (_: Exception) {
+      android.widget.Toast.makeText(uiContext, "開けませんでした。ファイルと空き容量を確認して、もう一度お試しください", android.widget.Toast.LENGTH_LONG).show()
     }
     onConsumeIncomingAction()
   }
@@ -239,13 +245,17 @@ fun MainNavigation(
 
   NavDisplay(
     backStack = backStack,
-    onBack = { backStack.removeLastOrNull() },
+    entryDecorators = listOf(
+      androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator(),
+      androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator(),
+    ),
+    onBack = { if (backStack.size > 1) backStack.removeLastOrNull() },
     entryProvider = entryProvider {
       entry<Main> {
         NotebookListScreen(
           repository = repository,
-          onOpenNotebook = { notebookId -> backStack.add(Editor(notebookId)) },
-          onOpenNotebookAtPage = { notebookId, pageIndex -> backStack.add(Editor(notebookId, pageIndex)) },
+          onOpenNotebook = { notebookId -> if (backStack.lastOrNull() == Main) backStack.add(Editor(notebookId)) },
+          onOpenNotebookAtPage = { notebookId, pageIndex -> if (backStack.lastOrNull() == Main) backStack.add(Editor(notebookId, pageIndex)) },
           startFsrsOnLaunch = openFsrsFromWidget,
           onConsumeFsrsLaunch = { openFsrsFromWidget = false },
         )
@@ -262,7 +272,7 @@ fun MainNavigation(
               backStack.add(Editor(targetId, targetPage))
             }
           },
-          onBack = { backStack.removeLastOrNull() },
+          onBack = { if (backStack.size > 1) backStack.removeLastOrNull() },
         )
       }
     },

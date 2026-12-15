@@ -64,9 +64,11 @@ object PdfHelper {
   private const val MAX_OPEN_PDF_SESSIONS = 2
   private val rendererSessions = LinkedHashMap<String, PdfRendererSession>(4, 0.75f, true)
 
-  private val pageBitmapCache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+  private val pageBitmapCache = object : LruCache<String, Bitmap>(displayCacheBytes()) {
     override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
   }
+
+  fun clearBitmapCache() = pageBitmapCache.evictAll()
 
   private fun cacheKey(pdfFile: File, pageIndex: Int, widthPx: Int, rotationDegrees: Int): String =
     "${pdfFile.absolutePath}:${pdfFile.lastModified()}:$pageIndex:$widthPx:$rotationDegrees"
@@ -113,11 +115,12 @@ object PdfHelper {
     pdfPageIndex: Int,
     targetWidthPx: Int = 1440,
     rotationDegrees: Int = 0,
+    pixelBudget: Int = 3 * MIB,
   ): Bitmap? = withContext(Dispatchers.IO) {
     if (!pdfFile.exists()) return@withContext null
     val safeWidth = targetWidthPx.coerceIn(320, 2400)
     val normRot = ((rotationDegrees % 360) + 360) % 360
-    val key = cacheKey(pdfFile, pdfPageIndex, safeWidth, normRot)
+    val key = cacheKey(pdfFile, pdfPageIndex, safeWidth, normRot) + ":" + pixelBudget
     pageBitmapCache.get(key)?.takeIf { !it.isRecycled }?.let { return@withContext it }
 
     pdfMutex.withLock {
@@ -127,21 +130,35 @@ object PdfHelper {
         val renderer = session.renderer
         if (pdfPageIndex !in 0 until renderer.pageCount) return@withLock null
         renderer.openPage(pdfPageIndex).use { page ->
-          val (width, height) = pdfPreviewDimensions(page.width, page.height, safeWidth)
-          val rawBitmap = createBitmap(width, height)
-          rawBitmap.eraseColor(Color.WHITE)
-          page.render(rawBitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-          val finalBitmap = if (normRot != 0) {
-            val m = Matrix().apply { postRotate(normRot.toFloat()) }
-            val rotated = Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, m, true)
-            if (rotated !== rawBitmap) rawBitmap.recycle()
-            rotated
-          } else {
-            rawBitmap
+          fun draw(budget: Int): Bitmap {
+            val (width, height) = pdfPreviewDimensions(page.width, page.height, safeWidth, budget)
+            val raw = createBitmap(width, height)
+            var retained = false
+            try {
+              raw.eraseColor(Color.WHITE)
+              page.render(raw, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+              val result = if (normRot == 0) raw else Bitmap.createBitmap(
+                raw, 0, 0, width, height, Matrix().apply { postRotate(normRot.toFloat()) }, true,
+              )
+              retained = result === raw
+              return result
+            } finally {
+              if (!retained) raw.recycle()
+            }
           }
-          pageBitmapCache.put(key, finalBitmap)
-          finalBitmap
+          val result = try {
+            draw(pixelBudget)
+          } catch (_: OutOfMemoryError) {
+            clearBitmapCache()
+            BackgroundDecorRenderer.clearBitmapCache()
+            draw(minOf(pixelBudget / 4, 256 * 1024))
+          }
+          pageBitmapCache.put(key, result)
+          result
         }
+      } catch (_: OutOfMemoryError) {
+        clearBitmapCache()
+        null
       } catch (_: Exception) {
         rendererSessions.remove(sessionKey(pdfFile))?.closeQuietly()
         null
@@ -1777,10 +1794,10 @@ object PdfHelper {
 }
 
 // Keep a page below 12 MiB of ARGB pixels, including very tall scanned receipts.
-internal fun pdfPreviewDimensions(width: Int, height: Int, requested: Int): Pair<Int, Int> {
+internal fun pdfPreviewDimensions(width: Int, height: Int, requested: Int, budget: Int = 3 * MIB): Pair<Int, Int> {
   val w = width.coerceAtLeast(1).toDouble()
   val h = height.coerceAtLeast(1).toDouble()
   val scale = minOf(requested.coerceIn(320, 2400) / w, 8192.0 / h,
-    kotlin.math.sqrt(3_145_728.0 / (w * h)))
+    kotlin.math.sqrt(budget.coerceIn(1, 3 * MIB).toDouble() / (w * h)))
   return (w * scale).toInt().coerceAtLeast(1) to (h * scale).toInt().coerceAtLeast(1)
 }

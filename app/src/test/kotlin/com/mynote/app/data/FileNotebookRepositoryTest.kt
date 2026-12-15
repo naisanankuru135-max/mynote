@@ -24,6 +24,18 @@ class FileNotebookRepositoryTest {
   val tempFolder = TemporaryFolder()
 
   @Test
+  fun reviewScanKeepsTheEarliestFortyInStableOrder() = runTest {
+    val repo = FileNotebookRepository(tempFolder.newFolder("review"))
+    val meta = repo.createNotebook("復習", NotebookMode.PAGED, PaperTemplate.GRID, 0xFF3949AB)
+    val tapes = List(200) {
+      TapeItem(id = it.toString(), x = 1f, y = 2f, widthDp = 50f, heightDp = 20f, nextReviewAtMs = 100L - it % 90)
+    }
+    repo.savePageObjects(meta.id, meta.pageIds.first(), PageObjects(tapes = tapes,
+      textBoxes = listOf(TextBoxItem(x = 1f, y = 1f, text = "長い本文".repeat(50000)))))
+    assertEquals(tapes.sortedBy { it.nextReviewAtMs }.take(40), repo.loadDueFsrsTapes(500).map { it.tape })
+  }
+
+  @Test
   fun createLoadPinLockTrashRestoreAndPermanentDeleteNotebook() = runTest {
     val repo = FileNotebookRepository(tempFolder.newFolder("mynote"))
 

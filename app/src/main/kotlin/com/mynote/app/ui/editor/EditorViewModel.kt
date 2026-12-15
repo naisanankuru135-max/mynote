@@ -96,6 +96,8 @@ import com.mynote.app.data.ObjectLayoutHelper
 import com.mynote.app.data.PageLayoutMode
 import com.mynote.app.data.PageMargin
 import com.mynote.app.data.PageMeta
+import com.mynote.app.data.displayPageIds
+import com.mynote.app.data.previewPixelBudget
 import com.mynote.app.data.PageObjects
 import com.mynote.app.data.PaperGradientMath
 import com.mynote.app.data.PaperStylePreset
@@ -477,8 +479,31 @@ class EditorViewModel(
     }
   }
 
+  private fun launchPageRead(block: suspend () -> Unit): Job = viewModelScope.launch {
+    try {
+      block()
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+      throw cancelled
+    } catch (failure: Exception) {
+      android.util.Log.w("EditorViewModel", "Page read failed", failure)
+      _uiState.update { state ->
+        if (state.meta == null) state.copy(
+          isLoading = false,
+          errorMessage = "読み込めませんでした。空き容量を確認して再試行してください",
+        ) else state.copy(statusMessage = "ページを読み込めませんでした。もう一度開いてください")
+      }
+    }
+  }
+
+  fun retryOpen() {
+    val state = _uiState.value
+    if (state.isLoading || state.meta != null) return
+    _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+    loadNotebook()
+  }
+
   private fun loadNotebook() {
-    viewModelScope.launch {
+    launchPageRead {
       val doc = repository.loadNotebookDocument(notebookId)
       val penBox = repository.loadPenBox()
       val penCases = repository.loadPenCases()
@@ -494,7 +519,7 @@ class EditorViewModel(
 
       if (doc == null) {
         _uiState.update { it.copy(isLoading = false, errorMessage = "ノートが見つかりませんでした") }
-        return@launch
+        return@launchPageRead
       }
       val activeIds = (settings.openNotebookTabIds + notebookId).distinct().filter { id ->
         id == notebookId || allNotebooks.any { it.id == id }
@@ -582,7 +607,8 @@ class EditorViewModel(
   private var pdfPrefetch: kotlinx.coroutines.Job? = null
   private fun prefetchAdjacentPdfPages(meta: NotebookMeta, pages: List<PageMeta>, centerIdx: Int) {
     pdfPrefetch?.cancel()
-    if (!meta.hasPdf) return
+    if (!meta.hasPdf || _uiState.value.pageLayoutMode != PageLayoutMode.SINGLE ||
+      previewPixelBudget(1) < 3 * 1024 * 1024) return
     val pdfFile = repository.getPdfFile(notebookId)
     val adjacentPages = listOf(centerIdx + 1, centerIdx - 1)
       .mapNotNull { i -> pages.getOrNull(i)?.takeIf { it.pdfSourceFileName == null && it.pdfPageIndex != null } }
@@ -600,6 +626,12 @@ class EditorViewModel(
     meta: NotebookMeta,
     page: PageMeta,
     objects: PageObjects? = null,
+    pageCount: Int = when (_uiState.value.pageLayoutMode) {
+      PageLayoutMode.SINGLE -> 1
+      PageLayoutMode.TWO_PAGE_SPREAD -> 2
+      PageLayoutMode.FOUR_PAGE_GRID -> 4
+      PageLayoutMode.VERTICAL_CONTINUOUS -> 3
+    },
   ): Bitmap? {
     if (page.pdfPageIndex == null) return null
     if (!meta.hasPdf && page.pdfSourceFileName == null) return null
@@ -611,7 +643,7 @@ class EditorViewModel(
       page = page,
       objects = resolvedObjs,
     ) ?: return null
-    return PdfHelper.renderPdfPageBitmap(resolvedSource.first, resolvedSource.second, 1440, page.rotationDegrees)
+    return PdfHelper.renderPdfPageBitmap(resolvedSource.first, resolvedSource.second, 1440, page.rotationDegrees, previewPixelBudget(pageCount))
   }
 
   private fun resetPageHistory(
@@ -713,6 +745,7 @@ class EditorViewModel(
         pdfBitmap = cachedBmp,
       )
     }
+    state.meta?.let { refreshHyperlinksForPage(it, targetPage) }
     resetPageHistory(targetPage, nextLayerId, cachedStrokes, cachedObjects)
     return targetPage
   }
@@ -730,7 +763,7 @@ class EditorViewModel(
   ) {
     if (range.isEmpty()) return
     stripLoadJob?.cancel()
-    stripLoadJob = viewModelScope.launch {
+    stripLoadJob = launchPageRead {
       stripLoadMutex.withLock {
         val addedStrokes = mutableMapOf<String, Map<String, List<TimedStroke>>>()
         val addedObjects = mutableMapOf<String, PageObjects>()
@@ -746,26 +779,22 @@ class EditorViewModel(
             addedObjects[p.id] = it
           }
           if ((meta.hasPdf || p.pdfSourceFileName != null) && p.pdfPageIndex != null && p.id !in snapshot.stripPdfBitmaps) {
-            loadPdfBitmapIfNeeded(meta, p, objs)?.let { bmp -> addedBitmaps[p.id] = bmp }
+            loadPdfBitmapIfNeeded(meta, p, objs, range.last - range.first + 1)?.let { bmp -> addedBitmaps[p.id] = bmp }
           }
         }
 
-        if (addedStrokes.isNotEmpty() || addedObjects.isNotEmpty() || addedBitmaps.isNotEmpty()) {
-          val keepIds = ((range.first - 3).coerceAtLeast(0)..(range.last + 3).coerceAtMost(pages.lastIndex))
-            .mapNotNull { pages.getOrNull(it)?.id }
-            .toSet()
-          _uiState.update { cur ->
-            val curPageId = cur.currentPage?.id
-            val nextStrokes = (cur.stripLayerStrokes + addedStrokes).filterKeys { it in keepIds || it == curPageId }
-            val nextObjs = (cur.stripPageObjects + addedObjects).filterKeys { it in keepIds || it == curPageId }
-            val nextBmps = (cur.stripPdfBitmaps + addedBitmaps).filterKeys { it in keepIds || it == curPageId }
-            cur.copy(
-              stripLayerStrokes = nextStrokes,
-              stripPageObjects = nextObjs,
-              stripPdfBitmaps = nextBmps,
-              pdfBitmap = curPageId?.let { nextBmps[it] } ?: cur.pdfBitmap,
-            )
-          }
+        val keepIds = range.mapNotNullTo(mutableSetOf()) { pages.getOrNull(it)?.id }
+        _uiState.update { cur ->
+          if (cur.pages !== pages || cur.pageLayoutMode != snapshot.pageLayoutMode) return@update cur
+          val current = cur.currentPage?.id
+          // An edit made while I/O was pending wins over the older disk snapshot.
+          val bitmaps = (addedBitmaps + cur.stripPdfBitmaps).filterKeys { it in keepIds || it == current }
+          cur.copy(
+            stripLayerStrokes = (addedStrokes + cur.stripLayerStrokes).filterKeys { it in keepIds || it == current },
+            stripPageObjects = (addedObjects + cur.stripPageObjects).filterKeys { it in keepIds || it == current },
+            stripPdfBitmaps = bitmaps,
+            pdfBitmap = current?.let { bitmaps[it] } ?: cur.pdfBitmap,
+          )
         }
       }
       if (_uiState.value.activeTool == EditorTool.PDF_TEXT_EDIT) {
@@ -1144,7 +1173,9 @@ class EditorViewModel(
       }
     } else state.camera
 
-    _uiState.update { it.copy(pageLayoutMode = mode, camera = nextCamera) }
+    stripLoadJob?.cancel()
+    pageLoadJob?.cancel()
+    _uiState.update { it.copy(pageLayoutMode = mode, camera = nextCamera, spreadNextPdfBitmap = null) }
     if (mode == PageLayoutMode.VERTICAL_CONTINUOUS) {
       updateVerticalViewportIfKnown()
       state.meta?.let { m ->
@@ -1154,7 +1185,7 @@ class EditorViewModel(
     } else if (mode == PageLayoutMode.TWO_PAGE_SPREAD) {
       val meta = state.meta ?: return
       val nextPage = state.pages.getOrNull(state.currentPageIndex + 1) ?: return
-      viewModelScope.launch {
+      stripLoadJob = launchPageRead {
         val nextBmp = loadPdfBitmapIfNeeded(meta, nextPage)
         val (nextStrokes, nextObjs) = loadPageContentPair(nextPage)
         _uiState.update { cur ->
@@ -4634,7 +4665,7 @@ class EditorViewModel(
     }
     val targetPage = state.pages[index]
     pageLoadJob?.cancel()
-    pageLoadJob = viewModelScope.launch {
+    pageLoadJob = launchPageRead {
       val drained = CompletableDeferred<Unit>()
       if (!persistenceQueue.trySend { drained.complete(Unit) }.isSuccess) {
         drained.complete(Unit)
@@ -4657,6 +4688,8 @@ class EditorViewModel(
       } else {
         state.visibleStripRange
       }
+      stripLoadJob?.cancel()
+      val keep = displayPageIds(state.pages, index, state.pageLayoutMode, visRange)
       _uiState.update { cur ->
         val extraStrokes = if (spreadNextPage != null && spreadNextContent != null) {
           mapOf(spreadNextPage.id to spreadNextContent.first)
@@ -4669,11 +4702,11 @@ class EditorViewModel(
           selectedObjectId = null,
           activeLayerId = resolvedLayerId,
           layerStrokes = loadedStrokes,
-          stripLayerStrokes = cur.stripLayerStrokes + (targetPage.id to loadedStrokes) + extraStrokes,
+          stripLayerStrokes = cur.stripLayerStrokes.filterKeys { it in keep } + (targetPage.id to loadedStrokes) + extraStrokes,
           pageObjects = loadedObjects,
-          stripPageObjects = cur.stripPageObjects + (targetPage.id to loadedObjects) + extraObjs,
+          stripPageObjects = cur.stripPageObjects.filterKeys { it in keep } + (targetPage.id to loadedObjects) + extraObjs,
           pdfBitmap = pdfBmp,
-          stripPdfBitmaps = if (pdfBmp != null) cur.stripPdfBitmaps + (targetPage.id to pdfBmp) else cur.stripPdfBitmaps,
+          stripPdfBitmaps = cur.stripPdfBitmaps.filterKeys { it in keep && it != targetPage.id } + listOfNotNull(pdfBmp?.let { targetPage.id to it }),
           visibleStripRange = visRange,
           spreadNextPdfBitmap = spreadNextBmp,
           camera = computedTargetCamera ?: cur.camera,
@@ -4684,8 +4717,8 @@ class EditorViewModel(
       refreshHyperlinksForPage(meta, targetPage)
       prefetchAdjacentPdfPages(meta, state.pages, index)
       if (isStrip) {
-        updateVerticalViewportIfKnown()
         loadStripRangeAsync(meta, state.pages, visRange)
+        updateVerticalViewportIfKnown()
       } else if (_uiState.value.pageLayoutMode == PageLayoutMode.FOUR_PAGE_GRID) {
         val gridStart = (index / 4) * 4
         val gridEnd = (gridStart + 3).coerceAtMost(state.pages.lastIndex)
@@ -6046,7 +6079,12 @@ class EditorViewModel(
 
   // --- v3.0 Next-Gen Actions & Engines ---
 
+  private var hyperlinkJob: Job? = null
+  private val hyperlinkMutex = Mutex()
+
   private fun refreshHyperlinksForPage(meta: NotebookMeta, page: PageMeta) {
+    hyperlinkJob?.cancel()
+    _uiState.update { it.copy(pageHyperlinks = emptyList()) }
     val pdfIdx = page.pdfPageIndex
     if ((!meta.hasPdf && page.pdfSourceFileName == null) || pdfIdx == null) {
       _uiState.update { it.copy(pageHyperlinks = emptyList()) }
@@ -6057,8 +6095,9 @@ class EditorViewModel(
     } else {
       repository.getPdfFile(notebookId)
     }
-    viewModelScope.launch {
-      val links = PdfAdvancedHelper.extractHyperlinks(pdfFile, pdfIdx)
+    hyperlinkJob = launchPageRead {
+      kotlinx.coroutines.delay(180)
+      val links = hyperlinkMutex.withLock { PdfAdvancedHelper.extractHyperlinks(pdfFile, pdfIdx) }
       _uiState.update { cur ->
         if (cur.currentPage?.id == page.id) cur.copy(pageHyperlinks = links) else cur
       }
@@ -9447,7 +9486,7 @@ class EditorViewModel(
       if (strokesDelta > 0) {
         repository.recordStudyActivity(strokesDelta = strokesDelta)
       }
-      repository.pruneOrphanMediaFiles(notebookId)
+      if (docSnap != null) repository.pruneOrphanMediaFiles(notebookId)
     }
     persistenceQueue.close()
     ambientSoundEngine.stop()

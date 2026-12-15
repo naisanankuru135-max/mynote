@@ -26,6 +26,8 @@ object BackgroundDecorRenderer {
     override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
   }
 
+  fun clearBitmapCache() = bitmapCache.evictAll()
+
   fun decodeSampledBitmap(file: File, maxEdgePx: Int = 2048): Bitmap? {
     if (!file.exists()) return null
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

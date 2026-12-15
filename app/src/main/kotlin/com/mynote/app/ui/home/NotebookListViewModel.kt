@@ -127,7 +127,7 @@ data class NotebookListUiState(
   val audioOverviewWavFile: File? = null,
   val citationAnswer: AskNotesCitationResult? = null,
   val isCompanionRunning: Boolean = com.mynote.app.data.LocalHttpMirrorServer.isRunning,
-  val companionUrl: String = com.mynote.app.data.LocalHttpMirrorServer.getMirrorUrl(),
+  val companionUrl: String = if (isCompanionRunning) com.mynote.app.data.LocalHttpMirrorServer.getMirrorUrl() else "",
   val kanariaModelState: KanariaModelState = KanariaModelState(),
   val isLoading: Boolean = true,
   val shelfLoadFailed: Boolean = false,
@@ -181,7 +181,7 @@ internal fun computeHomeShelfSnapshot(
   sortOrder: NotebookSortOrder,
   contentMatchedNotebookIds: Set<String> = emptySet(),
 ): HomeShelfSnapshot {
-  val sortedFolders = folders.sortedBy { it.sortOrder }
+  val sortedFolders = folders.distinctBy { it.id }.sortedBy { it.sortOrder }
   val validFolderIds = sortedFolders.map { it.id }.toSet()
   val effectiveFolderId = selectedFolderId?.takeIf { it in validFolderIds }
   val folderNotebookCounts = active.mapNotNull { it.folderId }.groupingBy { it }.eachCount()
@@ -203,7 +203,7 @@ internal fun computeHomeShelfSnapshot(
 
   val source = if (filter == NotebookFilter.TRASH) trashed else active
   val terms = searchTerms(query)
-  val filtered = source.filter { meta ->
+  val filtered = source.distinctBy { it.id }.filter { meta ->
     val matchesFolder = if (isHierarchyMode) {
       if (effectiveFolderId == null) {
         meta.folderId == null || meta.folderId !in validFolderIds
@@ -317,7 +317,7 @@ private data class HomeRemoteState(
   val audioOverviewWavFile: File? = null,
   val citationAnswer: AskNotesCitationResult? = null,
   val isCompanionRunning: Boolean = com.mynote.app.data.LocalHttpMirrorServer.isRunning,
-  val companionUrl: String = com.mynote.app.data.LocalHttpMirrorServer.getMirrorUrl(),
+  val companionUrl: String = if (isCompanionRunning) com.mynote.app.data.LocalHttpMirrorServer.getMirrorUrl() else "",
   val isReady: Boolean = false,
   val shelfLoadFailed: Boolean = false,
   val pdfProgress: String? = null,
@@ -438,8 +438,24 @@ class NotebookListViewModel(
     }
   }
 
+  private var statsJob: kotlinx.coroutines.Job? = null
+  private var resumeStats = false
+
+  fun pauseShelfReads() {
+    if (statsJob?.isActive == true) {
+      resumeStats = true
+      statsJob?.cancel()
+    }
+  }
+
+  fun resumeShelfReads() {
+    if (resumeStats) refreshStatsAndFonts()
+  }
+
   fun refreshStatsAndFonts() {
-    viewModelScope.launch {
+    resumeStats = false
+    statsJob?.cancel()
+    statsJob = viewModelScope.launch {
       try {
         val stats = repository.loadStudyStats()
         val fonts = withContext(Dispatchers.IO) {
@@ -725,7 +741,15 @@ class NotebookListViewModel(
     }
   }
 
-  suspend fun loadFirstPagePreviewBitmap(meta: NotebookMeta): Bitmap? = withContext(Dispatchers.IO) {
+  suspend fun loadFirstPagePreviewBitmap(meta: NotebookMeta): Bitmap? = try {
+    readPreview(meta)
+  } catch (cancelled: kotlinx.coroutines.CancellationException) {
+    throw cancelled
+  } catch (_: Exception) {
+    null // The shelf can still show the notebook title and default cover.
+  }
+
+  private suspend fun readPreview(meta: NotebookMeta): Bitmap? = withContext(Dispatchers.IO) {
     val doc = repository.loadNotebookDocument(meta.id) ?: return@withContext null
     val firstPage = doc.pages.firstOrNull() ?: return@withContext null
     val pdfIdx = firstPage.pdfPageIndex
@@ -736,19 +760,14 @@ class NotebookListViewModel(
         repository.getPdfFile(meta.id)
       }
       if (pdfFile.exists()) {
-        return@withContext PdfHelper.renderPdfPageBitmap(pdfFile, pdfIdx, 480, firstPage.rotationDegrees)
+        return@withContext PdfHelper.renderPdfPageBitmap(pdfFile, pdfIdx, 480, firstPage.rotationDegrees, pixelBudget = 512 * 1024)
       }
     }
     val objs = repository.loadPageObjects(meta.id, firstPage.id)
     val firstImg = objs.images.firstOrNull { !it.isSvg } ?: return@withContext null
     val f = repository.resolveMediaFile(meta.id, firstImg.fileName)
     if (!f.exists()) return@withContext null
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(f.absolutePath, bounds)
-    val maxSide = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
-    var sample = 1
-    while (maxSide / (sample * 2) >= 480) sample *= 2
-    BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+    com.mynote.app.data.BackgroundDecorRenderer.decodeSampledBitmap(f, 640)
   }
 
   fun createFolderAndMoveSelected(folderName: String, colorHex: Long = COVER_COLOR_PRESETS.first()) {

@@ -51,6 +51,12 @@ class MainActivity : FragmentActivity() {
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
           runCatching {
+            File(appContext.filesDir, "failure_summary.txt").writeText(
+              crashSummary(throwable) + "\nAndroid " + Build.VERSION.SDK_INT +
+                " / heap " + Runtime.getRuntime().maxMemory() / 1048576 + " MiB",
+            )
+          }
+          runCatching {
             val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS Z", Locale.US).format(Date())
             val report = buildString {
               appendLine("Timestamp: $timestamp")
@@ -71,8 +77,12 @@ class MainActivity : FragmentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     installCrashLogger(applicationContext)
-    com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(applicationContext)
     handleIncomingIntent(intent)
+    showPreviousFailureOrStart(::startContent)
+  }
+
+  private fun startContent() {
+    com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(applicationContext)
 
     enableEdgeToEdge()
     setContent {
@@ -103,6 +113,8 @@ class MainActivity : FragmentActivity() {
       level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
     ) {
       UiBitmapCache.clearAll()
+      com.mynote.app.data.PdfHelper.clearBitmapCache()
+      com.mynote.app.data.BackgroundDecorRenderer.clearBitmapCache()
       HandwritingAiEngine.clearDictionaryCache()
       KanariaOfflineTranscriber.releaseCache()
     }

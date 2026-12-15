@@ -210,6 +210,10 @@ fun NotebookListScreen(
 ) {
   val context = LocalContext.current
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  androidx.lifecycle.compose.LifecycleResumeEffect(viewModel) {
+    viewModel.resumeShelfReads()
+    onPauseOrDispose { viewModel.pauseShelfReads() }
+  }
   val snackbarHostState = remember { SnackbarHostState() }
   var showHomeMenu by remember { mutableStateOf(false) }
   var showFilters by remember { mutableStateOf(false) }
@@ -2298,7 +2302,7 @@ private fun DriveStyleNotebookListRow(
     SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()).format(Date(meta.updatedAtMs))
   }
   val coverBmp by produceState<ImageBitmap?>(
-    initialValue = coverImageFile?.let { f -> UiBitmapCache.getCached("file:${f.absolutePath}:${f.lastModified()}") },
+    initialValue = coverImageFile?.let { f -> UiBitmapCache.getCached("file:${f.absolutePath}:${f.lastModified()}:640") },
     coverImageFile?.absolutePath,
     coverImageFile?.lastModified(),
     meta.isLocked,
@@ -2306,7 +2310,7 @@ private fun DriveStyleNotebookListRow(
     meta.coverStyle,
     meta.updatedAtMs,
   ) {
-    value = coverImageFile?.let { UiBitmapCache.loadFileBitmap(it) }
+    value = coverImageFile?.let { UiBitmapCache.loadFileBitmap(it, 640) }
       ?: if (!meta.isLocked && meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) onLoadFirstPagePreview(meta)?.asImageBitmap() else null
   }
   val pageSummary = "${if (meta.hasPdf) "PDF" else meta.template.displayName}・${meta.pageIds.size.coerceAtLeast(1)}P・$dateLabel"
@@ -2499,7 +2503,7 @@ private fun NotebookCard(
     SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()).format(Date(meta.updatedAtMs))
   }
   val coverBmp by produceState<ImageBitmap?>(
-    initialValue = coverImageFile?.let { f -> UiBitmapCache.getCached("file:${f.absolutePath}:${f.lastModified()}") },
+    initialValue = coverImageFile?.let { f -> UiBitmapCache.getCached("file:${f.absolutePath}:${f.lastModified()}:640") },
     coverImageFile?.absolutePath,
     coverImageFile?.lastModified(),
     meta.isLocked,
@@ -2507,7 +2511,7 @@ private fun NotebookCard(
     meta.coverStyle,
     meta.updatedAtMs,
   ) {
-    value = coverImageFile?.let { UiBitmapCache.loadFileBitmap(it) }
+    value = coverImageFile?.let { UiBitmapCache.loadFileBitmap(it, 640) }
       ?: if (!meta.isLocked && meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) onLoadFirstPagePreview(meta)?.asImageBitmap() else null
   }
 

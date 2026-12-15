@@ -1,0 +1,47 @@
+package com.mynote.app
+
+import android.content.Context
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.mynote.app.data.FileNotebookRepository
+import com.mynote.app.data.NotebookMode
+import com.mynote.app.data.PaperTemplate
+import com.mynote.app.ui.editor.EditorScreen
+import com.mynote.app.ui.home.NotebookListScreen
+import com.mynote.app.ui.theme.MyNoteTheme
+import kotlinx.coroutines.runBlocking
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.UUID
+
+@RunWith(AndroidJUnit4::class)
+class NativeEditorStartupTest {
+  @get:Rule val rule = createComposeRule()
+
+  @Test fun tapRecentOpenNativeCanvasAndReturn() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = FileNotebookRepository(File(context.cacheDir, "startup-test-${UUID.randomUUID()}"))
+    runBlocking {
+      repeat(8) { repo.createNotebook("ノート $it", NotebookMode.PAGED, PaperTemplate.GRID, 0xFF3949AB) }
+    }
+    val open = mutableStateOf<String?>(null)
+    rule.setContent {
+      MyNoteTheme {
+        val id = open.value
+        if (id == null) NotebookListScreen(repo, onOpenNotebook = { open.value = it })
+        else EditorScreen(id, repo, onBack = { open.value = null })
+      }
+    }
+    rule.waitUntil(15000) { rule.onAllNodesWithTag("continue_note").fetchSemanticsNodes().isNotEmpty() }
+    rule.onNodeWithTag("continue_note").assertIsDisplayed().performTouchInput { click() }
+    rule.waitUntil(15000) { rule.onAllNodesWithContentDescription("戻る").fetchSemanticsNodes().isNotEmpty() }
+    rule.onNodeWithContentDescription("戻る").assertIsDisplayed().performTouchInput { click() }
+    rule.waitUntil(15000) { rule.onAllNodesWithTag("continue_note").fetchSemanticsNodes().isNotEmpty() }
+    rule.onNodeWithTag("continue_note").assertIsDisplayed()
+  }
+}

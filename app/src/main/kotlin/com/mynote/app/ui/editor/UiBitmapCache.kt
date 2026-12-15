@@ -18,7 +18,7 @@ import java.io.File
  */
 object UiBitmapCache {
 
-  private val bitmapCache = object : LruCache<String, ImageBitmap>(24 * 1024 * 1024) {
+  private val bitmapCache = object : LruCache<String, ImageBitmap>(com.mynote.app.data.displayCacheBytes()) {
     override fun sizeOf(key: String, value: ImageBitmap): Int =
       (value.width * value.height * 4).coerceAtLeast(1024)
   }
@@ -40,13 +40,15 @@ object UiBitmapCache {
     }
   }
 
-  suspend fun loadFileBitmap(file: File): ImageBitmap? {
+  suspend fun loadFileBitmap(file: File): ImageBitmap? = loadFileBitmap(file, 2048)
+
+  suspend fun loadFileBitmap(file: File, maxEdge: Int): ImageBitmap? {
     if (!file.exists()) return null
-    val key = "file:${file.absolutePath}:${file.lastModified()}"
+    val key = "file:${file.absolutePath}:${file.lastModified()}" + if (maxEdge == 2048) "" else ":$maxEdge"
     bitmapCache.get(key)?.let { return it }
     return withContext(Dispatchers.IO) {
       bitmapCache.get(key)?.let { return@withContext it }
-      val decoded = BackgroundDecorRenderer.decodeSampledBitmap(file, 2048)?.asImageBitmap()
+      val decoded = BackgroundDecorRenderer.decodeSampledBitmap(file, maxEdge)?.asImageBitmap()
         ?: return@withContext null
       bitmapCache.put(key, decoded)
       decoded

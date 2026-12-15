@@ -15,6 +15,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -835,6 +836,10 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     publishIndex(updatedList)
   }
 
+  @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+  private inline fun <reified T> readJson(file: File): T =
+    file.inputStream().buffered().use { json.decodeFromStream<T>(it) }
+
   override suspend fun loadLayerStrokes(
     notebookId: String,
     pageId: String,
@@ -844,7 +849,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       val file = layerFile(notebookId, pageId, layerId)
       if (!file.exists()) return@withLock emptyList()
       try {
-        val container = json.decodeFromString<SerializedLayerStrokes>(file.readText())
+        val container = readJson<SerializedLayerStrokes>(file)
         container.strokes.mapNotNull { StrokeSerialization.deserialize(it) }
       } catch (_: Exception) {
         emptyList()
@@ -873,7 +878,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         val file = objectsFile(notebookId, pageId)
         if (!file.exists()) return@withLock PageObjects()
         try {
-          json.decodeFromString<PageObjects>(file.readText())
+          readJson<PageObjects>(file)
         } catch (_: Exception) {
           PageObjects()
         }
@@ -1088,21 +1093,20 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       if (!nbDir.exists() || !nbDir.isDirectory) return@withLock 0
       val doc = readDocumentLocked(notebookId) ?: return@withLock 0
 
-      val allPages = doc.pages + doc.deletedPages
-      val pageObjectsList = allPages.map { page ->
-        val objFile = objectsFile(notebookId, page.id)
-        if (!objFile.exists()) PageObjects()
-        else runCatching { json.decodeFromString<PageObjects>(objFile.readText()) }.getOrDefault(PageObjects())
+      val allPages = doc.pages.asSequence() + doc.deletedPages.asSequence()
+      val objects = allPages.mapNotNull { page ->
+        val file = objectsFile(notebookId, page.id)
+        if (file.exists()) readJson<PageObjects>(file) else null
       }
-      val presets = if (!paperStylePresetsFile.exists()) {
-        emptyList()
-      } else {
-        runCatching { json.decodeFromString<List<PaperStylePreset>>(paperStylePresetsFile.readText()) }
-          .getOrDefault(emptyList())
-      }
-
       val nowMs = System.currentTimeMillis()
-      val referencedMedia = MediaGarbageCollector.collectReferencedMediaNames(doc, pageObjectsList, presets)
+      val referencedMedia = try {
+        val presets = if (paperStylePresetsFile.exists()) readJson<List<PaperStylePreset>>(paperStylePresetsFile)
+          else emptyList()
+        MediaGarbageCollector.collectReferencedMediaNames(doc, objects, presets)
+      } catch (_: Exception) {
+        // Incomplete references cannot establish that a file is unused.
+        return@withLock 0
+      }
       val referencedAudio = MediaGarbageCollector.collectReferencedAudioNames(doc)
       val mediaPruned = MediaGarbageCollector.pruneDirectory(File(nbDir, "media"), referencedMedia, nowMs, minAgeMs)
       val audioPruned = MediaGarbageCollector.pruneDirectory(File(nbDir, "audio"), referencedAudio, nowMs, minAgeMs)
@@ -1200,25 +1204,36 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   }
 
   override suspend fun loadDueFsrsTapes(nowMs: Long): List<DueTapeItem> = withContext(Dispatchers.IO) {
-    ioMutex.withLock {
+    val activeNotebooks = ioMutex.withLock {
       ensureRoot()
-      val due = mutableListOf<DueTapeItem>()
-      val activeNotebooks = readIndexLocked().filter { it.deletedAtMs == null && !it.isLocked }
-      for (meta in activeNotebooks) {
-        val doc = readDocumentLocked(meta.id) ?: continue
-        doc.pages.forEachIndexed { pageIdx, page ->
-          val objsFile = objectsFile(meta.id, page.id)
-          if (!objsFile.exists()) return@forEachIndexed
-          val objs = runCatching { json.decodeFromString<PageObjects>(objsFile.readText()) }.getOrNull() ?: return@forEachIndexed
-          objs.tapes.forEach { tape ->
-            if (FsrsScheduler.isDue(tape, nowMs)) {
-              due.add(DueTapeItem(meta.id, meta.title, pageIdx, page.id, tape))
-            }
+      readIndexLocked().filter { it.deletedAtMs == null && !it.isLocked }
+    }
+    val due = mutableListOf<DueTapeItem>()
+    for (meta in activeNotebooks) {
+      ensureActive()
+      val ids = ioMutex.withLock {
+        json.reviewPageIds(File(File(notebooksDir, meta.id), "meta.json"))
+      } ?: continue
+      ids.forEachIndexed { pageIdx, pageId ->
+        ensureActive()
+        // Let interactive reads and writes proceed between pages.
+        val tapes = ioMutex.withLock {
+          val file = objectsFile(meta.id, pageId)
+          if (file.isFile) json.reviewTapes(file) else emptyList()
+        }
+        for (tape in tapes) {
+          if (!FsrsScheduler.isDue(tape, nowMs)) continue
+          // Insert after existing ties, preserving the earlier stable sort.
+          val position = due.indexOfFirst { it.tape.nextReviewAtMs > tape.nextReviewAtMs }
+            .let { if (it < 0) due.size else it }
+          if (position < 40) {
+            due.add(position, DueTapeItem(meta.id, meta.title, pageIdx, pageId, tape))
+            if (due.size > 40) due.removeAt(40)
           }
         }
       }
-      due.sortedBy { it.tape.nextReviewAtMs }.take(40)
     }
+    due.toList()
   }
 
   override suspend fun gradeTapeReview(
@@ -2349,7 +2364,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     val file = File(File(notebooksDir, notebookId), "meta.json")
     if (!file.exists()) return null
     return try {
-      json.decodeFromString<NotebookDocument>(file.readText())
+      readJson<NotebookDocument>(file)
     } catch (_: Exception) {
       null
     }

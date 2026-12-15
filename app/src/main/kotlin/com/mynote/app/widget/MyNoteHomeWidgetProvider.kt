@@ -13,9 +13,10 @@ import com.mynote.app.data.AppSettings
 import com.mynote.app.data.DailyStudyMetric
 import com.mynote.app.data.FileNotebookRepository
 import com.mynote.app.data.FsrsScheduler
-import com.mynote.app.data.NotebookDocument
+import com.mynote.app.data.reviewPageIds
 import com.mynote.app.data.NotebookMeta
-import com.mynote.app.data.PageObjects
+import com.mynote.app.data.reviewTapes
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -32,6 +33,20 @@ class MyNoteHomeWidgetProvider : AppWidgetProvider() {
     appWidgetManager: AppWidgetManager,
     appWidgetIds: IntArray,
   ) {
+    val pending = goAsync()
+    val app = context.applicationContext
+    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+      try {
+        updateViews(app, appWidgetManager, appWidgetIds)
+      } catch (failure: Exception) {
+        android.util.Log.w("MyNoteWidget", "Widget update failed", failure)
+      } finally {
+        pending?.finish()
+      }
+    }
+  }
+
+  private fun updateViews(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
     val summary = readWidgetSummary(context)
     val latestMeta = summary.latestMeta
     val subtitle = if (latestMeta != null) {
@@ -125,15 +140,11 @@ class MyNoteHomeWidgetProvider : AppWidgetProvider() {
     var dueCount = 0
     for (meta in metas.take(40)) {
       val docFile = File(File(File(rootDir, "notebooks"), meta.id), "meta.json")
-      val pageIds = runCatching {
-        if (docFile.exists()) json.decodeFromString<NotebookDocument>(docFile.readText()).pages.map { it.id }
-        else meta.pageIds
-      }.getOrDefault(meta.pageIds)
+      val pageIds = json.reviewPageIds(docFile) ?: meta.pageIds
       for (pid in pageIds) {
         val objFile = File(File(File(File(File(rootDir, "notebooks"), meta.id), "pages"), pid), "objects.json")
         if (!objFile.exists()) continue
-        val objs = runCatching { json.decodeFromString<PageObjects>(objFile.readText()) }.getOrNull() ?: continue
-        dueCount += objs.tapes.count { FsrsScheduler.isDue(it, now) }
+        dueCount += json.reviewTapes(objFile).count { FsrsScheduler.isDue(it, now) }
       }
     }
 

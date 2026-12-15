@@ -13,6 +13,12 @@ object MediaGarbageCollector {
     document: NotebookDocument,
     pageObjectsList: List<PageObjects>,
     presets: List<PaperStylePreset> = emptyList(),
+  ): Set<String> = collectReferencedMediaNames(document, pageObjectsList.asSequence(), presets)
+
+  internal fun collectReferencedMediaNames(
+    document: NotebookDocument,
+    pageObjectsList: Sequence<PageObjects>,
+    presets: List<PaperStylePreset>,
   ): Set<String> {
     val refs = LinkedHashSet<String>()
     document.meta.coverImageFileName?.takeIf { it.isNotBlank() }?.let { refs.add(File(it).name) }
