@@ -69,6 +69,9 @@ fun VideoLectureStudyDialog(
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   var videoInput by remember(initialVideoUri) { mutableStateOf(initialVideoUri) }
+  var source by remember(initialVideoUri) { mutableStateOf(initialVideoUri.trim()) }
+  var ready by remember(source) { mutableStateOf(false) }
+  var problem by remember(source) { mutableStateOf<String?>(null) }
   var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
   var lastPosMs by remember(initialSeekMs) { mutableLongStateOf(initialSeekMs.coerceAtLeast(0L)) }
   var isCapturing by remember { mutableStateOf(false) }
@@ -91,15 +94,23 @@ fun VideoLectureStudyDialog(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           OutlinedTextField(
             value = videoInput,
+            enabled = !isCapturing,
             onValueChange = { videoInput = it },
             label = { Text("動画URIまたは YouTube URL") },
             singleLine = true,
             modifier = Modifier.weight(1f),
           )
-          FilledTonalButton(onClick = onPickLocalVideo) { Text("ファイル") }
+          FilledTonalButton(enabled = !isCapturing, onClick = onPickLocalVideo) { Text("ファイル") }
         }
 
-        if (videoInput.isNotBlank() && !videoInput.contains("youtube.com", ignoreCase = true) && !videoInput.contains("youtu.be", ignoreCase = true)) {
+        val youtube = videoInput.contains("youtube.com", true) || videoInput.contains("youtu.be", true)
+        when {
+          videoInput.isBlank() -> Text("端末の動画を選ぶと、再生位置を記録した画像を貼り付けられます。")
+          youtube -> Text("YouTubeのリンクは要約に使えます。フレームを貼る場合は端末の動画を選んでください。")
+          source != videoInput.trim() -> Button(onClick = { source = videoInput.trim() }) { Text("この動画を開く") }
+        }
+        if (!youtube && source.isNotEmpty() && source == videoInput.trim()) {
+          problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
           Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
             Box(modifier = Modifier.fillMaxWidth().height(210.dp)) {
               AndroidView(
@@ -108,12 +119,26 @@ fun VideoLectureStudyDialog(
                     val mc = MediaController(ctx)
                     mc.setAnchorView(this)
                     setMediaController(mc)
-                    setVideoURI(Uri.parse(videoInput))
+                    setOnErrorListener { _, _, _ ->
+                      ready = false
+                      problem = "動画を開けませんでした。ファイルを選び直してください。"
+                      true
+                    }
+                    setVideoURI(Uri.parse(source))
                     setOnPreparedListener { mp ->
-                      if (initialSeekMs > 0L) seekTo(initialSeekMs.toInt())
+                      ready = true
+                      problem = null
+                      if (source == initialVideoUri && initialSeekMs > 0L) seekTo(initialSeekMs.toInt())
                       start()
                     }
                     videoViewRef = this
+                  }
+                },
+                onRelease = { vv ->
+                  vv.stopPlayback()
+                  if (videoViewRef === vv) {
+                    videoViewRef = null
+                    ready = false
                   }
                 },
                 update = { vv ->
@@ -126,20 +151,23 @@ fun VideoLectureStudyDialog(
 
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             Button(
-              enabled = !isCapturing,
+              enabled = !isCapturing && ready,
               onClick = {
                 val vv = videoViewRef
                 val posMs = (vv?.currentPosition?.toLong() ?: lastPosMs).coerceAtLeast(0L)
                 lastPosMs = posMs
+                problem = null
                 isCapturing = true
                 scope.launch {
                   val bmp = withContext(Dispatchers.IO) {
                     val r = MediaMetadataRetriever()
                     try {
-                      val uri = Uri.parse(videoInput)
-                      if (uri.scheme == "file" || uri.scheme == null) r.setDataSource(uri.path ?: videoInput)
+                      val uri = Uri.parse(source)
+                      if (uri.scheme == "file" || uri.scheme == null) r.setDataSource(uri.path ?: source)
                       else r.setDataSource(context, uri)
-                      r.getFrameAtTime(posMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                      if (android.os.Build.VERSION.SDK_INT >= 27) {
+                        r.getScaledFrameAtTime(posMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, 1920, 1920)
+                      } else r.getFrameAtTime(posMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
                     } catch (_: Exception) {
                       null
                     } finally {
@@ -148,8 +176,8 @@ fun VideoLectureStudyDialog(
                   }
                   isCapturing = false
                   if (bmp != null) {
-                    onCaptureFrameAndInsert(bmp, posMs, videoInput)
-                  }
+                    try { onCaptureFrameAndInsert(bmp, posMs, source) } finally { bmp.recycle() }
+                  } else problem = "画像を取得できません。再生位置を変えてお試しください。"
                 }
               },
               modifier = Modifier.weight(1f),

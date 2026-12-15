@@ -328,6 +328,7 @@ data class EditorUiState(
   val showFreeMediaSheet: Boolean = false,
   val showAlignSheet: Boolean = false,
   val showQuickAccessDrawer: Boolean = false,
+  val quickAccessFailed: Boolean = false,
   val croppingImageId: String? = null,
   val activePdfHighlightPopup: PdfHighlightItem? = null,
   val activeReferencePreview: PdfReferenceLink? = null,
@@ -1329,7 +1330,9 @@ class EditorViewModel(
     pushCurrentPageSnapshot()
     viewModelScope.launch {
       val freshPdf = loadPdfBitmapIfNeeded(meta, rotatedPage)
-      _uiState.update { it.copy(pdfBitmap = freshPdf) }
+      _uiState.update { current ->
+        if (current.currentPage?.let { it.id == rotatedPage.id && it.rotationDegrees == rotatedPage.rotationDegrees } == true) current.copy(pdfBitmap = freshPdf) else current
+      }
     }
     persistDocument()
   }
@@ -2438,7 +2441,9 @@ class EditorViewModel(
         state.meta?.let { m ->
           viewModelScope.launch {
             val freshPdf = loadPdfBitmapIfNeeded(m, targetPage)
-            _uiState.update { it.copy(pdfBitmap = freshPdf) }
+            _uiState.update { current ->
+              if (current.currentPage?.let { it.id == targetPage.id && it.rotationDegrees == targetPage.rotationDegrees } == true) current.copy(pdfBitmap = freshPdf) else current
+            }
           }
         }
       }
@@ -3437,7 +3442,7 @@ class EditorViewModel(
     val state = _uiState.value
     val pageId = state.currentPage?.id ?: return
     val tapes = state.pageObjects.tapes
-    if (tapes.isEmpty()) return
+    if (tapes.isEmpty()) return reportStatus("このページに暗記テープがありません。隠したい場所にテープを貼ってください")
     val anyHidden = tapes.any { !it.isRevealed }
     val next = state.pageObjects.copy(
       tapes = tapes.map { it.copy(isRevealed = anyHidden) },
@@ -5509,17 +5514,23 @@ class EditorViewModel(
 
   fun insertCapturedBitmap(bitmap: Bitmap, centerWorld: Offset) {
     val pageId = _uiState.value.currentPage?.id ?: return
-    val copyBmp = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return
+    val aspect = (bitmap.height.toFloat() / bitmap.width.coerceAtLeast(1)).coerceIn(0.3f, 2.5f)
+    val copyBmp = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return reportStatus("画像をコピーできませんでした")
     viewModelScope.launch {
       val fileName = "clip_${UUID.randomUUID()}.png"
-      val destFile = repository.resolveMediaFile(notebookId, fileName)
-      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        destFile.outputStream().use { out ->
-          copyBmp.compress(Bitmap.CompressFormat.PNG, 92, out)
+      try {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+          val file = repository.resolveMediaFile(notebookId, fileName)
+          file.outputStream().use { out ->
+            if (!copyBmp.compress(Bitmap.CompressFormat.PNG, 92, out)) throw java.io.IOException()
+          }
         }
+      } catch (_: java.io.IOException) {
+        reportStatus("画像を保存できません。空き容量を確認してください")
+        return@launch
+      } finally {
         copyBmp.recycle()
       }
-      val aspect = (bitmap.height.toFloat() / bitmap.width.toFloat().coerceAtLeast(1f)).coerceIn(0.3f, 2.5f)
       val w = 320f
       val h = (w * aspect).coerceIn(100f, 640f)
       val img = ImageItem(
@@ -5530,7 +5541,12 @@ class EditorViewModel(
         heightDp = h,
         caption = "Webクリップ",
       )
-      val next = _uiState.value.pageObjects.copy(images = _uiState.value.pageObjects.images + img)
+      val latest = _uiState.value
+      if (latest.currentPage?.id != pageId) {
+        reportStatus("ページが変わったため貼り付けを中止しました")
+        return@launch
+      }
+      val next = latest.pageObjects.copy(images = latest.pageObjects.images + img)
       updateAndPersistObjects(pageId, next, selectObjectId = img.id)
       _uiState.update { it.copy(statusMessage = "画面キャプチャをページへ貼り付けました") }
     }
@@ -7409,38 +7425,45 @@ class EditorViewModel(
     }
   }
 
-  fun extractPagesToPdf(
-    context: Context,
-    oneBasedPages: List<Int>,
-    outputStream: OutputStream,
-    onDone: (Boolean) -> Unit = {},
-  ) {
-    val st = _uiState.value
-    val meta = st.meta ?: return onDone(false)
-    val curPage = st.currentPage ?: return onDone(false)
+  private suspend fun originalPdf(state: EditorUiState): File? {
+    val page = state.currentPage ?: return null
+    // A text-edit preview contains only one page, even for a multi-page source.
+    return PdfHelper.resolvePagePdfSource(null, repository, notebookId, page, state.pageObjects)?.first
+  }
+
+  suspend fun sourcePageCount(): Int = withContext(Dispatchers.IO) {
+    try {
+      val file = originalPdf(_uiState.value) ?: return@withContext 0
+      android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+        android.graphics.pdf.PdfRenderer(fd).use { it.pageCount }
+      }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    } catch (_: Exception) { 0 }
+  }
+
+  fun extractPagesToPdf(context: Context, oneBasedPages: List<Int>, uri: android.net.Uri) {
+    val state = _uiState.value
     viewModelScope.launch {
-      val resolved = PdfHelper.resolvePagePdfSource(context, repository, notebookId, curPage, st.pageObjects)
-      if (resolved == null) {
-        reportStatus("元PDFが見つからないため通常PDF書き出しをご利用ください")
-        onDone(false)
-        return@launch
-      }
-      val tmpOut = File(context.cacheDir, "extract_${System.currentTimeMillis()}.pdf")
-      val extracted = try {
-        val n = PdfAdvancedHelper.extractPdfPages(resolved.first, oneBasedPages, tmpOut)
-        if (n > 0 && tmpOut.exists()) {
-          withContext(Dispatchers.IO) { tmpOut.inputStream().use { it.copyTo(outputStream) } }
+      try {
+        val count = withContext(Dispatchers.IO) {
+          val source = originalPdf(state) ?: throw java.io.IOException()
+          val temp = File.createTempFile("extract_", ".pdf", context.cacheDir)
+          try {
+            val n = PdfAdvancedHelper.extractPdfPages(source, oneBasedPages, temp)
+            if (n <= 0 || n != oneBasedPages.size) throw java.io.IOException()
+            val output = context.contentResolver.openOutputStream(uri) ?: throw java.io.IOException()
+            output.use { out -> temp.inputStream().use { it.copyTo(out) } }
+            n
+          } finally {
+            temp.delete()
+          }
         }
-        n
-      } finally {
-        tmpOut.delete()
-      }
-      if (extracted > 0) {
-        reportStatus("${extracted}ページを抽出PDFとして保存しました")
-        onDone(true)
-      } else {
-        reportStatus("指定ページの抽出に失敗しました")
-        onDone(false)
+        reportStatus("${count}ページを抽出PDFとして保存しました")
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        reportStatus("抽出できませんでした。元のPDFと保存先の空き容量をご確認ください")
       }
     }
   }
@@ -8241,7 +8264,12 @@ class EditorViewModel(
     updateSettingsInline { it.copy(penHapticsEnabled = next) }
   }
 
+  fun closeDock() {
+    _uiState.update { it.closeAllSidePanels() }
+  }
+
   private fun EditorUiState.closeAllSidePanels(): EditorUiState = copy(
+    showQuickAccessDrawer = false,
     showAiWorkspacePanel = false,
     showWikipediaSidebar = false,
     webSearchInitialQuery = null,
@@ -8349,14 +8377,23 @@ class EditorViewModel(
 
   fun toggleQuickAccessDrawer() {
     val opening = !_uiState.value.showQuickAccessDrawer
-    _uiState.update { it.copy(showQuickAccessDrawer = opening) }
+    _uiState.update { it.closeAllSidePanels().copy(showQuickAccessDrawer = opening) }
     if (opening) refreshSmartAccessBundle()
   }
 
+  private var quickAccessLoad: Job? = null
   fun refreshSmartAccessBundle() {
-    viewModelScope.launch {
-      val bundle = repository.collectSmartAccessBundle()
-      _uiState.update { it.copy(smartAccessBundle = bundle) }
+    quickAccessLoad?.cancel()
+    _uiState.update { it.copy(quickAccessFailed = false, smartAccessBundle = null) }
+    quickAccessLoad = viewModelScope.launch {
+      try {
+        val bundle = repository.collectSmartAccessBundle()
+        _uiState.update { it.copy(smartAccessBundle = bundle) }
+      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        _uiState.update { it.copy(quickAccessFailed = true) }
+      }
     }
   }
 
@@ -8688,15 +8725,27 @@ class EditorViewModel(
 
   fun insertVideoFrameImage(bitmap: Bitmap, timestampMs: Long, videoUri: String) {
     val pageId = _uiState.value.currentPage?.id ?: return
-    val copyBmp = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return
+    val aspect = (bitmap.height.toFloat() / bitmap.width.coerceAtLeast(1)).coerceIn(0.35f, 1.8f)
+    val copyBmp = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return reportStatus("画像をコピーできませんでした")
     viewModelScope.launch {
       val fileName = "vframe_${UUID.randomUUID()}.jpg"
-      val destFile = repository.resolveMediaFile(notebookId, fileName)
-      withContext(Dispatchers.IO) {
-        destFile.outputStream().use { out -> copyBmp.compress(Bitmap.CompressFormat.JPEG, 90, out) }
+      try {
+        withContext(Dispatchers.IO) {
+          val file = repository.resolveMediaFile(notebookId, fileName)
+          file.outputStream().use { out ->
+            if (!copyBmp.compress(Bitmap.CompressFormat.JPEG, 90, out)) throw java.io.IOException()
+          }
+        }
+      } catch (_: java.io.IOException) {
+        reportStatus("動画の画像を保存できません。空き容量を確認してください")
+        return@launch
+      } finally {
         copyBmp.recycle()
       }
-      val aspect = (bitmap.height.toFloat() / bitmap.width.toFloat().coerceAtLeast(1f)).coerceIn(0.35f, 1.8f)
+      if (_uiState.value.currentPage?.id != pageId) {
+        reportStatus("ページが変わったため貼り付けを中止しました")
+        return@launch
+      }
       val w = 320f
       val h = (w * aspect).coerceIn(120f, 540f)
       val img = ImageItem(
@@ -9301,27 +9350,37 @@ class EditorViewModel(
       reportStatus("清書対象の図形・フロー矢印が見つかりませんでした")
       return
     }
-    pushCurrentPageSnapshot()
     val combinedShapes = res.nodes + res.connectors
     val nextObjs = st.pageObjects.copy(shapes = combinedShapes, textBoxes = st.pageObjects.textBoxes + res.labels)
     updateAndPersistObjects(page.id, nextObjs)
     reportStatus("図解を清書しました（ノード ${res.nodes.size} / 接続矢印 ${res.connectors.size}）")
   }
 
-  fun exportEditableDiagramPptx(outputStream: OutputStream) {
+  fun exportEditableDiagramPptx(uri: android.net.Uri) {
     val st = _uiState.value
     val meta = st.meta ?: return
     val page = st.currentPage ?: return
     viewModelScope.launch {
-      com.mynote.app.data.DiagramBeautifierAndPptxExporter.exportEditableDiagramPptx(
-        title = "${meta.title} 図解",
-        shapes = st.pageObjects.shapes,
-        textBoxes = st.pageObjects.textBoxes,
-        pageWidthDp = page.totalWidthDp,
-        pageHeightDp = page.totalHeightDp,
-        outputStream = outputStream,
-      )
-      reportStatus("編集可能 PowerPoint 図形 (.pptx) を書き出しました")
+      try {
+        withContext(Dispatchers.IO) {
+          val stream = getApplication<Application>().contentResolver.openOutputStream(uri) ?: throw java.io.IOException()
+          stream.use { out ->
+            com.mynote.app.data.DiagramBeautifierAndPptxExporter.exportEditableDiagramPptx(
+              title = "${meta.title} 図解",
+              shapes = st.pageObjects.shapes,
+              textBoxes = st.pageObjects.textBoxes,
+              pageWidthDp = page.totalWidthDp,
+              pageHeightDp = page.totalHeightDp,
+              outputStream = out,
+            )
+          }
+        }
+        reportStatus("編集可能なPowerPoint図形を書き出しました")
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        reportStatus("PPTXを保存できませんでした。保存先と空き容量を確認してください")
+      }
     }
   }
 

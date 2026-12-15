@@ -149,7 +149,7 @@ fun AnnotationsSidebarPanel(
       it.previewText.contains(search.trim(), ignoreCase = true) }
   }
 
-  val compact = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 600
+
   @Composable
   fun content() {
     Surface(
@@ -158,7 +158,7 @@ fun AnnotationsSidebarPanel(
       tonalElevation = 6.dp,
       shadowElevation = 8.dp,
       border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-      modifier = if (compact) Modifier.fillMaxSize() else modifier.width(320.dp).fillMaxHeight(),
+      modifier = modifier.fillMaxSize(),
     ) {
       Column(
         modifier = Modifier
@@ -173,13 +173,11 @@ fun AnnotationsSidebarPanel(
           Icon(Icons.Filled.Bookmarks, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
           Spacer(Modifier.width(6.dp))
           Text("注釈一覧 (${entries.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-          if (singlePage != null) {
-            androidx.compose.material3.Button(onClick = { onJumpToPage(singlePage); onClose() }) {
-              Text("${singlePage + 1}ページを開く")
-            }
-          }
-          IconButton(onClick = onClose, modifier = Modifier.size(44.dp)) {
-            Icon(Icons.Filled.Close, contentDescription = "閉じる", modifier = Modifier.size(18.dp))
+          DockTools(onClose)
+        }
+        if (singlePage != null) {
+          androidx.compose.material3.Button(onClick = { onJumpToPage(singlePage); onClose() }) {
+            Text("${singlePage + 1}ページを開く")
           }
         }
 
@@ -223,7 +221,11 @@ fun AnnotationsSidebarPanel(
         if (busy) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
         if (incomplete) androidx.compose.material3.TextButton(onClick = { retry++ }) { Text("一部を読み込めませんでした。再試行") }
         if (entries.isEmpty() && !busy && !incomplete) {
-          Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+          Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxSize()) {
+            if (allRows.isNotEmpty()) androidx.compose.material3.TextButton(onClick = {
+              filter = AnnotationSidebarFilter.ALL
+              search = ""
+            }) { Text("絞り込みを解除") }
             Text(
               if (allRows.isEmpty()) "ハイライトや付箋を追加するとここに並びます。" else "該当する注釈がありません。検索条件を変えてください。",
               style = MaterialTheme.typography.bodySmall,
@@ -259,9 +261,5 @@ fun AnnotationsSidebarPanel(
       }
     }
   }
-  if (compact) {
-    com.mynote.app.ui.ActionDialog(onClose) { content() }
-  } else {
-    content()
-  }
+  content()
 }

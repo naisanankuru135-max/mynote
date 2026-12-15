@@ -549,7 +549,7 @@ fun PaperBackgroundStudioSheet(
                   onClick = { onToggleDecorClip(selectedDecor.id) },
                   label = { Text("用紙端で自動裁ち落とし") },
                 )
-                OutlinedButton(onClick = { onDeleteDecor(selectedDecor.id) }) { Text("削除") }
+                DeleteItem("背景素材", selectedDecor.id, "選択中の素材") { onDeleteDecor(selectedDecor.id) }
               }
             }
           }
@@ -614,9 +614,7 @@ fun PaperBackgroundStudioSheet(
                         OutlinedButton(onClick = { onInsertPresetPage(preset) }) { Text("次へ挿入") }
                       }
                     }
-                    IconButton(onClick = { onDeletePreset(preset.id) }) {
-                      Icon(Icons.Default.Delete, contentDescription = "マイ用紙を削除")
-                    }
+                    DeleteItem("マイ用紙", preset.id, preset.name) { onDeletePreset(preset.id) }
                   }
                 }
               }

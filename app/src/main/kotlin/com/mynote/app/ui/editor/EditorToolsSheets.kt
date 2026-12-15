@@ -428,11 +428,7 @@ fun LayerManagerSheet(
         .padding(horizontal = 20.dp, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
+      Column(Modifier.fillMaxWidth()) {
         Text(
           text = "レイヤー (${layers.size} / ${PageMeta.MAX_LAYERS})",
           style = MaterialTheme.typography.titleMedium,
@@ -490,21 +486,16 @@ fun LayerManagerSheet(
                 IconButton(onClick = { onToggleVisibility(layer.id) }) {
                   Icon(
                     imageVector = if (layer.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                    contentDescription = "表示切替",
+                    contentDescription = layer.name + if (layer.isVisible) "を隠す" else "を表示",
                   )
                 }
                 IconButton(onClick = { onToggleLock(layer.id) }) {
                   Icon(
                     imageVector = if (layer.isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
-                    contentDescription = "ロック切替",
+                    contentDescription = layer.name + if (layer.isLocked) "のロックを解除" else "をロック",
                   )
                 }
-                IconButton(
-                  onClick = { onDeleteLayer(layer.id) },
-                  enabled = layers.size > 1,
-                ) {
-                  Icon(Icons.Default.Delete, contentDescription = "レイヤー削除")
-                }
+                DeleteItem("レイヤー", layer.id, layer.name, layers.size > 1) { onDeleteLayer(layer.id) }
               }
               Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -529,7 +520,7 @@ fun LayerManagerSheet(
   }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun InsertAndPageToolsSheet(
   selectedShapeType: ShapeType,
@@ -663,8 +654,7 @@ fun InsertAndPageToolsSheet(
       }
 
       Text("CSV表スタンプ（時間割・単語表・比較表）", style = MaterialTheme.typography.labelLarge)
-      Row(
-        modifier = Modifier.horizontalScroll(rememberScrollState()),
+      FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         (AssetGalleryCatalog.BUILTIN_CSV_TABLE_STAMPS + customCsvStamps).forEach { stamp ->
@@ -680,8 +670,7 @@ fun InsertAndPageToolsSheet(
       }
 
       Text("背景デコ・学習枠スタンプを背景レイヤーへ配置", style = MaterialTheme.typography.labelLarge)
-      Row(
-        modifier = Modifier.horizontalScroll(rememberScrollState()),
+      FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         AssetGalleryCatalog.LEARNING_STICKER_PRESETS.forEach { preset ->
@@ -698,8 +687,7 @@ fun InsertAndPageToolsSheet(
 
       // Shape picker
       Text("図形ツール種別", style = MaterialTheme.typography.labelLarge)
-      Row(
-        modifier = Modifier.horizontalScroll(rememberScrollState()),
+      FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         ShapeType.entries.filter { it != ShapeType.POLYGON }.forEach { type ->
@@ -732,7 +720,7 @@ fun InsertAndPageToolsSheet(
         }) { Text("余白を適用") }
       }
 
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilledTonalButton(onClick = { onAutoTrimPdf(false) }) { Text("1ページ自動トリム", style = MaterialTheme.typography.labelSmall) }
         FilledTonalButton(onClick = { onAutoTrimPdf(true) }) { Text("全ページ一括トリム", style = MaterialTheme.typography.labelSmall) }
         FilledTonalButton(onClick = onExpandSideMargin) { Text("右メモ余白+220dp", style = MaterialTheme.typography.labelSmall) }
@@ -744,18 +732,18 @@ fun InsertAndPageToolsSheet(
 
       HorizontalDivider()
       Text("PDF高度読解 ＆ 学習・ページ管理", style = MaterialTheme.typography.labelLarge)
-      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         FilledTonalButton(onClick = { onDismiss(); onOpenFreeMediaSheet() }) { Text("フリー画像/GIF検索", style = MaterialTheme.typography.labelSmall) }
         FilledTonalButton(onClick = { onDismiss(); onOpenImmersiveReader() }) { Text("TTS読み上げ", style = MaterialTheme.typography.labelSmall) }
         FilledTonalButton(onClick = { onDismiss(); onLaunchInteractiveQuiz() }) { Text("4択クイズ作成", style = MaterialTheme.typography.labelSmall) }
         FilledTonalButton(onClick = onToggleHideAllAnnotations) { Text(if (hideAllAnnotations) "注釈を表示" else "注釈を一時非表示", style = MaterialTheme.typography.labelSmall) }
       }
-      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedButton(onClick = { onTranslatePdfPage(false) }) { Text("現在ページ対訳", style = MaterialTheme.typography.labelSmall) }
         OutlinedButton(onClick = { onTranslatePdfPage(true) }) { Text("全PDF一括翻訳", style = MaterialTheme.typography.labelSmall) }
         OutlinedButton(onClick = onToggleTranslationOverlay) { Text(if (showTranslationOverlay) "原文表示へ" else "訳文表示へ", style = MaterialTheme.typography.labelSmall) }
       }
-      Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+      FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedButton(onClick = onImportPdfAnnotations) { Text("他PDF注釈取込", style = MaterialTheme.typography.labelSmall) }
         OutlinedButton(onClick = onMergePdf) { Text("PDF結合", style = MaterialTheme.typography.labelSmall) }
         OutlinedButton(onClick = onTogglePageOrientation) { Text("縦横切替", style = MaterialTheme.typography.labelSmall) }
@@ -806,9 +794,7 @@ fun InsertAndPageToolsSheet(
               else -> "[P.${bm.pageIndex + 1}]"
             }
             Text("${bm.label} $tag", modifier = Modifier.weight(1f))
-            IconButton(onClick = { onDeleteBookmark(bm.id) }, modifier = Modifier.size(28.dp)) {
-              Icon(Icons.Default.Delete, contentDescription = "削除", modifier = Modifier.size(16.dp))
-            }
+            DeleteItem("しおり", bm.id, bm.label) { onDeleteBookmark(bm.id) }
           }
         }
       }
@@ -965,7 +951,8 @@ fun AudioAndAiSheet(
           onClick = onToggleSilenceSkip,
           label = { Text("無音スキップ", style = MaterialTheme.typography.labelSmall) },
         )
-        if (clips.isNotEmpty()) {
+        if (clips.isEmpty() && !audioState.isRecording) Text("録音を開始するか、「音声を取り込む」でファイルを追加できます。")
+      if (clips.isNotEmpty()) {
           OutlinedButton(onClick = onExportAllAudioZip) { Text("全録音ZIP出力", style = MaterialTheme.typography.labelSmall) }
         }
       }
@@ -1011,6 +998,7 @@ fun AudioAndAiSheet(
         }
       }
 
+      if (clips.isEmpty() && !audioState.isRecording) Text("録音を開始するか、「音声を取り込む」でファイルを追加できます。")
       if (clips.isNotEmpty()) {
         Text("録音一覧 (${clips.size})", style = MaterialTheme.typography.labelLarge)
         clips.forEach { clip ->
@@ -1020,7 +1008,7 @@ fun AudioAndAiSheet(
           ) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
               Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { onPlayClip(clip) }, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = { onPlayClip(clip) }) {
                   Icon(Icons.Default.PlayArrow, contentDescription = "再生")
                 }
                 Column(modifier = Modifier.weight(1f)) {
@@ -1035,9 +1023,7 @@ fun AudioAndAiSheet(
                   Spacer(Modifier.width(4.dp))
                   Text("オフライン文字起こし")
                 }
-                IconButton(onClick = { onDeleteClip(clip.id) }, modifier = Modifier.size(30.dp)) {
-                  Icon(Icons.Default.Delete, contentDescription = "削除", modifier = Modifier.size(16.dp))
-                }
+                DeleteItem("録音", clip.id, clip.title) { onDeleteClip(clip.id) }
               }
               if (isTranscribingAudio && transcribingClipId == clip.id) {
                 LinearProgressIndicator(
@@ -1427,30 +1413,12 @@ fun ExportSheet(
     ) {
       Text("書き出し ＆ バックアップ", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
-      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("ページ背景・PDF元データを含める", modifier = Modifier.weight(1f))
-        Switch(checked = includeBg, onCheckedChange = { includeBg = it })
-      }
-      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("罫線・方眼テンプレを含める", modifier = Modifier.weight(1f))
-        Switch(checked = includeTemplateLines, onCheckedChange = { includeTemplateLines = it })
-      }
-      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("背景デコ・透かしを含める", modifier = Modifier.weight(1f))
-        Switch(checked = includeDecors, onCheckedChange = { includeDecors = it })
-      }
-      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("暗記テープ（隠した状態）を含める", modifier = Modifier.weight(1f))
-        Switch(checked = includeTapes, onCheckedChange = { includeTapes = it })
-      }
-      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("蛍光ペンを含める", modifier = Modifier.weight(1f))
-        Switch(checked = includeHighlighters, onCheckedChange = { includeHighlighters = it })
-      }
-      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("白・明色ペンを白紙印刷時に自動黒反転", modifier = Modifier.weight(1f))
-        Switch(checked = autoInvertWhiteInk, onCheckedChange = { autoInvertWhiteInk = it })
-      }
+      SettingSwitch("ページ背景・PDF元データを含める", includeBg) { includeBg = !includeBg }
+      SettingSwitch("罫線・方眼テンプレを含める", includeTemplateLines) { includeTemplateLines = !includeTemplateLines }
+      SettingSwitch("背景デコ・透かしを含める", includeDecors) { includeDecors = !includeDecors }
+      SettingSwitch("暗記テープ（隠した状態）を含める", includeTapes) { includeTapes = !includeTapes }
+      SettingSwitch("蛍光ペンを含める", includeHighlighters) { includeHighlighters = !includeHighlighters }
+      SettingSwitch("白・明色ペンを白紙印刷時に自動黒反転", autoInvertWhiteInk) { autoInvertWhiteInk = !autoInvertWhiteInk }
 
       if (layers.size > 1) {
         Text("出力するレイヤー", style = MaterialTheme.typography.labelLarge)
@@ -1981,4 +1949,21 @@ private fun formatSeconds(sec: Int): String {
   val m = sec / 60
   val s = sec % 60
   return "%02d:%02d".format(m, s)
+}
+
+@Composable
+internal fun DeleteItem(kind: String, id: String, name: String, enabled: Boolean = true, delete: () -> Unit) {
+  var confirming by remember(id) { mutableStateOf(false) }
+  IconButton(enabled = enabled, onClick = { confirming = true }) {
+    Icon(Icons.Default.Delete, contentDescription = "$kind「$name」を削除")
+  }
+  if (confirming && enabled) AlertDialog(
+    onDismissRequest = { confirming = false },
+    title = { Text("${kind}を削除しますか？") },
+    text = { Text(name) },
+    dismissButton = { TextButton(onClick = { confirming = false }) { Text("キャンセル") } },
+    confirmButton = { TextButton(onClick = { confirming = false; delete() }) {
+      Text("削除する", color = MaterialTheme.colorScheme.error)
+    } },
+  )
 }

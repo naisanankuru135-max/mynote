@@ -350,14 +350,17 @@ fun CadScaleCalibrationDialog(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           OutlinedTextField(
             value = knownInput,
+            isError = knownInput.toFloatOrNull()?.let { it.isFinite() && it > 0f } != true,
+            supportingText = { Text("0より大きい数値") },
             onValueChange = { knownInput = it },
             label = { Text("既知の長さ (${selectedUnit.symbol})") },
             singleLine = true,
             modifier = Modifier.weight(1f),
           )
           FilledTonalButton(
+            enabled = knownInput.toFloatOrNull()?.let { it.isFinite() && it > 0f } == true,
             onClick = {
-              val realVal = knownInput.toFloatOrNull() ?: 5f
+              val realVal = knownInput.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f } ?: return@FilledTonalButton
               val span = lastDrawnSpanDp ?: 200f
               val cal = CadMeasurementEngine.calibrateFromKnownSegment(
                 Offset.Zero,
@@ -497,7 +500,7 @@ fun InfiniteTilingAndAnkiDialog(
     onDismissRequest = onDismiss,
     title = { Text("A4タイルPDF分割 ＆ Anki (.apkg) 書出し") },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("無限キャンバス上に印刷・PDF分割用の用紙境界ガイドを表示し、空白タイルを除いて複数ページPDFへ自動分割できます。", style = MaterialTheme.typography.bodySmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
           InfiniteTileSize.entries.forEach { ts ->

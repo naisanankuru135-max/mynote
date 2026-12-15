@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -119,8 +120,12 @@ fun FunctionGraphPlotterDialog(
           return@Button
         }
         val parts = xRangeText.split("..")
-        val xMin = parts.getOrNull(0)?.trim()?.toDoubleOrNull() ?: -8.0
-        val xMax = parts.getOrNull(1)?.trim()?.toDoubleOrNull()?.coerceAtLeast(xMin + 1.0) ?: 8.0
+        val xMin = parts.getOrNull(0)?.trim()?.toDoubleOrNull()
+        val xMax = parts.getOrNull(1)?.trim()?.toDoubleOrNull()
+        if (parts.size != 2 || xMin == null || xMax == null || !(xMax - xMin).isFinite() || xMin >= xMax) {
+          previewError = "小さい値から順に入力してください（例 -6..6）"
+          return@Button
+        }
         val bmp = MathGraphHelper.renderGraphBitmap(eqs, xMin = xMin, xMax = xMax, yMin = -6.0, yMax = 6.0)
         onInsertGraphBitmap(bmp, eqs.joinToString("; "))
         onDismiss()
@@ -166,7 +171,7 @@ fun PdfFormAndSignatureDialog(
               FilledTonalButton(onClick = { onInsertSignatureSvg(sig.svgContent); onDismiss() }, modifier = Modifier.weight(1f)) {
                 Text("✍ ${sig.name} を貼付")
               }
-              TextButton(onClick = { onDeleteSignature(sig.id) }) { Text("削除") }
+              DeleteItem("署名", sig.id, sig.name) { onDeleteSignature(sig.id) }
             }
           }
         }
@@ -262,6 +267,20 @@ fun VersionHistoryDialog(
   onDismiss: () -> Unit,
 ) {
   val dateFmt = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()) }
+  var pending by remember { mutableStateOf<String?>(null) }
+  var restore by remember { mutableStateOf(false) }
+  snapshots.firstOrNull { it.id == pending }?.let { snap ->
+    AlertDialog(onDismissRequest = { pending = null },
+      title = { Text(if (restore) "この時点に戻しますか？" else "この保存履歴を削除しますか？") },
+      text = { Text(snap.label + "　" + dateFmt.format(Date(snap.createdAtMs)) +
+        if (restore) "\n現在の内容が置き換わります。残す場合は先に保存してください。" else "\n削除した履歴は元に戻せません。") },
+      confirmButton = { TextButton(onClick = {
+        pending = null
+        if (restore) { onRestoreSnapshot(snap.id); onDismiss() } else onDeleteSnapshot(snap.id)
+      }) { Text(if (restore) "復元する" else "削除する") } },
+      dismissButton = { TextButton(onClick = { pending = null }) { Text("キャンセル") } })
+    return
+  }
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text("🕰 バージョン履歴（タイムマシン復元）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
@@ -280,8 +299,8 @@ fun VersionHistoryDialog(
                 Text(snap.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                 Text("${dateFmt.format(Date(snap.createdAtMs))}  •  ${snap.pageCount}P / ストローク ${snap.strokeCount}本", style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                  FilledTonalButton(onClick = { onRestoreSnapshot(snap.id); onDismiss() }) { Text("この時点へ復元") }
-                  TextButton(onClick = { onDeleteSnapshot(snap.id) }) { Text("削除") }
+                  FilledTonalButton(onClick = { restore = true; pending = snap.id }) { Text("この時点へ復元") }
+                  TextButton(onClick = { restore = false; pending = snap.id }) { Text("削除") }
                 }
               }
             }
@@ -389,22 +408,31 @@ fun InternalLinkPickerDialog(
     title = { Text("🔗 双方向内部リンク", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
-        Text("遷移先ノート（未選択時は同一ノート内ジャンプ）", style = MaterialTheme.typography.labelSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-          FilterChip(selected = targetNbId == null, onClick = { targetNbId = null }, label = { Text("このノート内") })
-          allNotebooks.filter { it.id != currentNotebookId }.take(10).forEach { nb ->
-            FilterChip(selected = targetNbId == nb.id, onClick = { targetNbId = nb.id }, label = { Text(nb.title.take(14)) })
+        var query by remember { mutableStateOf("") }
+        val available = allNotebooks.filter { it.id != currentNotebookId && !it.isLocked }
+        val matches = available.filter { it.title.contains(query.trim(), true) }
+        val selected = available.firstOrNull { it.id == targetNbId }
+        val total = if (targetNbId == null) currentPageCount else selected?.pageIds?.size ?: 0
+        val number = pageNumText.trim().toIntOrNull()
+        Text("リンク先　" + (selected?.title ?: "このノート"))
+        if (available.isNotEmpty()) {
+          OutlinedTextField(query, { query = it }, label = { Text("別のノートを検索") }, singleLine = true)
+          if (matches.isEmpty()) Text("一致するノートがありません")
+          androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 160.dp)) {
+            item { FilterChip(selected = targetNbId == null, onClick = { targetNbId = null }, label = { Text("このノート内") }) }
+            items(matches.size) { i ->
+              val nb = matches[i]
+              FilterChip(selected = targetNbId == nb.id, onClick = { targetNbId = nb.id }, label = { Text(nb.title) })
+            }
           }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          OutlinedTextField(value = pageNumText, onValueChange = { pageNumText = it }, label = { Text("ページ番号") }, singleLine = true, modifier = Modifier.width(110.dp))
-          OutlinedTextField(value = labelText, onValueChange = { labelText = it }, label = { Text("リンク表示名") }, singleLine = true, modifier = Modifier.weight(1f))
-        }
-        Button(
+        OutlinedTextField(value = pageNumText, onValueChange = { pageNumText = it },
+          label = { Text("ページ番号（全${total}ページ）") }, singleLine = true,
+          isError = number == null || number !in 1..total, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = labelText, onValueChange = { labelText = it }, label = { Text("リンク表示名（任意）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Button(enabled = number != null && number in 1..total,
           onClick = {
-            val idx = ((pageNumText.toIntOrNull() ?: 1) - 1).coerceAtLeast(0)
-            val maxIdx = if (targetNbId == null) (currentPageCount - 1).coerceAtLeast(0) else idx
-            val finalIdx = idx.coerceAtMost(maxIdx)
+            val finalIdx = (number ?: return@Button) - 1
             val nbTitle = allNotebooks.firstOrNull { it.id == targetNbId }?.title ?: "このノート"
             val lbl = labelText.ifBlank { if (targetNbId == null) "P.${finalIdx + 1}へ" else "$nbTitle P.${finalIdx + 1}" }
             onCreateLink(lbl, targetNbId, finalIdx, nbTitle)
@@ -421,7 +449,7 @@ fun InternalLinkPickerDialog(
               FilledTonalButton(onClick = { onJumpLink(link); onDismiss() }, modifier = Modifier.weight(1f)) {
                 Text("↗ ${link.label}")
               }
-              TextButton(onClick = { onDeleteLink(link.id) }) { Text("削除") }
+              DeleteItem("リンク", link.id, link.label) { onDeleteLink(link.id) }
             }
           }
         }
@@ -434,6 +462,7 @@ fun InternalLinkPickerDialog(
 /**
  * G-40: Google Calendar & Outlook Bidirectional Planner Integration dialog.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CalendarSyncDialog(
   hasPermission: Boolean,
@@ -464,17 +493,18 @@ fun CalendarSyncDialog(
           if (calendars.isEmpty()) {
             Text("端末に同期済みカレンダーが見つかりません。", style = MaterialTheme.typography.bodySmall)
           } else {
-            Text("連携カレンダー:", style = MaterialTheme.typography.labelSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            Text("予定の登録先", style = MaterialTheme.typography.labelSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
               calendars.forEach { cal ->
                 FilterChip(
                   selected = selectedCalId == cal.id,
                   onClick = { selectedCalId = cal.id },
-                  label = { Text("${cal.displayName.take(14)} (${cal.providerLabel})") },
+                  label = { Text("${cal.displayName} (${cal.providerLabel})") },
                 )
               }
             }
           }
+          if (todayEvents.isEmpty()) Text("今日の予定はありません。下から新しい予定を登録できます。")
           Text("本日の予定 (${todayEvents.size}件)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
           Button(
             enabled = todayEvents.isNotEmpty(),

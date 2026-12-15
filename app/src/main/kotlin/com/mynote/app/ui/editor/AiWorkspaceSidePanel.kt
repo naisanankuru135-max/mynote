@@ -107,10 +107,12 @@ fun AiWorkspaceSidePanel(
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  var panelWidthDp by remember { mutableFloatStateOf(352f) }
-  val density = LocalDensity.current.density
-  var apiPrompt by remember(liveSpeechTranscript) {
+
+  var apiPrompt by remember {
     mutableStateOf(if (isSpeechListening && liveSpeechTranscript.isNotBlank()) liveSpeechTranscript else "")
+  }
+  androidx.compose.runtime.LaunchedEffect(liveSpeechTranscript) {
+    if (isSpeechListening && liveSpeechTranscript.isNotBlank()) apiPrompt = liveSpeechTranscript
   }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
   val tabWebViews = remember { mutableMapOf<AiWorkspaceTab, WebView>() }
@@ -136,32 +138,9 @@ fun AiWorkspaceSidePanel(
     shadowElevation = 10.dp,
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     modifier = modifier
-      .width(panelWidthDp.coerceIn(280f, 560f).dp)
-      .fillMaxHeight(),
+      .fillMaxSize(),
   ) {
     Row(modifier = Modifier.fillMaxSize()) {
-      // Left resize drag handle
-      Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-          .width(12.dp)
-          .fillMaxHeight()
-          .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-          .pointerInput(Unit) {
-            detectHorizontalDragGestures { change, dragAmount ->
-              change.consume()
-              panelWidthDp = (panelWidthDp - dragAmount / density).coerceIn(280f, 560f)
-            }
-          },
-      ) {
-        Box(
-          modifier = Modifier
-            .width(3.dp)
-            .height(36.dp)
-            .background(MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(2.dp)),
-        )
-      }
-
       Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
         // Header + 4-tab bar
         Row(
@@ -173,12 +152,10 @@ fun AiWorkspaceSidePanel(
           Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
           Spacer(Modifier.width(6.dp))
           Text("AI ワークスペース", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-          IconButton(onClick = onCopyLassoForBrowserAi, modifier = Modifier.size(30.dp)) {
+          IconButton(onClick = onCopyLassoForBrowserAi) {
             Icon(Icons.Filled.ContentCopy, contentDescription = "なげなわ画像をコピー", modifier = Modifier.size(16.dp))
           }
-          IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
-            Icon(Icons.Filled.Close, contentDescription = "閉じる", modifier = Modifier.size(18.dp))
-          }
+          DockTools(onClose)
         }
 
         PrimaryScrollableTabRow(

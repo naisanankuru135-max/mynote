@@ -1,0 +1,268 @@
+package com.mynote.app.ui.editor
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import com.mynote.app.ui.PanelAction
+import com.mynote.app.ui.filterActions
+import kotlin.math.roundToInt
+
+internal data class FeatureGuide(val description: String, val aliases: String = "")
+
+internal val featureGuides = mapOf(
+  "ノート内検索・置換" to FeatureGuide("このノートの文字を探して置き換える", "検索 置換 find"),
+  "集中モード" to FeatureGuide("ツールを隠してページを広く使う", "全画面"),
+  "タイトル・タグ" to FeatureGuide("ノートの名前と分類を変更"),
+  "ペン・指・ページ表示" to FeatureGuide("消しゴムの種類、指の動作、ページの並べ方", "部分消し 蛍光ペン スライス 見開き"),
+  "ツールバー・操作設定" to FeatureGuide("縦向きと横向きの位置、外観、片手操作"),
+  "用紙・質感" to FeatureGuide("このページや標準の罫線と紙の質感を選ぶ", "方眼 白紙"),
+  "スタンプ・貼り付け" to FeatureGuide("登録した図形やコピー履歴を再利用"),
+  "利き手・画面表示" to FeatureGuide("左利き、ページ送り、ズームボタンを調整"),
+  "感度・温色・音量" to FeatureGuide("塗りつぶし消去や画面の色、環境音を調整"),
+  "ペンのボタン割り当て" to FeatureGuide("ペンのボタンや2回タップの動作を選ぶ"),
+  "注釈一覧" to FeatureGuide("書き込みを絞り込んで該当ページへ移動", "ハイライト コメント"),
+  "2ノート分割表示" to FeatureGuide("もう一冊を選んで並べて見る", "二画面 分割"),
+  "クイックアクセス" to FeatureGuide("しおり、未完了の項目、画像、録音を探す", "todo 写真 ブックマーク"),
+  "拡大鏡" to FeatureGuide("細かい文字を拡大して書く", "ズーム"),
+  "90°回転" to FeatureGuide("今のページの向きを変える", "向き"),
+  "画像・SVG挿入" to FeatureGuide("端末から写真やイラストを追加", "jpg png"),
+  "書類スキャン" to FeatureGuide("カメラで紙の資料を取り込む", "撮影"),
+  "整列・均等配置" to FeatureGuide("複数の図形や画像の端や間隔をそろえる", "中央揃え"),
+  "定規を表示" to FeatureGuide("直線を引くためのガイドを切り替える", "ものさし"),
+  "多角形を挿入" to FeatureGuide("ページに三角形を追加", "図形"),
+  "PDFページ抽出" to FeatureGuide("ページ番号を指定して別のPDFに保存", "切り出し"),
+  "電卓" to FeatureGuide("ノートを見ながら計算する", "計算機"),
+  "Google検索・ミニブラウザ" to FeatureGuide("Webを調べてリンクや画面を貼り付ける", "ウェブ インターネット"),
+  "音声を取り込む" to FeatureGuide("端末にある音声ファイルを追加", "音楽"),
+  "テープ一括開閉" to FeatureGuide("暗記テープの答えをまとめて隠す・見せる", "マスク"),
+  "表紙を編集" to FeatureGuide("ノートの表紙を変更"),
+  "タイムラプス" to FeatureGuide("書いた過程を動画にする", "動画 mp4"),
+  "外部発表ミラー" to FeatureGuide("外部画面への発表表示を切り替える", "プレゼン 投影"),
+  "Gemini AIスタジオ" to FeatureGuide("Geminiでノートの学習を支援"),
+  "AIサイドパネル" to FeatureGuide("ノートの横でAIに相談", "チャット"),
+  "関数グラフ" to FeatureGuide("式と範囲を指定してグラフを描く", "数学"),
+  "PDFフォーム・署名" to FeatureGuide("入力欄やサインを追加", "記入"),
+  "バージョン履歴" to FeatureGuide("今の状態を保存し、以前の版から復元", "スナップショット バックアップ"),
+  "全ノート検索・LaTeX" to FeatureGuide("ノートを横断して探す・数式を作る", "横断検索"),
+  "内部リンク" to FeatureGuide("別のページへ移動するリンクを挿入", "ジャンプ"),
+  "動画講義学習" to FeatureGuide("講義の映像を見ながら学ぶ", "ビデオ"),
+  "筆順インク再生" to FeatureGuide("書いた順に手書きを再生・停止", "リプレイ"),
+  "カレンダー連携" to FeatureGuide("予定とノートを結び付ける", "日程"),
+  "AIスタジオ・プロ書出し" to FeatureGuide("AIで資料作成や書き出しを支援", "エクスポート"),
+  "カスタムブラシ" to FeatureGuide("自分用のペンの描き味を調整"),
+  "CAD実寸縮尺" to FeatureGuide("既知の長さをもとに図面の縮尺を設定", "計測"),
+  "STEM数式・化学・単位" to FeatureGuide("数式を解く・化学や単位の計算をする", "換算"),
+  "図解清書・PPTX図形" to FeatureGuide("図形を整える・PowerPointに書き出す", "スライド"),
+  "A4タイルPDF・Anki(.apkg)" to FeatureGuide("分割印刷用のPDFや暗記カードを作る", "単語帳"),
+  "共同編集・ミラー・PC連携" to FeatureGuide("他の端末との共有や画面表示を設定", "パソコン"),
+  "Wikipedia事典" to FeatureGuide("用語を調べて記事の概要を読む", "百科 ウィキペディア 辞書"),
+  "E-Ink高コントラスト" to FeatureGuide("電子ペーパー向けに表示を切り替える", "eink"),
+  "挿入・余白・表" to FeatureGuide("ページに余白や表などを追加", "挿入"),
+  "元に戻す" to FeatureGuide("直前の編集を取り消す", "undo"),
+  "やり直し" to FeatureGuide("取り消した編集をもう一度適用", "redo"),
+  "レイヤー" to FeatureGuide("表示・ロック・不透明度を調整", "層"),
+  "ページ一覧・目次・しおり" to FeatureGuide("ページを探す・並べ替える", "ブックマーク"),
+  "閲覧モード" to FeatureGuide("誤って書き込まずに読む", "読み取り"),
+  "ジャンプ元へ戻る" to FeatureGuide("移動する前のページに戻る"),
+  "ジャンプ先へ進む" to FeatureGuide("戻る前に見ていたページへ移動"),
+  "スマート反転" to FeatureGuide("明暗を反転して読む", "ダーク"),
+  "用紙と背景の編集" to FeatureGuide("用紙のデザインや背景色を調整"),
+  "背景画像を追加" to FeatureGuide("写真やイラストをページの背景にする"),
+  "書き出し" to FeatureGuide("保存や共有に使うファイル形式を選ぶ", "pdf エクスポート"),
+  "録音を開始" to FeatureGuide("マイクで授業や会議の音声を記録・停止", "ボイスレコーダー"),
+  "音声同期・AIページ分析" to FeatureGuide("録音をページと一緒に振り返る", "再生"),
+  "集中タイマー・環境音" to FeatureGuide("作業と休憩の時間を区切る", "ポモドーロ"),
+  "マインドマップ" to FeatureGuide("考えを枝分かれさせて整理する", "思考 地図"),
+  "暗記メモ" to FeatureGuide("小さなメモを開いて復習する", "付箋"),
+  "リアルタイム文字起こし・AI要約" to FeatureGuide("話した内容を文字で確認する", "字幕"),
+  "目に優しい温色フィルタ" to FeatureGuide("画面を暖かい色に切り替える", "アイケア"),
+  "行を追う読書定規" to FeatureGuide("読みたい行にガイドを表示", "リーディング"),
+  "分度器" to FeatureGuide("角度を確認する道具を表示", "角度"),
+  "コンパス" to FeatureGuide("円を描く道具を表示", "作図"),
+)
+
+internal fun featureKey(label: String): String = when (label) {
+  "定規を隠す" -> "定規を表示"
+  "発表ミラー終了" -> "外部発表ミラー"
+  "インク再生停止" -> "筆順インク再生"
+  "E-Inkモード解除" -> "E-Ink高コントラスト"
+  "録音を停止" -> "録音を開始"
+  "スマート反転を解除" -> "スマート反転"
+  else -> label.substringBefore("（")
+}
+
+private fun EditorUiState.enabledFeature(key: String): Boolean? = when (key) {
+  "注釈一覧" -> showAnnotationsSidebar
+  "AIサイドパネル" -> showAiWorkspacePanel
+  "クイックアクセス" -> showQuickAccessDrawer
+  "マインドマップ" -> showMindMapPanel
+  "閲覧モード" -> isReadingMode
+  "集中モード" -> isFocusMode
+  "拡大鏡" -> isZoomBoxVisible
+  "コンパス" -> isCompassVisible
+  "分度器" -> isProtractorVisible
+  "電卓" -> showCalculatorOverlay
+  "行を追う読書定規" -> settings.readingRulerEnabled
+  "目に優しい温色フィルタ" -> settings.eyeCareFilterEnabled
+  "暗記メモ" -> showPopupMiniNote
+  "集中タイマー・環境音" -> pomodoro.isVisible
+  "リアルタイム文字起こし・AI要約" -> showLiveCaptionPanel
+  else -> null
+}
+
+private fun EditorUiState.actionHint(key: String): String? = when (key) {
+  "90°回転" -> "現在 ${currentPage?.rotationDegrees ?: 0}°　タップで90°回転"
+  "表紙を編集" -> if (pages.any { it.isCoverPage }) "先頭の表紙を開いて編集" else "ノートの先頭に表紙を追加"
+  "タイトル・タグ" -> meta?.let { "${it.title}　タグ${it.tags.size}件" }
+  "ペン・指・ページ表示" -> "消しゴムは${eraserMode.displayName}、指は${settings.fingerTouchMode.displayName}"
+  "ツールバー・操作設定" -> "${settings.toolbarSkin.displayName}　位置と片手操作を設定"
+  "レイヤー" -> activeLayer?.let { "編集中　${it.name}　表示・ロック・不透明度を調整" }
+  "ページ一覧・目次・しおり" -> "全${pages.size}ページの${currentPageIndex + 1}ページ目　移動と並べ替え"
+  "ジャンプ元へ戻る" -> "移動前のページに戻る（残り${jumpBackStack.size}件）"
+  "ジャンプ先へ進む" -> "次の移動先へ進む（残り${jumpForwardStack.size}件）"
+  "PDFページ抽出" -> currentPage?.pdfPageIndex?.let { "元PDFの${it + 1}ページ目です。範囲を指定して保存" } ?: "PDFのページで開くと元の資料を切り出せます"
+  "テープ一括開閉" -> when {
+    pageObjects.tapes.isEmpty() -> "このページには暗記テープがありません"
+    pageObjects.tapes.any { !it.isRevealed } -> "暗記テープをすべて開く（${pageObjects.tapes.size}件）"
+    else -> "暗記テープをすべて隠す（${pageObjects.tapes.size}件）"
+  }
+  "図解清書・PPTX図形" -> "図形${pageObjects.shapes.size}件　清書またはPowerPoint出力"
+  "タイムラプス", "筆順インク再生" -> if (!inkReplayActive && layerStrokes.values.all { it.isEmpty() }) "手書きのあるページで使えます" else null
+  "録音を開始" -> if (audioState.isRecording) "録音中　タップで停止" else null
+  else -> null
+}
+
+internal fun PanelAction.withGuide(): PanelAction {
+  val key = featureKey(label)
+  val guide = featureGuides[key] ?: return this
+  return copy(keywords = "$keywords $key ${guide.description} ${guide.aliases}")
+}
+
+@Composable
+internal fun EditorDirectory(
+  actions: List<PanelAction>, state: EditorUiState,
+  group: String, setGroup: (String) -> Unit, query: String, setQuery: (String) -> Unit,
+  scroll: LazyListState, dismiss: () -> Unit,
+) {
+  val context = LocalContext.current
+  val prefs = remember(context) { context.getSharedPreferences("editor_workspace", 0) }
+  var pins by remember { mutableStateOf(prefs.getStringSet("pins", null)?.toSet()) }
+  val focus = LocalFocusManager.current
+  val groups = actions.groupBy { it.group }
+  val searching = query.isNotBlank()
+  val home = !searching && group.isEmpty()
+  val visible = when {
+    searching -> filterActions(actions.map { it.withGuide() }, query)
+    home -> actions.filter { pins?.contains(featureKey(it.label)) ?: it.featured }
+    group == "すべて" -> actions
+    else -> groups[group].orEmpty()
+  }
+  var categories by remember { mutableStateOf(false) }
+  fun search(value: String) {
+    scroll.requestScrollToItem(0)
+    setQuery(value)
+  }
+  fun navigate(name: String) {
+    focus.clearFocus()
+    scroll.requestScrollToItem(0)
+    setGroup(name)
+  }
+  Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (!home) IconButton(onClick = { if (searching) search("") else navigate("") }) {
+      Icon(Icons.AutoMirrored.Filled.ArrowBack, "戻る")
+    }
+    Text(if (searching) "検索結果（${visible.size}）" else group.ifEmpty { "機能と設定" },
+      Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleLarge)
+    IconButton(onClick = dismiss) { Icon(Icons.Default.Close, "閉じる") }
+  }
+  OutlinedTextField(query, { search(it) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    singleLine = true, label = { Text("全機能を検索") }, placeholder = { Text("例　消しゴム、録音、PDF") },
+    leadingIcon = { Icon(Icons.Default.Search, null) },
+    trailingIcon = {
+      if (query.isNotEmpty()) IconButton(onClick = { search("") }) { Icon(Icons.Default.Clear, "検索をクリア") }
+    },
+    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { focus.clearFocus() }))
+  LazyColumn(state = scroll, modifier = Modifier.fillMaxWidth().imePadding(), contentPadding = PaddingValues(vertical = 8.dp)) {
+    if (home) item {
+      Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("お気に入り", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        Box {
+          TextButton(onClick = { categories = true }) { Text("分類 ▾") }
+          DropdownMenu(expanded = categories, onDismissRequest = { categories = false }) {
+            groups.forEach { (name, entries) ->
+              DropdownMenuItem(text = { Text("${name}（${entries.size}）") }, onClick = {
+                categories = false
+                navigate(name)
+              })
+            }
+          }
+        }
+        TextButton(onClick = { navigate("すべて") }) { Text("すべて（${actions.size}）") }
+      }
+    }
+    if (visible.isEmpty()) item {
+      Text(if (home) "☆ を押すとここに固定できます" else "該当する機能がありません。短い言葉でも検索できます。", Modifier.padding(16.dp))
+      if (!home) TextButton(onClick = { search(""); navigate("すべて") }) { Text("すべての機能を見る") }
+    }
+    items(visible, key = { featureKey(it.label) }) { action ->
+      val key = featureKey(action.label)
+      val pinned = pins?.contains(key) ?: action.featured
+      val status = state.enabledFeature(key)
+      ListItem(
+        modifier = Modifier.clickable { focus.clearFocus(); action.run() },
+        headlineContent = { Text(action.label) },
+        supportingContent = { Text(state.actionHint(key) ?: featureGuides[key]?.description ?: action.group) },
+        overlineContent = if (status != null || searching || group == "すべて") {
+          { Text(action.group + when (status) { true -> "　オン"; false -> "　オフ"; null -> "" }, color = MaterialTheme.colorScheme.primary) }
+        } else null,
+        trailingContent = {
+          IconToggleButton(checked = pinned, onCheckedChange = { checked ->
+            val current = pins ?: actions.filter { it.featured }.map { featureKey(it.label) }.toSet()
+            val next = if (checked) current + key else current - key
+            pins = next
+            prefs.edit().putStringSet("pins", next).apply()
+          }) {
+            Icon(if (pinned) Icons.Default.Star else Icons.Default.StarBorder,
+              action.label + if (pinned) "をお気に入りから外す" else "をお気に入りに追加")
+          }
+        })
+    }
+    if (home) {
+      item { HorizontalDivider(); Text("分類から探す", Modifier.padding(16.dp), style = MaterialTheme.typography.titleSmall) }
+      items(groups.keys.toList()) { name ->
+        val entries = groups.getValue(name)
+        ListItem(modifier = Modifier.clickable { navigate(name) }, headlineContent = { Text(name) },
+          supportingContent = { Text("例　" + entries.take(3).joinToString("、") { it.label }) },
+          trailingContent = { Text("${entries.size} 件　›") })
+      }
+    }
+  }
+}
+
+@Composable
+internal fun SettingSwitch(label: String, value: Boolean, change: () -> Unit) {
+  Row(Modifier.fillMaxWidth().toggleable(value, role = Role.Switch) { change() }, verticalAlignment = Alignment.CenterVertically) {
+    Text(label, Modifier.weight(1f))
+    Switch(checked = value, onCheckedChange = null)
+  }
+}
+
+@Composable
+internal fun SettingLevel(label: String, value: Float, range: ClosedFloatingPointRange<Float>, save: (Float) -> Unit) {
+  var draft by remember(value) { mutableFloatStateOf(value) }
+  Text("$label　${(draft * 100).roundToInt()}%")
+  Slider(value = draft, onValueChange = { draft = it }, valueRange = range, onValueChangeFinished = { save(draft) })
+}

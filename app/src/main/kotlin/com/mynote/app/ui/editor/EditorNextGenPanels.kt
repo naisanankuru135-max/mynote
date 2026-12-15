@@ -186,14 +186,12 @@ fun PdfMindMapSidePanel(
         Icon(Icons.Default.AccountTree, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
         Spacer(modifier = Modifier.width(6.dp))
         Text(
-          "付属マインドマップ (${nodes.size})",
+          "マインドマップ (${nodes.size})",
           style = MaterialTheme.typography.titleMedium,
           fontWeight = FontWeight.Bold,
           modifier = Modifier.weight(1f),
         )
-        IconButton(onClick = onClose) {
-          Icon(Icons.Default.Close, contentDescription = "閉じる")
-        }
+        DockTools(onClose)
       }
       Text(
         "ノードをタップすると元ページの該当箇所へジャンプします",
@@ -262,16 +260,9 @@ fun PdfMindMapSidePanel(
                     modifier = Modifier.size(16.dp),
                   )
                 }
-                IconButton(
-                  onClick = { onDeleteNode(node.id) },
-                  modifier = Modifier.size(26.dp),
-                ) {
-                  Icon(
-                    Icons.Default.Delete,
-                    contentDescription = "削除",
-                    tint = Color(0xFF475569),
-                    modifier = Modifier.size(16.dp),
-                  )
+                DeleteItem("カード", node.id, node.title) {
+                  if (selectedParentId == node.id) selectedParentId = null
+                  onDeleteNode(node.id)
                 }
               }
               Spacer(modifier = Modifier.height(4.dp))

@@ -1,0 +1,185 @@
+package com.mynote.app.ui.editor
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.unit.dp
+import com.mynote.app.data.SmartAccessBundle
+
+internal fun EditorUiState.dockName(): String? = when {
+  showMindMapPanel -> "マインドマップ"
+  webSearchInitialQuery != null -> "Web検索"
+  showWikipediaSidebar -> "Wikipedia"
+  showAiWorkspacePanel -> "AI"
+  showAnnotationsSidebar -> "注釈"
+  showQuickAccessDrawer -> "クイックアクセス"
+  else -> null
+}
+
+internal fun dockWidth(width: Float, ratio: Float, expanded: Boolean): Float =
+  if (expanded || width < 720f) width else (width * ratio).coerceIn(360f, width - 340f)
+
+private val LocalDockTools = staticCompositionLocalOf<(@Composable () -> Unit)?> { null }
+
+@Composable
+internal fun DockTools(close: () -> Unit) {
+  val tools = LocalDockTools.current
+  if (tools == null) IconButton(onClick = close) { Icon(Icons.Default.Close, "閉じる") }
+  else tools()
+}
+
+/** Keep the same canvas and WebView instances when moving between split, maximized and minimized. */
+@Composable
+internal fun EditorWorkspace(
+  name: String?, close: () -> Unit, modifier: Modifier = Modifier,
+  panel: @Composable () -> Unit,
+  content: @Composable () -> Unit,
+) {
+  val context = LocalContext.current
+  val prefs = remember(context) { context.getSharedPreferences("editor_workspace", 0) }
+  var ratio by rememberSaveable { mutableFloatStateOf(prefs.getFloat("panel_ratio", 0.44f)) }
+  var expanded by rememberSaveable(name) { mutableStateOf(false) }
+  var minimized by rememberSaveable(name) { mutableStateOf(false) }
+  val focus = LocalFocusManager.current
+  val density = LocalDensity.current.density
+  BoxWithConstraints(modifier.clipToBounds()) {
+    val width = maxWidth.value
+    val wide = width >= 720f
+    val side = dockWidth(width, ratio, expanded)
+    val split = name != null && wide && !expanded && !minimized
+    val gutter = if (split) 20.dp else 0.dp
+    val reserved = if (split) side.dp + gutter else 0.dp
+    val covered = name != null && !split && !minimized
+    Box(Modifier.fillMaxSize().padding(end = reserved).clipToBounds().testTag("workspace_note")
+      .then(if (covered) Modifier.clearAndSetSemantics { } else Modifier)) {
+      content()
+    }
+    if (name != null) {
+      fun minimize() {
+        focus.clearFocus(force = true)
+        minimized = true
+      }
+      fun resize(next: Float) {
+        ratio = dockWidth(width, next / width, false) / width
+      }
+      fun persist() { prefs.edit().putFloat("panel_ratio", ratio).apply() }
+      BackHandler(enabled = !minimized) {
+        if (wide && expanded) expanded = false else close()
+      }
+      if (split) {
+        Box(Modifier.align(Alignment.CenterEnd).padding(end = side.dp).fillMaxHeight().width(gutter)
+          .background(MaterialTheme.colorScheme.surfaceContainer)
+          .pointerInput(width) {
+            detectTapGestures(onDoubleTap = { resize(width * 0.44f); persist() })
+          }
+          .draggable(rememberDraggableState { delta -> resize(dockWidth(width, ratio, false) - delta / density) },
+            Orientation.Horizontal, onDragStopped = { persist() })
+          .semantics {
+            contentDescription = "パネルの幅を調整"
+            stateDescription = "${side.toInt()} dp"
+            customActions = listOf(
+              CustomAccessibilityAction("広げる") { resize(side + 48f); persist(); true },
+              CustomAccessibilityAction("狭める") { resize(side - 48f); persist(); true },
+              CustomAccessibilityAction("標準の幅") { resize(width * 0.44f); persist(); true },
+            )
+          }, contentAlignment = Alignment.Center) {
+          Box(Modifier.size(4.dp, 64.dp).background(MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp)))
+        }
+      }
+      val controls: @Composable () -> Unit = {
+        IconButton(onClick = { minimize() }) { Icon(Icons.Default.Remove, "パネルを最小化") }
+        if (wide) IconButton(onClick = { expanded = !expanded }) {
+          if (expanded) Icon(Icons.Default.FullscreenExit, "ノートと並べる")
+          else Icon(Icons.Default.Fullscreen, "パネルを全画面にする")
+        }
+        IconButton(onClick = close) { Icon(Icons.Default.Close, "閉じる") }
+      }
+      // Do not place the minimized subtree. Local drafts, page state and scroll positions survive.
+      androidx.compose.ui.layout.Layout(
+        modifier = Modifier.align(Alignment.CenterEnd).width(side.dp).fillMaxHeight(),
+        content = {
+          Surface(Modifier.fillMaxSize().clipToBounds().testTag("workspace_panel")
+            .semantics { paneTitle = name }) {
+            CompositionLocalProvider(LocalDockTools provides controls) { panel() }
+          }
+        },
+      ) { children, constraints ->
+        val child = children.single().measure(constraints)
+        layout(child.width, child.height) { if (!minimized) child.place(0, 0) }
+      }
+      if (minimized) {
+        Surface(shape = RoundedCornerShape(20.dp), shadowElevation = 4.dp,
+          modifier = Modifier.align(Alignment.CenterEnd).padding(end = 6.dp)) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { minimized = false }) { Text("$name を再開") }
+            IconButton(onClick = close) { Icon(Icons.Default.Close, "パネルを閉じる") }
+          }
+        }
+      }
+    }
+  }
+}
+
+private data class AccessRow(val type: String, val label: String, val title: String, val id: String, val page: Int)
+
+@Composable
+internal fun QuickAccessPanel(bundle: SmartAccessBundle?, failed: Boolean, retry: () -> Unit,
+  open: (String, Int) -> Unit, close: () -> Unit) {
+  val rows = remember(bundle) {
+    buildList {
+      bundle?.bookmarks?.forEach { add(AccessRow("しおり", it.bookmark.label, it.notebookTitle, it.notebookId, it.bookmark.pageIndex)) }
+      bundle?.todos?.forEach { add(AccessRow("未完了", it.text, it.notebookTitle, it.notebookId, it.pageIndex)) }
+      bundle?.photos?.forEach { add(AccessRow("画像", "画像のあるページ", it.notebookTitle, it.notebookId, it.pageIndex)) }
+      bundle?.audios?.forEach { add(AccessRow("録音", it.clip.title, it.notebookTitle, it.notebookId, it.clip.pageIndex)) }
+    }
+  }
+  var search by rememberSaveable { mutableStateOf("") }
+  Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Text("クイックアクセス", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+      DockTools(close)
+    }
+    if (failed) {
+      Text("一覧を読み込めませんでした。")
+      TextButton(onClick = retry) { Text("再読み込み") }
+    } else if (bundle == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+    else if (rows.isEmpty()) Text("しおり、未完了のタスク、画像、録音を追加すると、ここから開けます。")
+    else {
+      OutlinedTextField(search, { search = it }, label = { Text("ノート名・内容・種類で検索") },
+        singleLine = true, modifier = Modifier.fillMaxWidth())
+      val filtered = remember(rows, search) { rows.filter { "${it.type} ${it.title} ${it.label}".contains(search.trim(), true) } }
+      if (filtered.isEmpty()) TextButton(onClick = { search = "" }) { Text("一致する項目がありません。すべて表示") }
+      key(search) {
+        LazyColumn(Modifier.weight(1f)) {
+          items(filtered) { row ->
+            Surface(onClick = { close(); open(row.id, row.page) }) {
+              ListItem(headlineContent = { Text(row.label.ifBlank { row.type }) },
+                supportingContent = { Text("${row.type} · ${row.title} · ${row.page + 1}ページ") })
+            }
+          }
+        }
+      }
+    }
+  }
+}

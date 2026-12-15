@@ -370,7 +370,8 @@ private fun SingleEditorPane(
   var showSearchSheet by remember { mutableStateOf(false) }
   var showGeminiStudioSheet by remember { mutableStateOf(false) }
   var showTimelapseSheet by remember { mutableStateOf(false) }
-  var showMoreMenuSheet by remember { mutableStateOf(false) }
+  var showMoreMenuSheet by androidx.compose.runtime.saveable.rememberSaveable(notebookId) { mutableStateOf(false) }
+  var confirmCover by remember { mutableStateOf(false) }
   var activeV35Dialog by remember { mutableStateOf<String?>(null) }
   var activeV40Dialog by remember { mutableStateOf<String?>(null) }
   var pendingExportTileSize by remember { mutableStateOf(com.mynote.app.data.InfiniteTileSize.A4_PORTRAIT) }
@@ -387,7 +388,7 @@ private fun SingleEditorPane(
   var showPaperStudioSheet by remember { mutableStateOf(false) }
   var showCopyPageNotebookDialog by remember { mutableStateOf(false) }
   var showExtractPdfDialog by remember { mutableStateOf(false) }
-  var pendingExtractPages by remember { mutableStateOf(listOf(1)) }
+  var pendingExtractPages by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(listOf<Int>()) }
   var mirrorPresentation by remember { mutableStateOf<ExternalMirrorPresentation?>(null) }
 
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -686,9 +687,7 @@ private fun SingleEditorPane(
     ActivityResultContracts.CreateDocument("application/pdf"),
   ) { uri ->
     if (uri != null) {
-      context.contentResolver.openOutputStream(uri)?.let { out ->
-        viewModel.extractPagesToPdf(context, pendingExtractPages, out)
-      }
+      viewModel.extractPagesToPdf(context, pendingExtractPages, uri)
     }
   }
 
@@ -762,7 +761,7 @@ private fun SingleEditorPane(
     contract = ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.presentationml.presentation"),
   ) { uri ->
     if (uri != null) {
-      context.contentResolver.openOutputStream(uri)?.let { viewModel.exportEditableDiagramPptx(it) }
+      viewModel.exportEditableDiagramPptx(uri)
     }
   }
   val videoPickerLauncher = rememberLauncherForActivityResult(
@@ -1066,10 +1065,117 @@ private fun SingleEditorPane(
         }
       }
     }
+    EditorWorkspace(
+      name = uiState.dockName(),
+      close = viewModel::closeDock,
+      modifier = modifier.fillMaxSize().padding(innerPadding),
+      panel = {
+        if (uiState.showMindMapPanel) {
+          PdfMindMapSidePanel(
+            nodes = uiState.mindMapNodes,
+            currentPageIndex = uiState.currentPageIndex,
+            onJumpToSource = { pIdx, worldY ->
+              viewModel.closeDock()
+              viewModel.jumpToMindMapSource(
+                pageIndex = pIdx,
+                worldY = worldY,
+                viewportWidthPx = viewportSize.width.toFloat(),
+                viewportHeightPx = viewportSize.height.toFloat(),
+                density = density,
+              )
+            },
+            onAddNode = { title, excerpt, pageIdx, parentId ->
+              viewModel.addMindMapNode(title, excerpt, pageIdx, parentId)
+            },
+            onDeleteNode = viewModel::deleteMindMapNode,
+            onClose = viewModel::closeDock,
+            modifier = Modifier.fillMaxSize(),
+          )
+        }
+
+        uiState.webSearchInitialQuery?.let { query ->
+          InAppGoogleSearchPanel(
+            initialQuery = query,
+            onInsertLinkBookmark = { title, url ->
+              viewModel.addBookmark(title.take(40).ifBlank { url.take(40) }, viewportCenterWorld, webUrl = url)
+            },
+            onInsertScreenClip = { bmp -> viewModel.insertCapturedBitmap(bmp, viewportCenterWorld) },
+            onClose = viewModel::clearWebSearchQuery,
+            modifier = Modifier.fillMaxSize(),
+          )
+        }
+
+        // 8a-2. C-36: Dedicated Non-Modal Wikipedia Sidebar
+        if (uiState.showWikipediaSidebar) {
+          WikipediaSidebarPanel(
+            initialQuery = uiState.wikipediaInitialQuery,
+            onInsertCitedText = viewModel::insertWikipediaCitedText,
+            onInsertCitedImage = viewModel::insertWikipediaCitedImageBytes,
+            onClose = viewModel::closeWikipediaSidebar,
+            modifier = Modifier.fillMaxSize(),
+          )
+        }
+
+        // 8b. C-35 + G-32: Non-modal 4-tab Docking AI Workspace Side Panel
+        if (uiState.showAiWorkspacePanel) {
+          AiWorkspaceSidePanel(
+            activeTab = uiState.aiWorkspaceTab,
+            hermesMode = uiState.settings.hermesMode,
+            hermesCustomUrl = uiState.settings.hermesCustomUrl,
+            hermesHideSidebar = uiState.settings.hermesHideDiscordSidebar,
+            agentLog = uiState.aiAgentLog,
+            aiBusy = uiState.aiBusy || uiState.aiAgentRunning,
+            aiResponseText = uiState.aiResponseText,
+            isSpeechListening = uiState.isSpeechListening,
+            liveSpeechTranscript = uiState.liveSpeechTranscript,
+            onSelectTab = viewModel::setAiWorkspaceTab,
+            onSetHermesMode = viewModel::setHermesMode,
+            onToggleHermesHideSidebar = viewModel::toggleHermesHideSidebar,
+            onSendApiPrompt = viewModel::sendAiAgentPrompt,
+            onSendLassoToAi = { p -> viewModel.analyzeLassoWithAi(p) { } },
+            onCopyLassoForBrowserAi = { viewModel.copyLassoAsPngToClipboard(context) },
+            onInsertTextToCanvas = viewModel::insertAiTextToCanvas,
+            onToggleSpeechInput = {
+              val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+              if (granted) viewModel.toggleLiveSpeechListening()
+              else {
+                isSpeechPermissionPending = true
+                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+              }
+            },
+            onOpenExternalAiProvider = { prov -> viewModel.sendSelectionToExternalAi(context, prov) },
+            onClose = viewModel::closeDock,
+            modifier = Modifier.fillMaxSize(),
+          )
+        }
+
+        // 8c. C-08: PDF Highlight & Annotations Sidebar
+        if (uiState.showAnnotationsSidebar) {
+          AnnotationsSidebarPanel(
+            loadObjects = { id -> repository.loadPageObjects(notebookId, id) },
+            pages = uiState.pages,
+            currentPageIndex = uiState.currentPageIndex,
+            currentPageObjects = uiState.pageObjects,
+            stripPageObjects = uiState.stripPageObjects,
+            aiBusy = uiState.aiBusy,
+            onJumpToPage = { pIdx -> viewModel.selectPage(pIdx) },
+            onSummarizeHighlights = viewModel::summarizeAllHighlightsWithAi,
+            onClose = viewModel::closeDock,
+            modifier = Modifier.fillMaxSize(),
+          )
+        }
+
+        if (uiState.showQuickAccessDrawer) {
+          QuickAccessPanel(uiState.smartAccessBundle, uiState.quickAccessFailed, viewModel::refreshSmartAccessBundle,
+            open = { id, index -> if (id == notebookId) viewModel.selectPage(index) else onOpenNotebook(id, index) },
+            close = viewModel::closeDock)
+        }
+      },
+    ) {
     Box(
-      modifier = modifier
+      modifier = Modifier
         .fillMaxSize()
-        .padding(innerPadding)
         .onSizeChanged { viewportSize = it }
         .dragAndDropTarget(
           shouldStartDragAndDrop = { startEvent ->
@@ -2743,128 +2849,6 @@ private fun SingleEditorPane(
         )
       }
 
-      if (uiState.showMindMapPanel) {
-        PdfMindMapSidePanel(
-          nodes = uiState.mindMapNodes,
-          currentPageIndex = uiState.currentPageIndex,
-          onJumpToSource = { pIdx, worldY ->
-            viewModel.jumpToMindMapSource(
-              pageIndex = pIdx,
-              worldY = worldY,
-              viewportWidthPx = viewportSize.width.toFloat(),
-              viewportHeightPx = viewportSize.height.toFloat(),
-              density = density,
-            )
-          },
-          onAddNode = { title, excerpt, pageIdx, parentId ->
-            viewModel.addMindMapNode(title, excerpt, pageIdx, parentId)
-          },
-          onDeleteNode = viewModel::deleteMindMapNode,
-          onClose = viewModel::toggleMindMapPanel,
-          modifier = Modifier
-            .align(Alignment.CenterEnd)
-            .widthIn(min = 290.dp, max = 380.dp)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(top = 64.dp),
-        )
-      }
-
-      uiState.webSearchInitialQuery?.let { query ->
-        InAppGoogleSearchPanel(
-          initialQuery = query,
-          onInsertLinkBookmark = { title, url ->
-            viewModel.addBookmark(title.take(40).ifBlank { url.take(40) }, viewportCenterWorld, webUrl = url)
-          },
-          onInsertScreenClip = { bmp -> viewModel.insertCapturedBitmap(bmp, viewportCenterWorld) },
-          onClose = viewModel::clearWebSearchQuery,
-          modifier = Modifier
-            .align(Alignment.CenterEnd)
-            .widthIn(min = 300.dp, max = 420.dp)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(top = 64.dp),
-        )
-      }
-
-      // 8a-2. C-36: Dedicated Non-Modal Wikipedia Sidebar
-      if (uiState.showWikipediaSidebar) {
-        WikipediaSidebarPanel(
-          initialQuery = uiState.wikipediaInitialQuery,
-          onInsertCitedText = viewModel::insertWikipediaCitedText,
-          onInsertCitedImage = viewModel::insertWikipediaCitedImageBytes,
-          onClose = viewModel::closeWikipediaSidebar,
-          modifier = Modifier
-            .align(Alignment.CenterEnd)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(top = 64.dp),
-        )
-      }
-
-      // 8b. C-35 + G-32: Non-modal 4-tab Docking AI Workspace Side Panel
-      if (uiState.showAiWorkspacePanel) {
-        AiWorkspaceSidePanel(
-          activeTab = uiState.aiWorkspaceTab,
-          hermesMode = uiState.settings.hermesMode,
-          hermesCustomUrl = uiState.settings.hermesCustomUrl,
-          hermesHideSidebar = uiState.settings.hermesHideDiscordSidebar,
-          agentLog = uiState.aiAgentLog,
-          aiBusy = uiState.aiBusy || uiState.aiAgentRunning,
-          aiResponseText = uiState.aiResponseText,
-          isSpeechListening = uiState.isSpeechListening,
-          liveSpeechTranscript = uiState.liveSpeechTranscript,
-          onSelectTab = viewModel::setAiWorkspaceTab,
-          onSetHermesMode = viewModel::setHermesMode,
-          onToggleHermesHideSidebar = viewModel::toggleHermesHideSidebar,
-          onSendApiPrompt = viewModel::sendAiAgentPrompt,
-          onSendLassoToAi = { p -> viewModel.analyzeLassoWithAi(p) { } },
-          onCopyLassoForBrowserAi = { viewModel.copyLassoAsPngToClipboard(context) },
-          onInsertTextToCanvas = viewModel::insertAiTextToCanvas,
-          onToggleSpeechInput = {
-            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-              PackageManager.PERMISSION_GRANTED
-            if (granted) viewModel.toggleLiveSpeechListening()
-            else {
-              isSpeechPermissionPending = true
-              audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            }
-          },
-          onOpenExternalAiProvider = { prov -> viewModel.sendSelectionToExternalAi(context, prov) },
-          onClose = { viewModel.toggleAiWorkspacePanel(null) },
-          modifier = Modifier
-            .align(Alignment.CenterEnd)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(top = 64.dp),
-        )
-      }
-
-      // 8c. C-08: PDF Highlight & Annotations Sidebar
-      if (uiState.showAnnotationsSidebar) {
-        AnnotationsSidebarPanel(
-          loadObjects = { id -> repository.loadPageObjects(notebookId, id) },
-          pages = uiState.pages,
-          currentPageIndex = uiState.currentPageIndex,
-          currentPageObjects = uiState.pageObjects,
-          stripPageObjects = uiState.stripPageObjects,
-          aiBusy = uiState.aiBusy,
-          onJumpToPage = { pIdx -> viewModel.selectPage(pIdx) },
-          onSummarizeHighlights = viewModel::summarizeAllHighlightsWithAi,
-          onClose = viewModel::toggleAnnotationsSidebar,
-          modifier = Modifier
-            .align(Alignment.CenterEnd)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(top = 64.dp),
-        )
-      }
-
       // 8d. G-20: Draggable Floating Calculator
       if (uiState.showCalculatorOverlay) {
         FloatingCalculatorOverlay(
@@ -2893,54 +2877,6 @@ private fun SingleEditorPane(
         }
       }
 
-      // 8f. G-45: Quick Access Left Edge Drawer
-      if (uiState.showQuickAccessDrawer) {
-        Surface(
-          shape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp),
-          color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
-          tonalElevation = 8.dp,
-          shadowElevation = 8.dp,
-          modifier = Modifier
-            .align(Alignment.CenterStart)
-            .width(276.dp)
-            .fillMaxHeight()
-            .statusBarsPadding()
-            .navigationBarsPadding(),
-        ) {
-          val bundle = uiState.smartAccessBundle
-          Column(
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxSize().padding(12.dp).verticalScroll(rememberScrollState()),
-          ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-              Text("Quick Access スマート集約", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-              IconButton(onClick = viewModel::toggleQuickAccessDrawer, modifier = Modifier.size(28.dp)) {
-                Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(16.dp))
-              }
-            }
-            HorizontalDivider()
-            Text("ブックマーク (${bundle?.bookmarks?.size ?: 0})", style = MaterialTheme.typography.labelLarge)
-            bundle?.bookmarks?.take(8)?.forEach { bm ->
-              Surface(
-                onClick = {
-                  viewModel.toggleQuickAccessDrawer()
-                  if (bm.notebookId != notebookId) onOpenNotebook(bm.notebookId, bm.bookmark.pageIndex)
-                  else viewModel.selectPage(bm.bookmark.pageIndex)
-                },
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.fillMaxWidth(),
-              ) {
-                Text("${bm.notebookTitle} P.${bm.bookmark.pageIndex + 1}: ${bm.bookmark.label}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
-              }
-            }
-            Text("未完了To-Do (${bundle?.todos?.size ?: 0})", style = MaterialTheme.typography.labelLarge)
-            bundle?.todos?.take(6)?.forEach { td ->
-              Text("☐ ${td.text} (${td.notebookTitle})", style = MaterialTheme.typography.bodySmall)
-            }
-          }
-        }
-      }
 
       // 8g. G-48: Focus Mode Corner Restore Pill
       if (uiState.isFocusMode && !uiState.isReadingMode) {
@@ -2972,6 +2908,7 @@ private fun SingleEditorPane(
           Text("筆順インク再生中（タップで停止）", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
         }
       }
+    }
     }
   }
 
@@ -3309,6 +3246,7 @@ private fun SingleEditorPane(
     )
   }
 
+  if (confirmCover) ConfirmCover({ confirmCover = false }, viewModel::openOrAddCoverPage)
   EditorOverlay(showMoreMenuSheet) {
     EditorMoreMenuSheet(
       uiState = uiState,
@@ -3362,7 +3300,9 @@ private fun SingleEditorPane(
       onSetTemplateCurrentOnly = { t -> viewModel.setPageTemplate(t, currentPageOnly = true) },
       onSetTemplateDefault = { t -> viewModel.setPageTemplate(t, currentPageOnly = false) },
       onSetPaperStyle = viewModel::setPaperTextureAndBg,
-      onOpenCoverPage = viewModel::openOrAddCoverPage,
+      onOpenCoverPage = {
+        if (uiState.pages.any { it.isCoverPage }) viewModel.openOrAddCoverPage() else confirmCover = true
+      },
       onOpenSplitNotePicker = { showSplitPicker = true },
       onTogglePresentationMirror = {
         val active = mirrorPresentation
@@ -3375,9 +3315,15 @@ private fun SingleEditorPane(
           if (extDisplay == null) {
             viewModel.reportStatus("外部モニター・HDMI出力が検出されませんでした")
           } else {
-            val pres = ExternalMirrorPresentation(context, extDisplay).also { it.show() }
-            mirrorPresentation = pres
-            viewModel.reportStatus("外部ディスプレイへクリーン発表画面をミラーリング中")
+            try {
+              val pres = ExternalMirrorPresentation(context, extDisplay)
+              pres.setOnDismissListener { if (mirrorPresentation === pres) mirrorPresentation = null }
+              pres.show()
+              mirrorPresentation = pres
+              viewModel.reportStatus("外部ディスプレイへクリーン発表画面をミラーリング中")
+            } catch (_: android.view.WindowManager.InvalidDisplayException) {
+              viewModel.reportStatus("外部画面との接続を確認して、もう一度お試しください")
+            }
           }
         }
       },
@@ -3390,7 +3336,10 @@ private fun SingleEditorPane(
         viewModel.updateSettingsInline { it.copy(oneHandedFloatingBar = !it.oneHandedFloatingBar) }
       },
       onOpenGeminiStudio = { showGeminiStudioSheet = true },
-      onOpenTimelapse = { showTimelapseSheet = true },
+      onOpenTimelapse = {
+        if (uiState.layerStrokes.values.all { it.isEmpty() }) viewModel.reportStatus("手書きのあるページでタイムラプスを開いてください")
+        else showTimelapseSheet = true
+      },
       onOpenSearch = { showSearchSheet = true },
       onOpenWebSearch = { viewModel.openWebSearch(meta.title) },
       onInsertImage = { imageInsertLauncher.launch(arrayOf("image/*", "image/svg+xml")) },
@@ -3450,10 +3399,7 @@ private fun SingleEditorPane(
           "brush_studio" -> activeV40Dialog = "brush_studio"
           "cad_scale" -> activeV40Dialog = "cad_scale"
           "stem_solver" -> viewModel.openStemSolverWithSelection { activeV40Dialog = "stem_solver" }
-          "diagram_pptx" -> {
-            viewModel.beautifyDiagramOnCurrentPage()
-            editableDiagramPptxLauncher.launch("${meta.title}_diagram.pptx")
-          }
+          "diagram_pptx" -> activeV40Dialog = "diagram_pptx"
           "tile_anki" -> activeV40Dialog = "tile_anki"
           "collab_mirror" -> activeV40Dialog = "collab_mirror"
           "wikipedia" -> viewModel.openWikipediaSidebar()
@@ -3687,29 +3633,7 @@ private fun SingleEditorPane(
     )
   }
 
-  if (uiState.showAlignSheet) {
-    AlertDialog(
-      onDismissRequest = viewModel::dismissAlignSheet,
-      title = { Text("オブジェクト整列・均等配置") },
-      text = {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          ObjectAlignMode.entries.chunked(2).forEach { pair ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-              pair.forEach { mode ->
-                FilledTonalButton(
-                  onClick = { viewModel.alignPageObjects(mode) },
-                  modifier = Modifier.weight(1f),
-                ) { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
-              }
-            }
-          }
-        }
-      },
-      confirmButton = {
-        TextButton(onClick = viewModel::dismissAlignSheet) { Text("閉じる") }
-      },
-    )
-  }
+  if (uiState.showAlignSheet) AlignmentDialog(uiState, viewModel)
 
   if (showCopyPageNotebookDialog) {
     AlertDialog(
@@ -3739,33 +3663,11 @@ private fun SingleEditorPane(
   }
 
   if (showExtractPdfDialog) {
-    var rangeText by remember { mutableStateOf("${uiState.currentPageIndex + 1}") }
-    AlertDialog(
-      onDismissRequest = { showExtractPdfDialog = false },
-      title = { Text("特定ページをPDF抽出") },
-      text = {
-        OutlinedTextField(
-          value = rangeText,
-          onValueChange = { rangeText = it },
-          label = { Text("ページ番号 (例: 1, 3, 5)") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-      },
-      confirmButton = {
-        Button(onClick = {
-          val parsed = rangeText.split(',', ' ', '、').mapNotNull { it.trim().toIntOrNull() }.filter { it >= 1 }
-          if (parsed.isNotEmpty()) {
-            pendingExtractPages = parsed
-            showExtractPdfDialog = false
-            extractPdfCreateLauncher.launch("${meta.title}_extracted.pdf")
-          }
-        }) { Text("PDF保存") }
-      },
-      dismissButton = {
-        TextButton(onClick = { showExtractPdfDialog = false }) { Text("キャンセル") }
-      },
-    )
+    ExtractDialog(viewModel, page.pdfPageIndex, { showExtractPdfDialog = false }) {
+      pendingExtractPages = it
+      showExtractPdfDialog = false
+      extractPdfCreateLauncher.launch("${meta.title}_extracted.pdf")
+    }
   }
 
   editingShapeLabel?.let { shape ->
@@ -3982,6 +3884,9 @@ private fun SingleEditorPane(
   }
 
   when (activeV40Dialog) {
+    "diagram_pptx" -> DiagramDialog({ activeV40Dialog = null }, viewModel::beautifyDiagramOnCurrentPage) {
+      editableDiagramPptxLauncher.launch("${meta.title}_diagram.pptx")
+    }
     "brush_studio" -> CustomBrushStudioDialog(
       existingBrushes = uiState.settings.customBrushes,
       activeBrushId = uiState.settings.activeCustomBrushId,

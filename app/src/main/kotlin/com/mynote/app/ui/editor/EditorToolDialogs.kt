@@ -1,0 +1,97 @@
+package com.mynote.app.ui.editor
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.mynote.app.data.ObjectAlignMode
+import com.mynote.app.data.ObjectLayoutHelper
+
+internal fun pageSelection(raw: String, count: Int): List<Int>? {
+  if (count <= 0 || raw.length > 4096) return null
+  val text = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFKC).trim()
+    .replace(Regex("\\s*[-–−~〜]\\s*"), "-")
+    .replace(Regex("\\s*[,、]\\s*"), ",").replace(Regex("\\s+"), ",")
+  val pages = sortedSetOf<Int>()
+  var work = 0L
+  for (token in text.split(',')) {
+    val first = token.substringBefore('-').toIntOrNull() ?: return null
+    val last = token.substringAfter('-').toIntOrNull() ?: return null
+    if (first !in 1..count || last !in first..count) return null
+    work += last - first + 1
+    if (work > 100000) return null
+    pages.addAll(first..last)
+  }
+  return pages.toList()
+}
+
+@Composable
+internal fun ExtractDialog(vm: EditorViewModel, index: Int?, dismiss: () -> Unit, save: (List<Int>) -> Unit) {
+  var input by rememberSaveable { mutableStateOf(((index ?: 0) + 1).toString()) }
+  val count by produceState(-1, vm, index) { value = vm.sourcePageCount() }
+  val pages = remember(input, count) { pageSelection(input, count) }
+  AlertDialog(onDismissRequest = dismiss, title = { Text("元のPDFから抽出") },
+    text = {
+      Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        when {
+          count < 0 -> Text("ページ数を確認しています…")
+          count == 0 -> Text("元のPDFを開けません。PDFのページで開き直すか、「書き出し」からノートを保存してください。")
+          else -> {
+            Text("元のPDFは全${count}ページです。ノートの書き込みや編集を含めるには「書き出し」を使います。")
+            OutlinedTextField(input, { input = it }, label = { Text("ページ番号（例 1, 3-5）") },
+              isError = pages == null, singleLine = true,
+              supportingText = { Text(if (pages == null) "1〜${count}の番号か、小さい順の範囲を入力してください" else "重複を除き、元の順に${pages.size}ページを保存") })
+          }
+        }
+      }
+    },
+    confirmButton = { if (count > 0) Button(enabled = pages != null, onClick = { pages?.let(save) }) { Text("保存先を選ぶ") } },
+    dismissButton = { TextButton(onClick = dismiss) { Text("閉じる") } })
+}
+
+@Composable
+internal fun AlignmentDialog(state: EditorUiState, vm: EditorViewModel) {
+  val count = ObjectLayoutHelper.collectBounds(state.pageObjects, targetIds = state.selectedObjectIds).size
+  AlertDialog(onDismissRequest = vm::dismissAlignSheet, title = { Text("整列・均等配置") },
+    text = {
+      Column(Modifier.verticalScroll(rememberScrollState())) {
+        Text((if (state.selectedObjectIds.isEmpty()) "ページ全体" else "選択中") + "の対象　${count}件")
+        Text("整列には2件、均等配置には3件以上必要です。")
+        ObjectAlignMode.entries.chunked(2).forEach { pair ->
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            pair.forEach { mode ->
+              val distribute = mode == ObjectAlignMode.DISTRIBUTE_H || mode == ObjectAlignMode.DISTRIBUTE_V
+              FilledTonalButton(enabled = count >= (if (distribute) 3 else 2),
+                onClick = { vm.alignPageObjects(mode) }, modifier = Modifier.weight(1f)) { Text(mode.label) }
+            }
+          }
+        }
+      }
+    }, confirmButton = { TextButton(onClick = vm::dismissAlignSheet) { Text("閉じる") } })
+}
+
+@Composable
+internal fun DiagramDialog(dismiss: () -> Unit, clean: () -> Unit, export: () -> Unit) {
+  AlertDialog(onDismissRequest = dismiss, title = { Text("図解とPowerPoint") },
+    text = {
+      Column(Modifier.verticalScroll(rememberScrollState())) {
+        Text("清書するとページの図形が変わります。「元に戻す」で取り消せます。")
+        FilledTonalButton(onClick = { dismiss(); clean() }) { Text("ページの図形を清書") }
+        Text("今の図形とテキストをそのまま保存します。手書きの線は先に清書してください。")
+        Button(onClick = { dismiss(); export() }) { Text("PPTXに書き出す") }
+      }
+    }, confirmButton = { TextButton(onClick = dismiss) { Text("閉じる") } })
+}
+
+@Composable
+internal fun ConfirmCover(dismiss: () -> Unit, add: () -> Unit) {
+  AlertDialog(onDismissRequest = dismiss,
+    title = { Text("表紙を追加しますか？") },
+    text = { Text("先頭に表紙を1ページ追加します。今の1ページ目は2ページ目になります。") },
+    confirmButton = { Button(onClick = { dismiss(); add() }) { Text("表紙を追加") } },
+    dismissButton = { TextButton(onClick = dismiss) { Text("キャンセル") } })
+}

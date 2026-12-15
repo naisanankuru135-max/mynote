@@ -91,20 +91,31 @@ fun WikipediaSidebarPanel(
   var isBusy by remember { mutableStateOf(false) }
   var loadProgress by remember { mutableIntStateOf(100) }
 
+  val context = androidx.compose.ui.platform.LocalContext.current
+  var reading by remember { mutableStateOf(false) }
+  var languages by remember { mutableStateOf(false) }
+  var lookup by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+  var problem by remember { mutableStateOf<String?>(null) }
+  val focus = androidx.compose.ui.platform.LocalFocusManager.current
   fun runLookup(term: String, chosenLang: WikiLang = lang) {
     val clean = term.trim()
     if (clean.isEmpty()) return
+    focus.clearFocus()
+    lookup?.cancel()
+    problem = null
+    suggestions = emptyList()
+    summary = null
     targetUrl = WikipediaApiClient.buildMobileArticleUrl(chosenLang, clean)
-    scope.launch {
+    lookup = scope.launch {
       isBusy = true
-      WikipediaApiClient.searchTitles(chosenLang, clean).onSuccess { hits ->
-        suggestions = hits
-        val bestTitle = hits.firstOrNull() ?: clean
-        WikipediaApiClient.fetchSummary(chosenLang, bestTitle).onSuccess { sum ->
-          summary = sum
-          targetUrl = sum.pageUrl
-        }
-      }
+      val hits = WikipediaApiClient.searchTitles(chosenLang, clean).getOrNull()
+      if (!coroutineContext[kotlinx.coroutines.Job]!!.isActive) return@launch
+      suggestions = hits.orEmpty()
+      val result = WikipediaApiClient.fetchSummary(chosenLang, hits?.firstOrNull() ?: clean).getOrNull()
+      if (!coroutineContext[kotlinx.coroutines.Job]!!.isActive) return@launch
+      summary = result
+      if (result != null) targetUrl = result.pageUrl
+      else problem = if (hits != null && hits.isEmpty()) "記事が見つかりません。別の言葉で検索してください" else "概要を取得できませんでした。再検索"
       isBusy = false
     }
   }
@@ -117,7 +128,7 @@ fun WikipediaSidebarPanel(
 
   Surface(
     modifier = modifier
-      .width(345.dp)
+      .fillMaxWidth()
       .fillMaxHeight(),
     shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp),
     color = MaterialTheme.colorScheme.surface,
@@ -131,85 +142,87 @@ fun WikipediaSidebarPanel(
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Icon(Icons.Default.Public, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-        Spacer(Modifier.width(6.dp))
-        Text(
-          "Wikipedia 事典",
-          style = MaterialTheme.typography.titleSmall,
-          fontWeight = FontWeight.Bold,
-          modifier = Modifier.weight(1f),
-        )
+        androidx.compose.material3.TextButton(onClick = { reading = !reading }, modifier = Modifier.weight(1f)) {
+          Text(if (reading) "検索と概要を表示" else "本文を広く表示")
+        }
         if (isBusy) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-        IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
-          Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(18.dp))
-        }
+        DockTools(onClose)
       }
 
-      Row(
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        WikiLang.entries.take(4).forEach { wl ->
-          FilterChip(
-            selected = lang == wl,
-            onClick = {
-              lang = wl
-              if (query.isNotBlank()) runLookup(query, wl)
-              else targetUrl = "https://${wl.code}.m.wikipedia.org/"
-            },
-            label = { Text(wl.code.uppercase(), style = MaterialTheme.typography.labelSmall) },
+      if (!reading) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          androidx.compose.foundation.layout.Box {
+            androidx.compose.material3.TextButton(onClick = { languages = true }) {
+              Text(lang.code.uppercase() + " ▾")
+            }
+            androidx.compose.material3.DropdownMenu(expanded = languages, onDismissRequest = { languages = false }) {
+              WikiLang.entries.forEach { wl ->
+                androidx.compose.material3.DropdownMenuItem(text = { Text(wl.label) }, onClick = {
+                  languages = false
+                  lang = wl
+                  if (query.isNotBlank()) runLookup(query, wl)
+                  else {
+                    lookup?.cancel()
+                    isBusy = false
+                    problem = null
+                    suggestions = emptyList()
+                    summary = null
+                    targetUrl = "https://${wl.code}.m.wikipedia.org/"
+                  }
+                })
+              }
+            }
+          }
+          OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            label = { Text("記事を検索") },
+            singleLine = true,
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { runLookup(query) }),
+            modifier = Modifier.weight(1f),
           )
-        }
-      }
-
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        OutlinedTextField(
-          value = query,
-          onValueChange = { query = it },
-          label = { Text("記事を検索") },
-          singleLine = true,
-          modifier = Modifier.weight(1f),
-        )
-        FilledTonalButton(onClick = { runLookup(query, lang) }) {
-          Icon(Icons.Default.Search, contentDescription = "検索", modifier = Modifier.size(18.dp))
-        }
-      }
-
-      if (suggestions.isNotEmpty()) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-          suggestions.take(4).forEach { hit ->
-            AssistChip(
-              onClick = {
-                query = hit
-                runLookup(hit, lang)
-              },
-              label = { Text(hit, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall) },
-            )
+          FilledTonalButton(enabled = query.isNotBlank(), onClick = { runLookup(query, lang) }) {
+            Icon(Icons.Default.Search, contentDescription = "検索", modifier = Modifier.size(18.dp))
           }
         }
-      }
+        problem?.let { androidx.compose.material3.TextButton(onClick = { runLookup(query) }) { Text(it) } }
+        if (suggestions.isNotEmpty()) {
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            suggestions.take(4).forEach { hit ->
+              AssistChip(
+                onClick = {
+                  query = hit
+                  runLookup(hit, lang)
+                },
+                label = { Text(hit, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall) },
+              )
+            }
+          }
+        }
 
-      summary?.let { s ->
-        Surface(
-          color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-          shape = RoundedCornerShape(10.dp),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Column(
-            modifier = Modifier
-              .padding(8.dp)
-              .heightIn(max = 110.dp)
-              .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+        summary?.let { s ->
+          Surface(
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth(),
           ) {
-            Text(s.title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-            Text(s.extract.ifBlank { "(記事の概要を取得中)" }, style = MaterialTheme.typography.bodySmall)
+            Column(
+              modifier = Modifier
+                .padding(8.dp)
+                .heightIn(max = 110.dp)
+                .verticalScroll(rememberScrollState()),
+              verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Text(s.title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+              Text(s.extract.ifBlank { "概要はありません。記事本文をご覧ください。" }, style = MaterialTheme.typography.bodySmall)
+            }
           }
         }
-      }
 
+      }
       FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        FilledTonalButton(
+        if (!reading) FilledTonalButton(
           enabled = summary != null && summary!!.extract.isNotBlank(),
           onClick = {
             summary?.let { s ->
@@ -228,18 +241,17 @@ fun WikipediaSidebarPanel(
                 ?.replace("\\n", "\n")
                 ?.replace("\\\"", "\"")
                 .orEmpty()
-              val textToInsert = selected.ifBlank { summary?.extract.orEmpty() }
-              val title = summary?.title ?: query.ifBlank { "Wikipedia" }
+              val title = webViewRef?.title ?: summary?.title ?: query.ifBlank { "Wikipedia" }
               val url = webViewRef?.url ?: summary?.pageUrl ?: targetUrl
-              if (textToInsert.isNotBlank()) {
-                onInsertCitedText(title, textToInsert, url)
-              }
+              if (selected.isNotBlank() && selected != "null") {
+                onInsertCitedText(title, selected, url)
+              } else android.widget.Toast.makeText(context, "本文を長押しして抜粋する範囲を選んでください", android.widget.Toast.LENGTH_SHORT).show()
             }
           },
         ) {
           Text("選択文を抜粋", style = MaterialTheme.typography.labelSmall)
         }
-        if (summary?.thumbnailUrl != null) {
+        if (!reading && summary?.thumbnailUrl != null) {
           OutlinedButton(
             onClick = {
               val s = summary ?: return@OutlinedButton
@@ -248,6 +260,8 @@ fun WikipediaSidebarPanel(
                 isBusy = true
                 WikipediaApiClient.downloadImageBytes(thumbUrl).onSuccess { bytes ->
                   onInsertCitedImage(bytes, "Wikipedia: ${s.title} (${s.pageUrl})")
+                }.onFailure {
+                  android.widget.Toast.makeText(context, "画像を取得できませんでした。接続を確認してください", android.widget.Toast.LENGTH_SHORT).show()
                 }
                 isBusy = false
               }
