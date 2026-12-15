@@ -396,13 +396,19 @@ object PdfAdvancedHelper {
     onTokenUpdated: suspend (String) -> Unit,
     onNeedsConsent: (PendingIntent) -> Unit,
     expectedRemoteModifiedTime: String? = null,
-    forceOverwrite: Boolean = true,
+    forceOverwrite: Boolean = false,
+    expectedRemoteId: String? = null,
+    saveCopy: Boolean = false,
   ): Result<DriveBackupFile> = withContext(Dispatchers.IO) {
     val safeName = document.meta.title.replace(Regex("[^a-zA-Z0-9._\\-ぁ-んァ-ヶ一-龥]"), "_").ifBlank { "MyNote" }
-    val fileName = "${safeName}_mirror.pdf"
-    val tmpFile = File(context.cacheDir, "mirror_${document.meta.id}.pdf")
+    val fileName = if (saveCopy) "${safeName}_端末版_${System.currentTimeMillis()}.pdf" else "${safeName}_mirror.pdf"
+    val tmpFile = try {
+      File.createTempFile("mirror_", ".pdf", context.cacheDir)
+    } catch (io: java.io.IOException) {
+      return@withContext Result.failure(io)
+    }
     try {
-      ByteArrayOutputStream().use { bos ->
+      tmpFile.outputStream().buffered().use { bos ->
         PdfHelper.exportNotebookToPdf(
           repository = repository,
           document = document,
@@ -411,7 +417,7 @@ object PdfAdvancedHelper {
           includeTapes = false,
           context = context,
         )
-        tmpFile.writeBytes(bos.toByteArray())
+
       }
       val allFolders = runCatching { repository.folders.first() }.getOrDefault(emptyList())
       val segments = SafFolderSyncManager.buildRelativeFolderSegments(document.meta.folderId, allFolders)
@@ -422,20 +428,26 @@ object PdfAdvancedHelper {
         onNeedsConsent = onNeedsConsent,
       ) { activeToken ->
         val folderId = if (segments.isNotEmpty()) {
-          GoogleDriveClient.ensureFolderPath(activeToken, segments, rootFolderName = "MyNote_PDF").getOrNull()
+          GoogleDriveClient.ensureFolderPath(activeToken, segments, rootFolderName = "MyNote_PDF")
         } else {
-          GoogleDriveClient.ensureSyncFolder(activeToken, folderName = "MyNote_PDF").getOrNull()
+          GoogleDriveClient.ensureSyncFolder(activeToken, folderName = "MyNote_PDF")
         }
+        val destination = folderId.getOrElse { return@executeWithAutoRetry Result.failure<DriveBackupFile>(it) }
         GoogleDriveClient.uploadOrReplaceFile(
           accessToken = activeToken,
           fileName = fileName,
           file = tmpFile,
           mimeType = "application/pdf",
+          expectedRemoteId = expectedRemoteId,
           expectedRemoteModifiedTime = expectedRemoteModifiedTime,
           forceOverwrite = forceOverwrite,
-          targetFolderId = folderId,
+          targetFolderId = destination,
         )
       }
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+      throw cancelled
+    } catch (error: Exception) {
+      Result.failure(error)
     } finally {
       tmpFile.delete()
     }

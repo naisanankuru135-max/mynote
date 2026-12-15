@@ -215,7 +215,8 @@ class AudioSyncManager(
         _state.update {
           it.copy(recordingElapsedMs = System.currentTimeMillis() - recordingStartEpochMs)
         }
-        delay(200L)
+        // The recording clock displays whole seconds. Align updates without accumulating drift.
+        delay(1000L - (System.currentTimeMillis() - recordingStartEpochMs).coerceAtLeast(0L) % 1000L)
       }
     }
     return recordingStartEpochMs

@@ -94,13 +94,15 @@ object PdfHelper {
     return session
   }
 
-  fun clearCacheForFile(pdfFile: File) {
-    val prefix = "${pdfFile.absolutePath}:"
-    pageBitmapCache.snapshot().keys.filter { it.startsWith(prefix) }.forEach {
-      pageBitmapCache.remove(it)
+  suspend fun clearCacheForFile(pdfFile: File) = withContext(Dispatchers.IO) {
+    pdfMutex.withLock {
+      val prefix = "${pdfFile.absolutePath}:"
+      pageBitmapCache.snapshot().keys.filter { it.startsWith(prefix) }.forEach {
+        pageBitmapCache.remove(it)
+      }
+      val keysToClose = rendererSessions.keys.filter { it.startsWith(prefix) }.toList()
+      keysToClose.forEach { k -> rendererSessions.remove(k)?.closeQuietly() }
     }
-    val keysToClose = rendererSessions.keys.filter { it.startsWith(prefix) }.toList()
-    keysToClose.forEach { k -> rendererSessions.remove(k)?.closeQuietly() }
   }
 
   /**
@@ -125,9 +127,8 @@ object PdfHelper {
         val renderer = session.renderer
         if (pdfPageIndex !in 0 until renderer.pageCount) return@withLock null
         renderer.openPage(pdfPageIndex).use { page ->
-          val aspect = page.height.toFloat() / page.width.coerceAtLeast(1).toFloat()
-          val targetHeight = (safeWidth * aspect).roundToInt().coerceAtLeast(1)
-          val rawBitmap = createBitmap(safeWidth, targetHeight)
+          val (width, height) = pdfPreviewDimensions(page.width, page.height, safeWidth)
+          val rawBitmap = createBitmap(width, height)
           rawBitmap.eraseColor(Color.WHITE)
           page.render(rawBitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
           val finalBitmap = if (normRot != 0) {
@@ -1773,4 +1774,13 @@ object PdfHelper {
       }
     }
   }
+}
+
+// Keep a page below 12 MiB of ARGB pixels, including very tall scanned receipts.
+internal fun pdfPreviewDimensions(width: Int, height: Int, requested: Int): Pair<Int, Int> {
+  val w = width.coerceAtLeast(1).toDouble()
+  val h = height.coerceAtLeast(1).toDouble()
+  val scale = minOf(requested.coerceIn(320, 2400) / w, 8192.0 / h,
+    kotlin.math.sqrt(3_145_728.0 / (w * h)))
+  return (w * scale).toInt().coerceAtLeast(1) to (h * scale).toInt().coerceAtLeast(1)
 }

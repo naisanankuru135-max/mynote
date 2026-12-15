@@ -149,6 +149,7 @@ fun DrawingSurface(
   onPdfTextTap: (worldPos: Offset) -> Unit = {},
   onPointerDownOnCanvas: () -> Unit = {},
   hideAllAnnotations: Boolean = false,
+  customEraserDiameter: Float = 0f,
   eraserSize: EraserSize = EraserSize.SMALL,
   pressureEraseEnabled: Boolean = true,
   onEraseDragWithPressure: ((screenX: Float, screenY: Float, pressure: Float) -> Unit)? = null,
@@ -174,20 +175,17 @@ fun DrawingSurface(
   var pendingStrokes by remember(activeLayerId) { mutableStateOf<List<Stroke>>(emptyList()) }
   var hoverScreenPos by remember { mutableStateOf<Offset?>(null) }
 
-  val activeLayerRawStrokes = remember(layers, activeLayerId) {
-    layers.firstOrNull { it.id == activeLayerId }?.strokes?.map { it.stroke } ?: emptyList()
-  }
-
+  val activeStrokes = layers.firstOrNull { it.id == activeLayerId }?.strokes.orEmpty()
   var lastSeenGeneration by remember(activeLayerId) { mutableLongStateOf(strokeRenderGeneration) }
   SideEffect {
     if (strokeRenderGeneration != lastSeenGeneration) {
       lastSeenGeneration = strokeRenderGeneration
       pendingStrokes = emptyList()
     } else if (pendingStrokes.isNotEmpty()) {
-      pendingStrokes = if (activeLayerRawStrokes.isEmpty()) {
+      pendingStrokes = if (activeStrokes.isEmpty()) {
         pendingStrokes
       } else {
-        pendingStrokes.filter { pending -> activeLayerRawStrokes.none { it === pending } }
+        pendingStrokes.filter { pending -> activeStrokes.none { it.stroke === pending } }
       }
     }
   }
@@ -472,18 +470,19 @@ fun DrawingSurface(
         }
       }
 
+      val highlighterFamily = StockBrushes.highlighter()
       fun drawLayerStrokes(
         combined: List<TimedStroke>,
         strokeMatrix: android.graphics.Matrix,
       ) {
         // Under-ink highlighter pass (G-08): draw highlighters first with Multiply before regular ink
         combined.fastForEach { timed ->
-          if (timed.stroke.brush.family == StockBrushes.highlighter()) {
+          if (timed.stroke.brush.family == highlighterFamily) {
             drawSingleStroke(timed, strokeMatrix)
           }
         }
         combined.fastForEach { timed ->
-          if (timed.stroke.brush.family != StockBrushes.highlighter()) {
+          if (timed.stroke.brush.family != highlighterFamily) {
             drawSingleStroke(timed, strokeMatrix)
           }
         }
@@ -585,17 +584,6 @@ fun DrawingSurface(
         drawCircle(Color(0xFFFEF08A), radius = 2.5f * density, center = sp)
       }
 
-      // Stylus hover cursor nib preview (Spec Item 23)
-      hoverScreenPos?.takeIf { activeTool == EditorTool.PEN }?.let { hp ->
-        val brushSize = currentBrushState?.size ?: 3f
-        val radiusPx = ((brushSize * currentCamera.zoom * density) / 2f).coerceIn(3f, 36f)
-        drawCircle(
-          color = Color(0xFF0F766E).copy(alpha = 0.6f),
-          radius = radiusPx,
-          center = hp,
-          style = ComposeStroke(width = 1.5f * density),
-        )
-      }
     }
 
     // Layer 2a: Active tool input surface (Sibling 1)
@@ -962,7 +950,7 @@ fun DrawingSurface(
                     }
                     activeStylusChange.consume()
                   }
-                  StylusButtonAction.UNDO, StylusButtonAction.SWITCH_PEN -> {
+                  StylusButtonAction.PREVIOUS_TOOL, StylusButtonAction.UNDO, StylusButtonAction.SWITCH_PEN -> {
                     if (!firedStylusOneShot) {
                       firedStylusOneShot = true
                       currentOnStylusButtonAct(stylusBtnAct)
@@ -1090,10 +1078,21 @@ fun DrawingSurface(
 
     // Draw above the ink without making the cursor a pointer target.
     Canvas(Modifier.fillMaxSize()) {
+      // Stylus hover cursor nib preview (Spec Item 23)
+      hoverScreenPos?.takeIf { activeTool == EditorTool.PEN }?.let { hp ->
+        val brushSize = currentBrushState?.size ?: 3f
+        val radiusPx = ((brushSize * currentCamera.zoom * density) / 2f).coerceIn(3f, 36f)
+        drawCircle(
+          color = Color(0xFF0F766E).copy(alpha = 0.6f),
+          radius = radiusPx,
+          center = hp,
+          style = ComposeStroke(width = 1.5f * density),
+        )
+      }
       val cursor = eraserCursor
       val center = cursor?.first ?: hoverScreenPos?.takeIf { activeTool == EditorTool.ERASER }
       if (center != null && !activeLayerLocked) {
-        val radius = eraserSize.radiusPx(density, cursor?.second ?: 0.5f, pressureEraseEnabled)
+        val radius = eraserSize.radiusPx(density, cursor?.second ?: 0.5f, pressureEraseEnabled, customEraserDiameter)
         drawCircle(Color.White, radius, center, style = ComposeStroke(width = 2f * density))
         drawCircle(Color(0xFF115E59), radius, center, style = ComposeStroke(width = density))
       }

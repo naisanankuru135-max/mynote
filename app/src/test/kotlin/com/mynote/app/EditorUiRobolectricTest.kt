@@ -17,6 +17,9 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
@@ -350,6 +353,73 @@ class EditorUiRobolectricTest {
     composeTestRule.onNodeWithText("部分消し・極細 ▾").performClick()
     composeTestRule.onNodeWithText("ストローク全体").performScrollTo().performClick()
     composeTestRule.onNodeWithText("線全体・極細 ▾").assertIsDisplayed()
+  }
+
+  @Test
+  fun eraserSliderSupportsFineControlAndPresetReset() {
+    composeTestRule.setContent {
+      var diameter by remember { mutableStateOf(0f) }
+      MyNoteTheme {
+        EditorToolBar(
+          activeTool = EditorTool.ERASER, hasPdf = false, activeLayerLocked = false,
+          showLabels = true, customEraserDiameter = diameter, onDiameter = { diameter = it },
+          onEraserSize = { diameter = 0f }, onSelectTool = {},
+        )
+      }
+    }
+    composeTestRule.onNodeWithText("部分消し・小 ▾").performClick()
+    composeTestRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
+      .performSemanticsAction(SemanticsActions.SetProgress) { it(2f) }
+    composeTestRule.onNodeWithText("消す幅　2 dp").assertIsDisplayed()
+    composeTestRule.onNodeWithText("部分消し・2dp ▾").assertExists()
+    composeTestRule.onNodeWithText("小").performScrollTo().performClick()
+    composeTestRule.onNodeWithText("部分消し・小 ▾").assertIsDisplayed()
+  }
+
+  @Test
+  fun compactToolbarCanPinAndSelectHiddenTool() {
+    var selected: EditorTool? = null
+    composeTestRule.setContent {
+      var favorites by remember { mutableStateOf(emptyList<String>()) }
+      MyNoteTheme {
+        EditorToolBar(
+          activeTool = EditorTool.PEN, hasPdf = false, activeLayerLocked = false,
+          showLabels = true, compact = true, favorites = favorites,
+          onLayoutChange = { _, names -> favorites = names },
+          onSelectTool = { selected = it },
+        )
+      }
+    }
+    composeTestRule.onNodeWithText("レーザー").assertDoesNotExist()
+    composeTestRule.onNodeWithText("道具 ▾").performScrollTo().performClick()
+    composeTestRule.onNodeWithText("よく使う道具を選ぶ").performClick()
+    composeTestRule.onNodeWithText("レーザー").performScrollTo().performClick()
+    composeTestRule.onNodeWithText("完了").performScrollTo().performClick()
+    composeTestRule.onNodeWithText("図形").performScrollTo().performClick()
+    assertEquals(EditorTool.SHAPE, selected)
+    composeTestRule.onNodeWithText("レーザー").performScrollTo().performClick()
+    assertEquals(EditorTool.LASER, selected)
+  }
+
+  @Test
+  fun quizReviewContainsOnlyMissedQuestions() {
+    val questions = listOf(
+      com.mynote.app.data.QuizQuestion(question = "2+2", options = listOf("3", "4"), correctAnswer = "4"),
+      com.mynote.app.data.QuizQuestion(question = "2+3", options = listOf("5", "6"), correctAnswer = "5"),
+    )
+    var review = emptyList<com.mynote.app.data.QuizQuestion>()
+    composeTestRule.setContent {
+      MyNoteTheme {
+        com.mynote.app.ui.editor.InteractiveQuizDialog(
+          questions = questions, history = emptyList(), onReview = { review = it },
+          onSaveAttempt = { _, _ -> }, onDismiss = {},
+        )
+      }
+    }
+    for (label in listOf("A. 3", "次の問題", "A. 5", "結果を見る", "間違えた問題をノートにまとめる")) {
+      composeTestRule.onNodeWithText(label).performClick()
+    }
+    assertEquals(listOf(questions.first()), review)
   }
 
   @Test

@@ -151,13 +151,10 @@ internal fun pdfImportSummary(imported: Int, total: Int): String = when {
   else -> "${imported}冊を保存しました。残り${total - imported}冊はPDFの保護や破損を確認してください"
 }
 
-private fun searchKey(value: String) =
-  java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFKC).lowercase()
-
-private fun searchTerms(query: String) = searchKey(query).split(Regex("""\s+""")).filter(String::isNotEmpty)
+private fun searchTerms(query: String) = com.mynote.app.data.notebookSearchTerms(query)
 
 private fun matchesNoteFields(meta: NotebookMeta, terms: List<String>): Boolean {
-  val fields = (listOf(meta.title) + meta.tags).map(::searchKey)
+  val fields = (listOf(meta.title) + meta.tags).map { com.mynote.app.data.notebookSearchKey(it) }
   return terms.all { term -> fields.any { term in it } }
 }
 
@@ -1351,7 +1348,7 @@ class NotebookListViewModel(
           repository.saveSettings(current.copy(lastBackupAtMs = nowMs))
           uiState.value.allActiveNotebooks.forEach { nb -> repository.markNotebookDriveSynced(nb.id, nowMs) }
           reportStatus(
-            "双方向同期完了（追加${mergeReport.addedNotebooks}・更新${mergeReport.updatedNotebooks}・削除${mergeReport.deletedNotebooks}／クラウド最新のため送信スキップ）",
+            "${mergeReport.recoveryNotice}双方向同期完了（追加${mergeReport.addedNotebooks}・更新${mergeReport.updatedNotebooks}・削除${mergeReport.deletedNotebooks}／クラウド最新のため送信スキップ）",
           )
           refreshGoogleDriveFiles(context, onNeedsConsent)
           return@launch
@@ -1382,7 +1379,7 @@ class NotebookListViewModel(
           repository.saveSettings(current.copy(lastBackupAtMs = nowMs))
           uiState.value.allActiveNotebooks.forEach { nb -> repository.markNotebookDriveSynced(nb.id, nowMs) }
           reportStatus(
-            "双方向同期完了（取込: 追加${mergeReport.addedNotebooks}・更新${mergeReport.updatedNotebooks}・削除${mergeReport.deletedNotebooks} ／ 送信: ${uploaded.name}）",
+            "${mergeReport.recoveryNotice}双方向同期完了（取込: 追加${mergeReport.addedNotebooks}・更新${mergeReport.updatedNotebooks}・削除${mergeReport.deletedNotebooks} ／ 送信: ${uploaded.name}）",
           )
           refreshGoogleDriveFiles(context, onNeedsConsent)
         }.onFailure { err ->
@@ -1434,7 +1431,7 @@ class NotebookListViewModel(
               if (report.remoteWasEmpty) {
                 "バックアップ内に復元できるノートがありませんでした"
               } else {
-                "Google Drive から復元完了（追加${report.addedNotebooks}件・更新${report.updatedNotebooks}件・削除${report.deletedNotebooks}件）"
+                "${report.recoveryNotice}Google Drive から復元完了（追加${report.addedNotebooks}件・更新${report.updatedNotebooks}件・削除${report.deletedNotebooks}件）"
               },
             )
           }

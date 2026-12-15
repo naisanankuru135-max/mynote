@@ -1127,7 +1127,7 @@ fun EditorMoreMenuSheet(
           )
         }
       }
-      Text("スタイラス ダブルタップ割当", style = MaterialTheme.typography.labelMedium)
+      Text("「ペン」ボタンを2回タップしたとき", style = MaterialTheme.typography.labelMedium)
       Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         StylusButtonAction.entries.forEach { act ->
           FilterChip(

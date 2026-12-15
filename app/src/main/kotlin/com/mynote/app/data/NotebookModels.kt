@@ -102,9 +102,10 @@ enum class FingerTouchMode(val displayName: String) {
 enum class EraserSize(val label: String, val radiusDp: Float) {
   FINE("極細", 2f), SMALL("小", 4f), MEDIUM("中", 8f), LARGE("大", 16f);
 
-  fun radiusPx(density: Float, pressure: Float, pressureEnabled: Boolean): Float {
+  fun radiusPx(density: Float, pressure: Float, pressureEnabled: Boolean, diameter: Float = 0f): Float {
     val factor = if (pressureEnabled && pressure.isFinite()) 0.75f + 0.5f * pressure.coerceIn(0f, 1f) else 1f
-    return radiusDp * density * factor
+    val radius = if (diameter in 2f..48f) diameter / 2f else radiusDp
+    return radius * density * factor
   }
 }
 
@@ -129,6 +130,7 @@ enum class StylusButtonAction(val displayName: String) {
   ERASER("消しゴム"),
   LASSO("なげなわ"),
   PAN("パン移動"),
+  PREVIOUS_TOOL("直前の道具"),
   SWITCH_PEN("ペン切替"),
   UNDO("元に戻す"),
   NONE("割り当てなし"),
@@ -1087,7 +1089,7 @@ data class AppSettings(
   val stylusOnlyDrawing: Boolean = true,
   val stylusPrimaryButtonAction: StylusButtonAction = StylusButtonAction.LASSO,
   val stylusSecondaryButtonAction: StylusButtonAction = StylusButtonAction.ERASER,
-  val stylusDoubleTapAction: StylusButtonAction = StylusButtonAction.SWITCH_PEN,
+  val stylusDoubleTapAction: StylusButtonAction = StylusButtonAction.PREVIOUS_TOOL,
   val scribbleEraseSensitivity: Float = 0.55f,
   val leftHandedMode: Boolean = false,
   val recentPenColors: List<Long> = DEFAULT_RECENT_PEN_COLORS,
@@ -1126,6 +1128,9 @@ data class AppSettings(
   val showPersistentPageNavButtons: Boolean = true,
   val eraserFilter: EraserFilter = EraserFilter.ALL,
   val lassoFilter: LassoFilter = LassoFilter.ALL,
+  val customEraserDiameter: Float = 0f,
+  val favoriteTools: List<String> = listOf("LASSO", "SHAPE"),
+  val compactTools: Boolean = true,
   val eraserSize: EraserSize = EraserSize.SMALL,
   val eraserMode: EraserMode = EraserMode.PARTIAL_SEGMENT,
   val pressureEraseEnabled: Boolean = true,

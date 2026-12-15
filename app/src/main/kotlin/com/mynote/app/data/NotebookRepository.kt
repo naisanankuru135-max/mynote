@@ -1,5 +1,6 @@
 package com.mynote.app.data
 
+import kotlinx.coroutines.ensureActive
 import android.content.Context
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -43,7 +44,11 @@ data class BackupMergeReport(
   val deletedFolders: Int = 0,
   val localHasNewerOrExtraData: Boolean = false,
   val remoteWasEmpty: Boolean = false,
-)
+  val savedLocalCopies: Int = 0,
+) {
+  val recoveryNotice: String
+    get() = if (savedLocalCopies == 0) "" else "同期前の端末版${savedLocalCopies}冊はゴミ箱から復元できます。"
+}
 
 data class DueTapeItem(
   val notebookId: String,
@@ -321,6 +326,11 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     val (loaded, loadedFolders, loadedSettings) = withContext(Dispatchers.IO) {
       ioMutex.withLock {
         ensureRoot()
+        recoverInterruptedSync()
+        if (!indexFile.exists() && !indexMirror.exists() &&
+          notebooksDir.listFiles()?.any { File(it, "meta.json").isFile } == true) {
+          throw IOException("ノート一覧が見つかりません。保存済みのファイルは保持しています")
+        }
         Triple(readIndexLocked(), readFoldersLocked(), readSettingsLocked())
       }.also {
         runCatching { MediaGarbageCollector.pruneWorkspaceGarbage(rootDir, appContext?.cacheDir) }
@@ -722,9 +732,9 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     val updatedList = withContext(Dispatchers.IO) {
       ioMutex.withLock {
         ensureRoot()
+        val current = readIndexLocked().filterNot { it.id == notebookId }
         File(notebooksDir, notebookId).deleteRecursively()
         appContext?.let { PdfEditPreviewCache.deleteNotebookCache(it, notebookId) }
-        val current = readIndexLocked().filterNot { it.id == notebookId }
         writeIndexLocked(current)
         upsertNotebookTombstoneLocked(notebookId, now)
         current
@@ -811,8 +821,8 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     val updatedList = withContext(Dispatchers.IO) {
       ioMutex.withLock {
         ensureRoot()
-        writeDocumentLocked(updatedDoc)
         val current = readIndexLocked()
+        writeDocumentLocked(updatedDoc)
         val replaced = if (current.any { it.id == updatedMeta.id }) {
           current.map { if (it.id == updatedMeta.id) updatedMeta else it }
         } else {
@@ -1263,68 +1273,62 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   }
 
   override suspend fun findMatchingNotebookIds(query: String): Set<String> = withContext(Dispatchers.IO) {
-    val trimmed = query.trim()
-    if (trimmed.isEmpty()) return@withContext emptySet()
-    val tokens = tokenizeSearchQuery(trimmed)
+    val terms = notebookSearchTerms(query)
+    if (terms.isEmpty()) return@withContext emptySet()
     val metas = ioMutex.withLock {
       ensureRoot()
       readIndexLocked().filter { it.deletedAtMs == null && !it.isLocked }
     }
     val matches = HashSet<String>()
     for (meta in metas) {
-      if (meta.title.contains(trimmed, ignoreCase = true) ||
-        meta.tags.any { it.contains(trimmed, ignoreCase = true) }
-      ) {
-        matches.add(meta.id)
-        continue
+      coroutineContext.ensureActive()
+      val remaining = terms.toMutableSet()
+      fun checkText(text: String) {
+        if (remaining.isEmpty() || text.isBlank()) return
+        val key = notebookSearchKey(text)
+        remaining.removeAll { term -> term in key }
       }
-      val doc = ioMutex.withLock { readDocumentLocked(meta.id) } ?: continue
-      if (doc.documentBlocks.any { it.text.contains(trimmed, ignoreCase = true) || tokens.any { tk -> it.text.contains(tk, ignoreCase = true) } }) {
-        matches.add(meta.id)
-        continue
-      }
-      if (doc.audioClips.any { clip ->
-          clip.title.contains(trimmed, ignoreCase = true) ||
-            clip.transcript.contains(trimmed, ignoreCase = true) ||
-            clip.aiSummary.contains(trimmed, ignoreCase = true) ||
-            tokens.any { tk ->
-              clip.transcript.contains(tk, ignoreCase = true) ||
-                clip.aiSummary.contains(tk, ignoreCase = true)
-            }
+      checkText(meta.title)
+      meta.tags.forEach(::checkText)
+      if (remaining.isNotEmpty()) {
+        val doc = ioMutex.withLock { readDocumentLocked(meta.id) } ?: continue
+        doc.documentBlocks.forEach { block ->
+          checkText(block.text)
+          block.tableRows.forEach { it.forEach(::checkText) }
         }
-      ) {
-        matches.add(meta.id)
-        continue
-      }
-      var matchedInPages = false
-      for (page in doc.pages) {
-        if (page.recognizedHandwritingText.contains(trimmed, ignoreCase = true) ||
-          tokens.any { tk -> page.recognizedHandwritingText.contains(tk, ignoreCase = true) }
-        ) {
-          matchedInPages = true
-          break
+        doc.audioClips.forEach { clip ->
+          checkText(clip.title)
+          checkText(clip.transcript)
+          checkText(clip.aiSummary)
         }
-        val objsFile = objectsFile(meta.id, page.id)
-        if (objsFile.exists()) {
-          val rawObjs = runCatching { objsFile.readText() }.getOrDefault("")
-          if (rawObjs.contains(trimmed, ignoreCase = true) || tokens.any { tk -> rawObjs.contains(tk, ignoreCase = true) }) {
-            matchedInPages = true
-            break
+        doc.pages.forEach { checkText(it.recognizedHandwritingText) }
+        for (page in doc.pages) {
+          coroutineContext.ensureActive()
+          if (remaining.isEmpty()) break
+          val file = objectsFile(meta.id, page.id)
+          if (!file.isFile) continue
+          val objs = loadPageObjects(meta.id, page.id)
+          objs.textBoxes.forEach { checkText(it.text) }
+          objs.stickyNotes.forEach { checkText(it.title); checkText(it.body) }
+          objs.tables.forEach { it.cells.forEach(::checkText) }
+          objs.tapes.forEach { checkText(it.label) }
+          objs.formFieldValues.values.forEach(::checkText)
+          objs.pdfHighlights.forEach { checkText(it.extractedText); checkText(it.translatedText) }
+          objs.shapes.forEach { checkText(it.labelText) }
+          objs.referenceLinks.forEach { checkText(it.label); checkText(it.excerptText) }
+          objs.internalLinks.forEach { checkText(it.label) }
+          objs.pageTranslations.forEach { checkText(it.originalText); checkText(it.translatedText) }
+          objs.comments.forEach { thread ->
+            checkText(thread.body)
+            thread.replies.forEach { checkText(it.text) }
           }
+          objs.pdfTextEdits.forEach { checkText(it.newText) }
+        }
+        if (remaining.isNotEmpty() && meta.hasPdf) {
+          loadOrBuildPdfTextIndex(meta.id).values.forEach(::checkText)
         }
       }
-      if (!matchedInPages && meta.hasPdf) {
-        val pdfIndex = loadOrBuildPdfTextIndex(meta.id)
-        if (pdfIndex.values.any { pageText ->
-            pageText.contains(trimmed, ignoreCase = true) || tokens.any { tk -> pageText.contains(tk, ignoreCase = true) }
-          }
-        ) {
-          matchedInPages = true
-        }
-      }
-      if (matchedInPages) {
-        matches.add(meta.id)
-      }
+      if (remaining.isEmpty()) matches.add(meta.id)
     }
     matches
   }
@@ -1844,14 +1848,39 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
           var addedNotebooks = 0
           var updatedNotebooks = 0
           var deletedNotebooks = 0
+          val savedCopies = mutableListOf<NotebookMeta>()
 
           for (nbId in allNbIds) {
+            if (nbId.isBlank() || File(notebooksDir, nbId).canonicalFile.parentFile != notebooksDir.canonicalFile) {
+              throw IOException("ノートの保存場所が正しくありません")
+            }
             val localMeta = localNbMap[nbId]
             val remoteEntry = remoteEntries[nbId]
             val localActiveUpdated = localMeta?.takeIf { it.deletedAtMs == null }?.updatedAtMs ?: -1L
             val remoteUpdated = remoteEntry?.doc?.meta?.updatedAtMs ?: -1L
             val tomb = mergedNbTombMap[nbId]
             val maxActiveUpdated = maxOf(localActiveUpdated, remoteUpdated)
+
+            val remoteDeletes = tomb != null && tomb.deletedAtMs >= maxActiveUpdated
+            if (localMeta != null && (remoteDeletes || remoteUpdated > localActiveUpdated)) {
+              // Retain an unsynced local revision outside the live sync set.
+              if (localMeta.deletedAtMs == null && localActiveUpdated > localMeta.driveSyncedAtMs &&
+                localActiveUpdated > localMeta.createdAtMs) {
+                val original = readDocumentLocked(nbId) ?: throw IOException("端末版の読み込みに失敗しました")
+                val copy = localMeta.copy(
+                  id = UUID.randomUUID().toString(),
+                  title = "同期前・${localMeta.title}",
+                  deletedAtMs = System.currentTimeMillis(),
+                  driveSyncedAtMs = 0L,
+                )
+                val backup = File(notebooksDir, copy.id)
+                File(notebooksDir, nbId).copyRecursively(backup, overwrite = false)
+                writeDocumentLocked(original.copy(meta = copy))
+                savedCopies.add(copy)
+                writeIndexLocked(localIndex + savedCopies)
+                nextIndex.add(copy)
+              }
+            }
 
             when {
               tomb != null && tomb.deletedAtMs >= maxActiveUpdated -> {
@@ -1863,8 +1892,8 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
               }
               localMeta == null && remoteEntry != null -> {
                 val targetDir = File(notebooksDir, nbId)
-                if (targetDir.exists()) targetDir.deleteRecursively()
-                remoteEntry.sourceDir.copyRecursively(targetDir, overwrite = true)
+                if (targetDir.exists()) throw IOException("未登録のノートを保護するため同期を停止しました")
+                replaceSyncedDirectory(targetDir, remoteEntry.sourceDir)
                 val cleanMeta = remoteEntry.doc.meta.copy(
                   deletedAtMs = null,
                   folderId = remoteEntry.doc.meta.folderId?.takeIf { it in validMergedFolderIds },
@@ -1875,8 +1904,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
               }
               localMeta != null && remoteEntry != null && remoteUpdated > localActiveUpdated -> {
                 val targetDir = File(notebooksDir, nbId)
-                if (targetDir.exists()) targetDir.deleteRecursively()
-                remoteEntry.sourceDir.copyRecursively(targetDir, overwrite = true)
+                replaceSyncedDirectory(targetDir, remoteEntry.sourceDir)
                 val cleanMeta = remoteEntry.doc.meta.copy(
                   deletedAtMs = null,
                   folderId = remoteEntry.doc.meta.folderId?.takeIf { it in validMergedFolderIds },
@@ -1931,6 +1959,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
             normalizedFolders,
             nextIndex,
             BackupMergeReport(
+              savedLocalCopies = savedCopies.size,
               addedNotebooks = addedNotebooks,
               updatedNotebooks = updatedNotebooks,
               deletedNotebooks = deletedNotebooks,
@@ -2089,29 +2118,73 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     if (!notebooksDir.exists()) notebooksDir.mkdirs()
   }
 
-  private fun readIndexLocked(): List<NotebookMeta> {
-    if (!indexFile.exists()) return emptyList()
-    return try {
-      json.decodeFromString<List<NotebookMeta>>(indexFile.readText())
-    } catch (e: Exception) {
-      android.util.Log.e("NotebookRepository", "Failed to decode index.json", e)
-      emptyList()
+  private fun recoverInterruptedSync() {
+    val pending = File(rootDir, "sync-rollback")
+    for (previous in pending.listFiles().orEmpty()) {
+      if (!previous.isDirectory || !File(previous, "meta.json").isFile) continue
+      val target = File(notebooksDir, previous.name)
+      if (!target.exists()) {
+        if (!previous.renameTo(target)) throw IOException("同期前のファイルを復元できません")
+      } else if (File(target, "meta.json").isFile) {
+        previous.deleteRecursively()
+      }
     }
   }
 
+  private fun replaceSyncedDirectory(target: File, source: File) {
+    val staged = File(rootDir, "incoming-${UUID.randomUUID()}")
+    val pending = File(rootDir, "sync-rollback").apply { mkdirs() }
+    val previous = File(pending, target.name)
+    if (previous.exists()) throw IOException("同期前のファイルを保護しています。アプリを開き直してください")
+    try {
+      source.copyRecursively(staged, overwrite = false)
+      if (target.exists() && !target.renameTo(previous)) throw IOException("同期前のノートを退避できません")
+      if (!staged.renameTo(target)) {
+        if (previous.exists()) previous.renameTo(target)
+        throw IOException("同期を中断しました。空き容量を確認してください")
+      }
+      previous.deleteRecursively()
+    } finally {
+      staged.deleteRecursively()
+    }
+  }
+
+  private val indexMirror get() = File(rootDir, "index.recovery.json")
+
+  private fun readIndexLocked(): List<NotebookMeta> = readIndexStrictLocked()
+
   private fun readIndexStrictLocked(): List<NotebookMeta> {
-    if (!indexFile.exists()) return emptyList()
-    val raw = indexFile.readText()
-    if (raw.isBlank()) return emptyList()
+    if (!indexFile.exists() && !indexMirror.exists()) return emptyList()
     return try {
-      json.decodeFromString<List<NotebookMeta>>(raw)
-    } catch (e: Exception) {
-      throw IOException("ノート一覧(index.json)の読み込みに失敗しました: ${e.message}", e)
+      json.decodeFromString<List<NotebookMeta>>(indexFile.readText())
+    } catch (failure: Exception) {
+      val raw = try {
+        indexMirror.readText()
+      } catch (_: IOException) {
+        throw IOException("ノート一覧を読み込めません。元のファイルを保持しました", failure)
+      }
+      val recovered = try {
+        json.decodeFromString<List<NotebookMeta>>(raw)
+      } catch (error: Exception) {
+        throw IOException("ノート一覧の復旧用コピーも読み込めません", error)
+      }
+      if (recovered.any { !File(File(notebooksDir, it.id), "meta.json").isFile }) {
+        throw IOException("復旧用の一覧と保存内容が一致しません")
+      }
+      atomicWrite(indexFile, raw)
+      recovered
     }
   }
 
   private fun writeIndexLocked(items: List<NotebookMeta>) {
-    atomicWrite(indexFile, json.encodeToString(items))
+    val raw = json.encodeToString(items)
+    atomicWrite(indexFile, raw)
+    try {
+      atomicWrite(indexMirror, raw)
+    } catch (_: IOException) {
+      // Never restore an outdated list after a deletion.
+      indexMirror.delete()
+    }
   }
 
   private fun readFoldersLocked(): List<NotebookFolder> {
@@ -2281,9 +2354,14 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   private fun atomicWrite(target: File, content: String) {
     target.parentFile?.mkdirs()
     val tmp = File(target.parentFile, "${target.name}.${UUID.randomUUID()}.tmp")
-    tmp.writeText(content)
-    if (!tmp.renameTo(target)) {
-      target.writeText(content)
+    try {
+      tmp.outputStream().use { stream ->
+        stream.write(content.toByteArray(Charsets.UTF_8))
+        stream.fd.sync()
+      }
+      java.nio.file.Files.move(tmp.toPath(), target.toPath(),
+        java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    } finally {
       tmp.delete()
     }
   }
@@ -2921,3 +2999,9 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     }
   }
 }
+
+internal fun notebookSearchKey(text: String): String =
+  java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC).lowercase()
+
+internal fun notebookSearchTerms(query: String): List<String> =
+  notebookSearchKey(query).split(Regex("""\s+""")).filter(String::isNotEmpty).distinct()

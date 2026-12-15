@@ -306,6 +306,8 @@ data class EditorUiState(
   val aiAgentLog: List<String> = emptyList(),
   val pendingAgentDeletePageConfirm: Boolean = false,
   val pendingDriveConsent: PendingIntent? = null,
+  val driveConflict: com.mynote.app.data.DriveBackupFile? = null,
+  val reviewStatus: String? = null,
   val isMirroringDrive: Boolean = false,
   val spellCheckBanner: String? = null,
   val spellCheckIssues: List<SpellIssue> = emptyList(),
@@ -457,6 +459,7 @@ class EditorViewModel(
           }
         } catch (e: Exception) {
           android.util.Log.w("EditorViewModel", "Persistence task failed", e)
+          _uiState.update { it.copy(statusMessage = "保存できませんでした。空き容量を確認し、ノートを閉じずに再度編集してください") }
         }
       }
     }
@@ -572,16 +575,19 @@ class EditorViewModel(
     return result
   }
 
+  private var pdfPrefetch: kotlinx.coroutines.Job? = null
   private fun prefetchAdjacentPdfPages(meta: NotebookMeta, pages: List<PageMeta>, centerIdx: Int) {
+    pdfPrefetch?.cancel()
     if (!meta.hasPdf) return
     val pdfFile = repository.getPdfFile(notebookId)
-    val adjacentPages = listOf(centerIdx - 1, centerIdx + 1, centerIdx + 2)
+    val adjacentPages = listOf(centerIdx + 1, centerIdx - 1)
       .mapNotNull { i -> pages.getOrNull(i)?.takeIf { it.pdfSourceFileName == null && it.pdfPageIndex != null } }
     val indices = adjacentPages.mapNotNull { it.pdfPageIndex }
     val rotations = adjacentPages.mapNotNull { p -> p.pdfPageIndex?.let { it to p.rotationDegrees } }.toMap()
     if (indices.isNotEmpty()) {
-      viewModelScope.launch {
-        PdfHelper.prefetchPdfPages(pdfFile, indices, 1440, rotations)
+      pdfPrefetch = viewModelScope.launch {
+        kotlinx.coroutines.delay(120)
+        PdfHelper.prefetchPdfPages(pdfFile, indices.take(1), 1440, rotations)
       }
     }
   }
@@ -662,8 +668,11 @@ class EditorViewModel(
     _uiState.update { it.copy(statusMessage = message) }
   }
 
+  private var previousTool = EditorTool.ERASER
+
   fun selectTool(tool: EditorTool) {
     val prev = _uiState.value.activeTool
+    if (tool != prev) previousTool = prev
     if (tool != EditorTool.LASSO) clearLassoSelection()
     if (prev == EditorTool.PDF_TEXT_EDIT && tool != EditorTool.PDF_TEXT_EDIT) {
       _uiState.update { it.copy(activePdfEditSession = null) }
@@ -801,6 +810,7 @@ class EditorViewModel(
   }
 
   fun selectPenSlot(index: Int) {
+    if (_uiState.value.activeTool != EditorTool.PEN) previousTool = _uiState.value.activeTool
     val validIndex = index.coerceIn(0, _uiState.value.penBox.lastIndex)
     _uiState.update {
       it.copy(selectedSlotIndex = validIndex, activeTool = EditorTool.PEN)
@@ -947,7 +957,7 @@ class EditorViewModel(
   }
 
   fun setEraserSize(size: com.mynote.app.data.EraserSize) {
-    updateSettingsInline { it.copy(eraserSize = size) }
+    updateSettingsInline { it.copy(eraserSize = size, customEraserDiameter = 0f) }
   }
 
   fun setEraserMode(mode: EraserMode) {
@@ -978,6 +988,10 @@ class EditorViewModel(
 
   fun onStylusButtonAction(action: StylusButtonAction) {
     when (action) {
+      StylusButtonAction.PREVIOUS_TOOL -> selectTool(previousTool)
+      StylusButtonAction.LASSO -> selectTool(EditorTool.LASSO)
+      StylusButtonAction.PAN -> selectTool(EditorTool.PAN)
+      StylusButtonAction.ERASER -> selectTool(EditorTool.ERASER)
       StylusButtonAction.UNDO -> undo()
       StylusButtonAction.SWITCH_PEN -> {
         val nextSlot = (_uiState.value.selectedSlotIndex + 1) % _uiState.value.penBox.size.coerceAtLeast(1)
@@ -1409,7 +1423,7 @@ class EditorViewModel(
     val meshToEraser: AffineTransform = createAffineTransform(worldToScreen) ?: AffineTransform.IDENTITY
     val from = prev ?: currentVec
     val segment = MutableSegment(from, currentVec)
-    val effectivePad = state.settings.eraserSize.radiusPx(density, pressure, state.settings.pressureEraseEnabled)
+    val effectivePad = state.settings.eraserSize.radiusPx(density, pressure, state.settings.pressureEraseEnabled, state.settings.customEraserDiameter)
     val eraserBox = MutableParallelogram().populateFromSegmentAndPadding(segment, effectivePad)
 
     val survivors: List<TimedStroke> = if (effFilter == EraserFilter.TAPE_ONLY || effFilter == EraserFilter.SHAPES_ONLY) {
@@ -2234,7 +2248,7 @@ class EditorViewModel(
     val meshToEraser: AffineTransform = createAffineTransform(worldToScreen) ?: AffineTransform.IDENTITY
     val from = prev ?: currentVec
     val segment = MutableSegment(from, currentVec)
-    val effectivePad = state.settings.eraserSize.radiusPx(density, pressure, state.settings.pressureEraseEnabled)
+    val effectivePad = state.settings.eraserSize.radiusPx(density, pressure, state.settings.pressureEraseEnabled, state.settings.customEraserDiameter)
     val eraserBox = MutableParallelogram().populateFromSegmentAndPadding(segment, effectivePad)
 
     if (effFilter == EraserFilter.TAPE_ONLY || effFilter == EraserFilter.SHAPES_ONLY) {
@@ -7013,14 +7027,20 @@ class EditorViewModel(
     }
   }
 
-  fun mirrorPdfToDrive(context: Context, isAutoExit: Boolean = false, forceOverwrite: Boolean = true) {
+  @Volatile private var consentForCopy = false
+
+  fun dismissDriveConflict() { _uiState.update { it.copy(driveConflict = null) } }
+
+  fun mirrorPdfToDrive(context: Context, isAutoExit: Boolean = false, saveCopy: Boolean = false) {
     val st = _uiState.value
-    if (isAutoExit && !st.settings.drivePdfAutoMirror) return
+    if (st.isMirroringDrive || (isAutoExit && !st.settings.drivePdfAutoMirror)) return
+    val sync = context.getSharedPreferences("pdf_mirror_versions", Context.MODE_PRIVATE)
     val doc = snapshotCurrentDocument() ?: return
     val cachedToken = st.settings.googleDriveAccessToken
+    if (isAutoExit) sync.edit().putBoolean("pending_$notebookId", true).apply()
     if (cachedToken.isBlank() && isAutoExit) return
     val appCtx = context.applicationContext
-    _uiState.update { it.copy(isMirroringDrive = true) }
+    _uiState.update { it.copy(isMirroringDrive = true, driveConflict = null) }
     MyNotePersistenceScope.scope.launch {
       PdfAdvancedHelper.mirrorNotebookPdfToDrive(
         context = appCtx,
@@ -7031,16 +7051,25 @@ class EditorViewModel(
           updateSettingsInline { it.copy(googleDriveAccessToken = newToken, isGoogleDriveLinked = true) }
         },
         onNeedsConsent = { pi ->
-          if (!isAutoExit) _uiState.update { it.copy(pendingDriveConsent = pi) }
+          if (!isAutoExit) {
+            consentForCopy = saveCopy
+            _uiState.update { it.copy(pendingDriveConsent = pi) }
+          }
         },
-        forceOverwrite = forceOverwrite,
+        expectedRemoteId = sync.getString("id_$notebookId", null),
+        expectedRemoteModifiedTime = sync.getString("time_$notebookId", null),
+        saveCopy = saveCopy,
       ).onSuccess { uploaded ->
+        if (!saveCopy) sync.edit().remove("pending_$notebookId").putString("id_$notebookId", uploaded.id)
+          .putString("time_$notebookId", uploaded.modifiedTime).apply()
         _uiState.update {
           it.copy(isMirroringDrive = false, statusMessage = "DriveへPDFミラー完了: ${uploaded.name}")
         }
       }.onFailure { err ->
         _uiState.update {
-          it.copy(isMirroringDrive = false, statusMessage = if (isAutoExit) it.statusMessage else err.message)
+          it.copy(isMirroringDrive = false,
+            driveConflict = (err as? com.mynote.app.data.DriveConflictException)?.remoteFile,
+            statusMessage = if (isAutoExit || err is com.mynote.app.data.DriveConflictException) it.statusMessage else err.message)
         }
       }
     }
@@ -7055,7 +7084,7 @@ class EditorViewModel(
       val token = DriveAuthManager.extractTokenFromIntent(context, resultData).getOrNull()
       if (!token.isNullOrBlank()) {
         updateSettingsInline { it.copy(googleDriveAccessToken = token, isGoogleDriveLinked = true) }
-        mirrorPdfToDrive(context, isAutoExit = false)
+        mirrorPdfToDrive(context, isAutoExit = false, saveCopy = consentForCopy)
       }
     }
   }
@@ -8045,7 +8074,32 @@ class EditorViewModel(
     }
   }
 
+  fun resetQuizReview() {
+    _uiState.update { if (it.reviewStatus == "保存中…") it else it.copy(reviewStatus = null) }
+  }
+
+  fun saveQuizReview(missed: List<QuizQuestion>) {
+    val state = _uiState.value
+    val source = state.meta ?: return
+    if (source.isLocked || missed.isEmpty() || state.reviewStatus == "保存中…") return
+    _uiState.update { it.copy(reviewStatus = "保存中…") }
+    viewModelScope.launch {
+      try {
+        val created = repository.createNotebookFromMarkdown(
+          "復習・${source.title}", reviewBlocks(missed, state.currentPageIndex), source.folderId,
+        )
+        checkNotNull(created)
+        _uiState.update { it.copy(reviewStatus = "復習ノートを保存しました") }
+      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        _uiState.update { it.copy(reviewStatus = "保存できません。空き容量を確認して再度お試しください") }
+      }
+    }
+  }
+
   fun recordQuizAttempt(correctCount: Int, totalCount: Int) {
+    _uiState.update { it.copy(reviewStatus = null) }
     val st = _uiState.value
     val rec = QuizAttemptRecord(
       notebookId = notebookId,

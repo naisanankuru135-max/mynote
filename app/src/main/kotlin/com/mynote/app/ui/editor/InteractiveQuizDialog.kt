@@ -56,9 +56,13 @@ import java.util.Locale
 fun InteractiveQuizDialog(
   questions: List<QuizQuestion>,
   history: List<QuizAttemptRecord>,
+  onReview: ((List<QuizQuestion>) -> Unit)? = null,
+  reviewStatus: String? = null,
+  onRetry: () -> Unit = {},
   onSaveAttempt: (correctCount: Int, totalCount: Int) -> Unit,
   onDismiss: () -> Unit,
 ) {
+  val missed = remember(questions) { androidx.compose.runtime.mutableStateListOf<QuizQuestion>() }
   var currentIndex by remember(questions) { mutableIntStateOf(0) }
   var selectedChoiceIndex by remember(questions, currentIndex) { mutableIntStateOf(-1) }
   var fillInput by remember(questions, currentIndex) { mutableStateOf("") }
@@ -106,6 +110,17 @@ fun InteractiveQuizDialog(
             }
           }
 
+          if (missed.isNotEmpty()) {
+            Text("復習する問題　${missed.size}問", fontWeight = FontWeight.Bold)
+            if (onReview != null && reviewStatus != "保存中…" && reviewStatus != "復習ノートを保存しました") {
+              Button(onClick = { onReview(missed.toList()) }) { Text("間違えた問題をノートにまとめる") }
+            }
+            reviewStatus?.let { Text(it) }
+            missed.forEach { item ->
+              Text(item.question)
+              Text("正解　${item.correctAnswer}", color = MaterialTheme.colorScheme.primary)
+            }
+          } else Text("全問正解です")
           if (history.isNotEmpty()) {
             HorizontalDivider()
             Text("過去のスコア履歴", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
@@ -146,7 +161,7 @@ fun InteractiveQuizDialog(
                   answered = true
                   if (fillInput.trim().equals(expected.trim(), ignoreCase = true)) {
                     score++
-                  }
+                  } else missed.add(q)
                 },
                 enabled = fillInput.isNotBlank(),
               ) { Text("解答を確認") }
@@ -178,7 +193,7 @@ fun InteractiveQuizDialog(
                   if (!answered) {
                     selectedChoiceIndex = idx
                     answered = true
-                    if (isCorrect) score++
+                    if (isCorrect) score++ else missed.add(q)
                   }
                 },
                 shape = RoundedCornerShape(10.dp),
@@ -189,7 +204,7 @@ fun InteractiveQuizDialog(
                 Text(
                   text = "${('A' + idx)}. $choice",
                   style = MaterialTheme.typography.bodyMedium,
-                  color = Color(0xFF1E293B),
+                  color = if (answered && (isCorrect || isSelected)) Color(0xFF1E293B) else MaterialTheme.colorScheme.onSurfaceVariant,
                   modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                 )
               }
@@ -234,7 +249,12 @@ fun InteractiveQuizDialog(
     },
     dismissButton = {
       if (finished) {
-        OutlinedButton(onClick = {
+        OutlinedButton(enabled = reviewStatus != "保存中…", onClick = {
+          onRetry()
+          missed.clear()
+          answered = false
+          selectedChoiceIndex = -1
+          fillInput = ""
           currentIndex = 0
           score = 0
           finished = false
@@ -248,4 +268,13 @@ fun InteractiveQuizDialog(
       }
     },
   )
+}
+
+internal fun reviewBlocks(questions: List<QuizQuestion>, page: Int) = buildList {
+  questions.forEachIndexed { index, question ->
+    add(com.mynote.app.data.DocumentBlock(type = com.mynote.app.data.DocumentBlockType.CHECKLIST,
+      text = "${index + 1}. ${question.question}（p.${page + 1}）"))
+    add(com.mynote.app.data.DocumentBlock(text = "正解　${question.correctAnswer}"))
+    if (question.explanation.isNotBlank()) add(com.mynote.app.data.DocumentBlock(text = question.explanation))
+  }
 }

@@ -214,7 +214,8 @@ object GoogleDriveClient {
     file: File,
     mimeType: String = "application/pdf",
     expectedRemoteModifiedTime: String? = null,
-    forceOverwrite: Boolean = true,
+    forceOverwrite: Boolean = false,
+    expectedRemoteId: String? = null,
     targetFolderId: String? = null,
   ): Result<DriveBackupFile> = withContext(Dispatchers.IO) {
     val cleanToken = accessToken.trim()
@@ -225,14 +226,12 @@ object GoogleDriveClient {
       return@withContext Result.failure(IllegalStateException("アップロードするファイルが見つかりません。"))
     }
     val existing = if (targetFolderId != null) {
-      findFileInFolder(cleanToken, targetFolderId, fileName)
+      runCatching { findFileInFolder(cleanToken, targetFolderId, fileName) }
+        .getOrElse { return@withContext Result.failure(it) }
     } else {
-      listBackupFiles(cleanToken).getOrNull()?.firstOrNull { it.name == fileName }
+      listBackupFiles(cleanToken).getOrElse { return@withContext Result.failure(it) }.firstOrNull { it.name == fileName }
     }
-    if (existing != null && !forceOverwrite &&
-      !expectedRemoteModifiedTime.isNullOrBlank() &&
-      existing.modifiedTime != expectedRemoteModifiedTime
-    ) {
+    if (existing != null && !forceOverwrite && !matchesMirror(existing, expectedRemoteId, expectedRemoteModifiedTime)) {
       return@withContext Result.failure(DriveConflictException(existing))
     }
     if (existing == null || !isValidDriveFileId(existing.id)) {
@@ -316,9 +315,11 @@ object GoogleDriveClient {
         readTimeout = 20_000
         setRequestProperty("Authorization", "Bearer $cleanToken")
       }
-      if (conn.responseCode !in 200..299) return null
+      if (conn.responseCode !in 200..299) throw driveHttpException("", conn.responseCode)
       val body = conn.inputStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-      val obj = JSONObject(body).optJSONArray("files")?.optJSONObject(0) ?: return null
+      val files = JSONObject(body).getJSONArray("files")
+      if (files.length() > 1) throw IOException("Driveに同名のPDFが複数あります。名前を整理してください")
+      val obj = files.optJSONObject(0) ?: return null
       DriveBackupFile(
         id = obj.optString("id"),
         name = obj.optString("name", fileName),
@@ -326,8 +327,6 @@ object GoogleDriveClient {
         sizeBytes = obj.optString("size").toLongOrNull() ?: 0L,
         mimeType = obj.optString("mimeType", "application/pdf"),
       )
-    } catch (_: Exception) {
-      null
     } finally {
       conn?.disconnect()
     }
@@ -570,3 +569,6 @@ object GoogleDriveClient {
     return "Google Drive APIエラー: ${msg ?: "HTTP $code"}"
   }
 }
+
+internal fun matchesMirror(remote: DriveBackupFile, id: String?, modified: String?): Boolean =
+  !id.isNullOrBlank() && !modified.isNullOrBlank() && remote.id == id && remote.modifiedTime == modified

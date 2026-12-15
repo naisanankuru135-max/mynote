@@ -462,6 +462,45 @@ private fun SingleEditorPane(
     viewModel.onDriveConsentResult(context, res.data)
   }
 
+  val mirrorNoteId = uiState.meta?.id
+  LaunchedEffect(mirrorNoteId) {
+    if (mirrorNoteId != null) {
+      val versions = context.getSharedPreferences("pdf_mirror_versions", android.content.Context.MODE_PRIVATE)
+      if (versions.getBoolean("pending_$mirrorNoteId", false)) {
+        android.widget.Toast.makeText(context, "前回のDrive保存は未完了です。PDFミラーから再試行できます", android.widget.Toast.LENGTH_LONG).show()
+      }
+    }
+  }
+  uiState.driveConflict?.let { remote ->
+    AlertDialog(
+      onDismissRequest = viewModel::dismissDriveConflict,
+      title = { Text("DriveのPDFを保護しました") },
+      text = {
+        Column {
+          Text("別の更新があるか、初めて同期するファイルです。両方の内容を残せます。")
+          val localTime = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(uiState.meta?.updatedAtMs ?: 0L))
+          val remoteTime = runCatching {
+            java.text.DateFormat.getDateTimeInstance().format(java.util.Date.from(java.time.Instant.parse(remote.modifiedTime)))
+          }.getOrDefault(remote.modifiedTime)
+          Text("端末　$localTime")
+          Text("Drive　$remoteTime\n${remote.name}（${remote.sizeBytes / 1024} KB）")
+          TextButton(onClick = {
+            runCatching {
+              val url = android.net.Uri.parse("https://drive.google.com/open").buildUpon().appendQueryParameter("id", remote.id).build()
+              context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, url))
+            }.onFailure {
+              android.widget.Toast.makeText(context, "Driveでファイル名を検索してください", android.widget.Toast.LENGTH_LONG).show()
+            }
+          }) { Text("Drive版を開いて比較") }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = { viewModel.mirrorPdfToDrive(context, saveCopy = true) }) { Text("端末版を別名で保存") }
+      },
+      dismissButton = { TextButton(onClick = viewModel::dismissDriveConflict) { Text("保留") } },
+    )
+  }
+
   LaunchedEffect(uiState.pendingDriveConsent) {
     val pi = uiState.pendingDriveConsent ?: return@LaunchedEffect
     viewModel.clearPendingDriveConsent()
@@ -1293,6 +1332,7 @@ private fun SingleEditorPane(
             fingerTouchMode = uiState.settings.fingerTouchMode,
             isZoomLocked = uiState.isZoomLocked,
             isCanvasLocked = uiState.isCanvasLocked,
+            customEraserDiameter = uiState.settings.customEraserDiameter,
             eraserSize = uiState.settings.eraserSize,
             pressureEraseEnabled = uiState.settings.pressureEraseEnabled,
             stylusPrimaryButtonAction = uiState.settings.stylusPrimaryButtonAction,
@@ -1410,6 +1450,7 @@ private fun SingleEditorPane(
                   isZoomLocked = uiState.isZoomLocked,
                   isCanvasLocked = uiState.isCanvasLocked,
                   leftHandedMode = uiState.settings.leftHandedMode,
+                  customEraserDiameter = uiState.settings.customEraserDiameter,
                   eraserSize = uiState.settings.eraserSize,
                   pressureEraseEnabled = uiState.settings.pressureEraseEnabled,
                   stylusPrimaryButtonAction = uiState.settings.stylusPrimaryButtonAction,
@@ -1473,6 +1514,7 @@ private fun SingleEditorPane(
                   isZoomLocked = uiState.isZoomLocked,
                   isCanvasLocked = uiState.isCanvasLocked,
                   leftHandedMode = uiState.settings.leftHandedMode,
+                  customEraserDiameter = uiState.settings.customEraserDiameter,
                   eraserSize = uiState.settings.eraserSize,
                   pressureEraseEnabled = uiState.settings.pressureEraseEnabled,
                   stylusPrimaryButtonAction = uiState.settings.stylusPrimaryButtonAction,
@@ -1732,6 +1774,7 @@ private fun SingleEditorPane(
                 isZoomLocked = uiState.isZoomLocked,
                 isCanvasLocked = uiState.isCanvasLocked,
                 leftHandedMode = uiState.settings.leftHandedMode,
+                customEraserDiameter = uiState.settings.customEraserDiameter,
                 eraserSize = uiState.settings.eraserSize,
                 pressureEraseEnabled = uiState.settings.pressureEraseEnabled,
                 stylusPrimaryButtonAction = uiState.settings.stylusPrimaryButtonAction,
@@ -1809,6 +1852,7 @@ private fun SingleEditorPane(
           fingerTouchMode = uiState.settings.fingerTouchMode,
           isZoomLocked = uiState.isZoomLocked,
           isCanvasLocked = uiState.isCanvasLocked,
+          customEraserDiameter = uiState.settings.customEraserDiameter,
           eraserSize = uiState.settings.eraserSize,
           pressureEraseEnabled = uiState.settings.pressureEraseEnabled,
           stylusPrimaryButtonAction = uiState.settings.stylusPrimaryButtonAction,
@@ -2095,8 +2139,16 @@ private fun SingleEditorPane(
           if (toolbarPos == ToolbarPosition.TOP && meta.mode != NotebookMode.DOCUMENT) {
             EditorToolBar(
               activeTool = uiState.activeTool,
+              customEraserDiameter = uiState.settings.customEraserDiameter,
               eraserSize = uiState.settings.eraserSize,
               eraserMode = uiState.eraserMode,
+              compact = uiState.settings.compactTools,
+              favorites = uiState.settings.favoriteTools,
+              onLayoutChange = { compact, pinned ->
+                viewModel.updateSettingsInline { it.copy(compactTools = compact, favoriteTools = pinned) }
+              },
+              onDoublePen = { viewModel.onStylusButtonAction(uiState.settings.stylusDoubleTapAction) },
+              onDiameter = { value -> viewModel.updateSettingsInline { it.copy(customEraserDiameter = value) } },
               onEraserSize = viewModel::setEraserSize,
               onEraserMode = viewModel::setEraserMode,
               hasPdf = meta.hasPdf,
@@ -2219,8 +2271,16 @@ private fun SingleEditorPane(
           ) {
             EditorToolBar(
               activeTool = uiState.activeTool,
+              customEraserDiameter = uiState.settings.customEraserDiameter,
               eraserSize = uiState.settings.eraserSize,
               eraserMode = uiState.eraserMode,
+              compact = uiState.settings.compactTools,
+              favorites = uiState.settings.favoriteTools,
+              onLayoutChange = { compact, pinned ->
+                viewModel.updateSettingsInline { it.copy(compactTools = compact, favoriteTools = pinned) }
+              },
+              onDoublePen = { viewModel.onStylusButtonAction(uiState.settings.stylusDoubleTapAction) },
+              onDiameter = { value -> viewModel.updateSettingsInline { it.copy(customEraserDiameter = value) } },
               onEraserSize = viewModel::setEraserSize,
               onEraserMode = viewModel::setEraserMode,
               hasPdf = meta.hasPdf,
@@ -2251,8 +2311,16 @@ private fun SingleEditorPane(
           ) {
             EditorToolBar(
               activeTool = uiState.activeTool,
+              customEraserDiameter = uiState.settings.customEraserDiameter,
               eraserSize = uiState.settings.eraserSize,
               eraserMode = uiState.eraserMode,
+              compact = uiState.settings.compactTools,
+              favorites = uiState.settings.favoriteTools,
+              onLayoutChange = { compact, pinned ->
+                viewModel.updateSettingsInline { it.copy(compactTools = compact, favoriteTools = pinned) }
+              },
+              onDoublePen = { viewModel.onStylusButtonAction(uiState.settings.stylusDoubleTapAction) },
+              onDiameter = { value -> viewModel.updateSettingsInline { it.copy(customEraserDiameter = value) } },
               onEraserSize = viewModel::setEraserSize,
               onEraserMode = viewModel::setEraserMode,
               hasPdf = meta.hasPdf,
@@ -3477,6 +3545,9 @@ private fun SingleEditorPane(
     InteractiveQuizDialog(
       questions = uiState.activeQuizQuestions,
       history = uiState.quizHistory,
+      onReview = if (uiState.meta?.isLocked == false) viewModel::saveQuizReview else null,
+      reviewStatus = uiState.reviewStatus,
+      onRetry = viewModel::resetQuizReview,
       onSaveAttempt = viewModel::recordQuizAttempt,
       onDismiss = viewModel::dismissQuizDialog,
     )
@@ -4232,6 +4303,12 @@ internal fun EditorToolBar(
   onToggleEditLayerMode: () -> Unit = {},
   onToggleStylusOnlyDrawing: () -> Unit = {},
   onToggleCanvasLock: () -> Unit = {},
+  compact: Boolean = false,
+  favorites: List<String> = emptyList(),
+  onLayoutChange: (Boolean, List<String>) -> Unit = { _, _ -> },
+  onDoublePen: () -> Unit = {},
+  customEraserDiameter: Float = 0f,
+  onDiameter: (Float) -> Unit = {},
   eraserSize: EraserSize = EraserSize.SMALL,
   eraserMode: EraserMode = EraserMode.PARTIAL_SEGMENT,
   onEraserSize: (EraserSize) -> Unit = {},
@@ -4239,7 +4316,18 @@ internal fun EditorToolBar(
   onSelectTool: (EditorTool) -> Unit,
 ) {
   val content: @Composable () -> Unit = {
-    ToolChip(activeTool == EditorTool.PEN, Icons.Default.Edit, "ペン", showLabels) { onSelectTool(EditorTool.PEN) }
+    val lastPen = remember { longArrayOf(-1000L) }
+    val timeout = androidx.compose.ui.platform.LocalViewConfiguration.current.doubleTapTimeoutMillis
+    ToolChip(activeTool == EditorTool.PEN, Icons.Default.Edit, "ペン", showLabels) {
+      val now = android.os.SystemClock.uptimeMillis()
+      if (now - lastPen[0] in 1..timeout && activeTool == EditorTool.PEN) {
+        lastPen[0] = -1000L
+        onDoublePen()
+      } else {
+        lastPen[0] = now
+        onSelectTool(EditorTool.PEN)
+      }
+    }
     ToolChip(activeTool == EditorTool.ERASER, Icons.Default.AutoFixNormal, "消去", showLabels) { onSelectTool(EditorTool.ERASER) }
     if (activeTool == EditorTool.ERASER) {
       var expanded by remember { mutableStateOf(false) }
@@ -4249,14 +4337,28 @@ internal fun EditorToolBar(
           onClick = { expanded = true },
           label = {
             val mode = if (eraserMode == EraserMode.STROKE_ALL) "線全体" else eraserMode.displayName
-            Text(if (eraserMode == EraserMode.ZERO_WIDTH_SLICE) "$mode ▾" else "$mode・${eraserSize.label} ▾")
+            val diameterLabel = if (customEraserDiameter > 0) "${customEraserDiameter.toInt()}dp" else eraserSize.label
+            Text(if (eraserMode == EraserMode.ZERO_WIDTH_SLICE) "$mode ▾" else "$mode・$diameterLabel ▾")
           },
         )
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
           if (eraserMode != EraserMode.ZERO_WIDTH_SLICE) {
+            var diameter by remember(customEraserDiameter, eraserSize) {
+              mutableStateOf(if (customEraserDiameter > 0) customEraserDiameter else eraserSize.radiusDp * 2)
+            }
+            Column(Modifier.width(236.dp).padding(horizontal = 16.dp)) {
+              Text("消す幅　${diameter.toInt()} dp")
+              Slider(
+                value = diameter,
+                onValueChange = { diameter = kotlin.math.round(it) },
+                valueRange = 2f..48f,
+                steps = 45,
+                onValueChangeFinished = { onDiameter(diameter) },
+              )
+            }
             EraserSize.entries.forEach { option ->
               DropdownMenuItem(
-                text = { Text(if (option == eraserSize) "✓ ${option.label}" else option.label) },
+                text = { Text(if (customEraserDiameter == 0f && option == eraserSize) "✓ ${option.label}" else option.label) },
                 leadingIcon = {
                   val color = MaterialTheme.colorScheme.primary
                   androidx.compose.foundation.Canvas(Modifier.size(32.dp)) {
@@ -4277,6 +4379,54 @@ internal fun EditorToolBar(
         }
       }
     }
+    val tools = remember(hasPdf) {
+      listOfNotNull(
+        Triple(EditorTool.LASSO, Icons.Default.Gesture, "なげなわ"),
+        Triple(EditorTool.SHAPE, Icons.Default.Category, "図形"),
+        Triple(EditorTool.TAPE, Icons.Default.VisibilityOff, "テープ"),
+        Triple(EditorTool.VERTICAL_SPACE, Icons.Default.UnfoldMore, "縦余白"),
+        Triple(EditorTool.LASER, Icons.Default.Flare, "レーザー"),
+        if (hasPdf) Triple(EditorTool.PDF_TEXT_EDIT, Icons.Default.TextFields, "PDF文字") else null,
+        Triple(EditorTool.FILL_REGION, Icons.Default.FormatColorFill, "塗り潰し"),
+        Triple(EditorTool.NUDGE, Icons.Default.Waves, "押し曲げ"),
+        Triple(EditorTool.PAN, Icons.Default.PanTool, "移動"),
+      )
+    }
+    var menu by remember { mutableStateOf(false) }
+    var arranging by remember { mutableStateOf(false) }
+    Box {
+      FilterChip(selected = menu, onClick = { menu = true }, label = { Text("道具 ▾") })
+      DropdownMenu(expanded = menu, onDismissRequest = { menu = false; arranging = false }) {
+        DropdownMenuItem(
+          text = { Text(if (arranging) "完了" else "よく使う道具を選ぶ") },
+          onClick = { arranging = !arranging },
+        )
+        if (!arranging) {
+          DropdownMenuItem(
+            text = { Text(if (compact) "すべて横に並べる" else "よく使う道具だけ表示") },
+            onClick = { onLayoutChange(!compact, favorites); menu = false },
+          )
+        }
+        androidx.compose.material3.HorizontalDivider()
+        tools.forEach { (tool, icon, label) ->
+          val pinned = tool.name in favorites
+          DropdownMenuItem(
+            text = { Text(if (arranging && pinned) "✓ $label" else label) },
+            leadingIcon = { Icon(icon, contentDescription = null) },
+            onClick = {
+              if (arranging) onLayoutChange(true, if (pinned) favorites - tool.name else favorites + tool.name)
+              else { menu = false; onSelectTool(tool) }
+            },
+          )
+        }
+      }
+    }
+    tools.filter { !compact || it.first.name in favorites || activeTool == it.first }
+      .sortedBy { favorites.indexOf(it.first.name).let { index -> if (index < 0) Int.MAX_VALUE else index } }
+      .forEach { (tool, icon, label) ->
+        ToolChip(activeTool == tool, icon, label, showLabels) { onSelectTool(tool) }
+      }
+
     FilterChip(
       selected = !stylusOnlyDrawing,
       onClick = onToggleStylusOnlyDrawing,
@@ -4290,18 +4440,6 @@ internal fun EditorToolBar(
         )
       },
     )
-    ToolChip(activeTool == EditorTool.LASSO, Icons.Default.Gesture, "なげなわ", showLabels) { onSelectTool(EditorTool.LASSO) }
-    ToolChip(activeTool == EditorTool.SHAPE, Icons.Default.Category, "図形", showLabels) { onSelectTool(EditorTool.SHAPE) }
-    ToolChip(activeTool == EditorTool.TAPE, Icons.Default.VisibilityOff, "テープ", showLabels) { onSelectTool(EditorTool.TAPE) }
-    ToolChip(activeTool == EditorTool.VERTICAL_SPACE, Icons.Default.UnfoldMore, "縦余白", showLabels) { onSelectTool(EditorTool.VERTICAL_SPACE) }
-    ToolChip(activeTool == EditorTool.LASER, Icons.Default.Flare, "レーザー", showLabels) { onSelectTool(EditorTool.LASER) }
-    if (hasPdf) {
-      ToolChip(activeTool == EditorTool.PDF_TEXT_EDIT, Icons.Default.TextFields, "PDF文字", showLabels) { onSelectTool(EditorTool.PDF_TEXT_EDIT) }
-    }
-    ToolChip(activeTool == EditorTool.FILL_REGION, Icons.Default.FormatColorFill, "塗り潰し", showLabels) { onSelectTool(EditorTool.FILL_REGION) }
-    ToolChip(activeTool == EditorTool.NUDGE, Icons.Default.Waves, "押し曲げ", showLabels) { onSelectTool(EditorTool.NUDGE) }
-    ToolChip(activeTool == EditorTool.PAN, Icons.Default.PanTool, "移動", showLabels) { onSelectTool(EditorTool.PAN) }
-
     FilterChip(
       selected = isCanvasLocked,
       onClick = onToggleCanvasLock,
@@ -4761,6 +4899,7 @@ private fun SecondaryPageInteractivePane(
   isZoomLocked: Boolean,
   isCanvasLocked: Boolean,
   leftHandedMode: Boolean,
+  customEraserDiameter: Float,
   eraserSize: EraserSize,
   pressureEraseEnabled: Boolean,
   stylusPrimaryButtonAction: StylusButtonAction,
@@ -4909,6 +5048,7 @@ private fun SecondaryPageInteractivePane(
       },
       onStrokesFinished = onStrokesFinished,
       onEraseStart = onEraseStart,
+      customEraserDiameter = customEraserDiameter,
       eraserSize = eraserSize,
       pressureEraseEnabled = pressureEraseEnabled,
       onEraseDrag = { sx, sy -> onEraseDrag(sx, sy, paneCamera, 0.5f) },

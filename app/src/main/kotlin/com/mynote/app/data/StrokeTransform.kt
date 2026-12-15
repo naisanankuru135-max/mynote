@@ -449,7 +449,8 @@ object StrokeTransform {
       val b = raw[point.sourceIndex + 1].elapsedTimeMillis
       return a + ((b - a) * point.fraction).toLong()
     }
-    return parts.map { poly ->
+    return parts.map { original ->
+      val poly = trimRoundCaps(original, inp.size, src.brush.size / 2f)
       val batch = MutableStrokeInputBatch()
       val startTime = time(poly.first())
       for (point in poly) {
@@ -467,6 +468,38 @@ object StrokeTransform {
       }
       timedStroke.copy(stroke = Stroke(brush = src.brush, inputs = batch))
     }
+  }
+
+  // Only trim freshly cut ends. Keep at least half of very short surviving marks.
+  internal fun trimRoundCaps(points: List<CutPoint>, inputCount: Int, radius: Float): List<CutPoint> {
+    val left = points.first().let { it.sourceIndex + it.fraction > 0.0 }
+    val right = points.last().let { it.sourceIndex + it.fraction < inputCount - 1.0 }
+    if ((!left && !right) || radius <= 0f) return points
+    fun distance(a: CutPoint, b: CutPoint) = hypot(b.x - a.x, b.y - a.y)
+    var length = 0f
+    for (i in 1..points.lastIndex) length += distance(points[i - 1], points[i])
+    val trim = minOf(radius, length / if (left && right) 4f else 2f)
+    if (trim <= 0f) return points
+    fun cut(line: List<CutPoint>): List<CutPoint> {
+      var remaining = trim
+      for (i in 1..line.lastIndex) {
+        val a = line[i - 1]
+        val b = line[i]
+        val span = distance(a, b)
+        if (span > remaining) {
+          val t = remaining / span
+          val first = a.sourceIndex + a.fraction
+          val last = b.sourceIndex + b.fraction
+          val index = first + (last - first) * t
+          val edge = index.toInt().coerceIn(0, inputCount - 2)
+          return listOf(CutPoint(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, edge, index - edge)) + line.drop(i)
+        }
+        remaining -= span
+      }
+      return line
+    }
+    val result = if (left) cut(points) else points
+    return if (right) cut(result.asReversed()).asReversed() else result
   }
 
   /**
