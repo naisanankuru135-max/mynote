@@ -23,6 +23,39 @@ import java.util.UUID
 class NativeEditorStartupTest {
   @get:Rule val rule = createComposeRule()
 
+  @Test fun createAfterLeavingDocumentsAndHandwriting() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = FileNotebookRepository(File(context.cacheDir, "document-cycle-${UUID.randomUUID()}"))
+    val open = mutableStateOf<String?>(null)
+    rule.setContent {
+      MyNoteTheme {
+        val id = open.value
+        if (id == null) NotebookListScreen(repo, onOpenNotebook = { open.value = it })
+        else EditorScreen(id, repo, onBack = { open.value = null })
+      }
+    }
+    fun tap(text: String) {
+      rule.waitUntil(15000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+      val matcher = if (text == "ドキュメント形式") hasText(text) and hasAnyAncestor(isDialog()) else hasText(text)
+      rule.onNode(matcher).assertIsDisplayed().performClick()
+    }
+    fun closeEditor() {
+      rule.waitUntil(15000) { rule.onAllNodesWithContentDescription("戻る").fetchSemanticsNodes().isNotEmpty() }
+      rule.onNodeWithContentDescription("戻る").assertIsDisplayed().performClick()
+    }
+    repeat(3) {
+      tap("作成")
+      tap("ドキュメント形式")
+      closeEditor()
+      tap("すぐ書く")
+      closeEditor()
+    }
+    rule.waitUntil(15000) { rule.onAllNodesWithTag("drive_shelf_grid").fetchSemanticsNodes().isNotEmpty() }
+    rule.onNodeWithTag("drive_shelf_grid").performScrollToIndex(0)
+    rule.waitUntil(15000) { rule.onAllNodesWithTag("continue_note").fetchSemanticsNodes().isNotEmpty() }
+    rule.onNodeWithTag("continue_note").assertIsDisplayed()
+  }
+
   @Test fun tapRecentOpenNativeCanvasAndReturn() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val repo = FileNotebookRepository(File(context.cacheDir, "startup-test-${UUID.randomUUID()}"))

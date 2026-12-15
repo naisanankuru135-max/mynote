@@ -7,14 +7,32 @@ import android.content.ClipboardManager
 import android.widget.Toast
 import java.io.File
 
-// Never include exception messages, file paths, note titles, URLs or thread names.
+internal enum class ScreenPhase { START, HOME, CREATE_NOTE, CREATE_DOCUMENT, OPEN_EDITOR, DOCUMENT, NOTE }
+@Volatile internal var lastScreenPhase = ScreenPhase.START
+
+// Only constant categories and stack locations. Messages may contain note text or file paths.
+private fun failureCategory(message: String): String? = when {
+  "FocusRequester" in message -> "focus"
+  "already used" in message && "key" in message.lowercase() -> "duplicate-key"
+  "SaveableState" in message || "multiple times" in message -> "saved-state"
+  "Lookahead" in message || "lookahead" in message -> "lookahead"
+  "not attached" in message || "detached" in message -> "detached"
+  "Lifecycle" in message || "DESTROYED" in message -> "lifecycle"
+  "snapshot" in message.lowercase() -> "snapshot"
+  else -> null
+}
 internal fun crashSummary(error: Throwable): String = buildString {
   var cause: Throwable? = error
   repeat(5) {
     val current = cause ?: return@buildString
     appendLine(current.javaClass.name)
-    current.stackTrace.asSequence().filter { it.className.startsWith("com.mynote.app.") }
-      .take(3).forEach { appendLine("  ${it.className}.${it.methodName}:${it.lineNumber}") }
+    appendLine("  screen=$lastScreenPhase")
+    failureCategory(current.message.orEmpty())?.let { appendLine("  category=$it") }
+    val trace = current.stackTrace
+    val app = trace.filter { it.className.startsWith("com.mynote.app.") }.take(3)
+    (trace.take(6) + app).distinct().forEach {
+      appendLine("  ${it.className}.${it.methodName}:${it.lineNumber}")
+    }
     cause = current.cause
   }
 }.trim().take(1600)

@@ -285,6 +285,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     prettyPrint = false
   }
   private val ioMutex = Mutex()
+  private val pageTextIndex = PageTextIndex()
   private val _notebooks = MutableStateFlow<List<NotebookMeta>>(emptyList())
   override val notebooks: Flow<List<NotebookMeta>> = _notebooks.asStateFlow()
 
@@ -327,6 +328,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     val (loaded, loadedFolders, loadedSettings) = withContext(Dispatchers.IO) {
       ioMutex.withLock {
         ensureRoot()
+        pageTextIndex.clear()
         recoverInterruptedSync()
         if (!indexFile.exists() && !indexMirror.exists() &&
           notebooksDir.listFiles()?.any { File(it, "meta.json").isFile } == true) {
@@ -847,6 +849,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   ): List<TimedStroke> = withContext(Dispatchers.IO) {
     ioMutex.withLock {
       val file = layerFile(notebookId, pageId, layerId)
+      recoverPageWrite<SerializedLayerStrokes>(file)
       if (!file.exists()) return@withLock emptyList()
       try {
         val container = readJson<SerializedLayerStrokes>(file)
@@ -868,7 +871,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       file.parentFile?.mkdirs()
       val serialized = strokes.map { StrokeSerialization.serialize(it) }
       val payload = json.encodeToString(SerializedLayerStrokes(strokes = serialized))
-      atomicWrite(file, payload)
+      atomicWrite(file, payload, stagePage = true)
     }
   }
 
@@ -876,6 +879,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     withContext(Dispatchers.IO) {
       ioMutex.withLock {
         val file = objectsFile(notebookId, pageId)
+        recoverPageWrite<PageObjects>(file)
         if (!file.exists()) return@withLock PageObjects()
         try {
           readJson<PageObjects>(file)
@@ -892,7 +896,8 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   ) = withContext(Dispatchers.IO) {
     ioMutex.withLock {
       val file = objectsFile(notebookId, pageId)
-      atomicWrite(file, json.encodeToString(objects))
+      atomicWrite(file, json.encodeToString(objects), stagePage = true)
+      pageTextIndex.invalidate(file)
     }
   }
 
@@ -1096,6 +1101,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       val allPages = doc.pages.asSequence() + doc.deletedPages.asSequence()
       val objects = allPages.mapNotNull { page ->
         val file = objectsFile(notebookId, page.id)
+        recoverPageWrite<PageObjects>(file)
         if (file.exists()) readJson<PageObjects>(file) else null
       }
       val nowMs = System.currentTimeMillis()
@@ -1320,24 +1326,19 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         for (page in doc.pages) {
           coroutineContext.ensureActive()
           if (remaining.isEmpty()) break
-          val file = objectsFile(meta.id, page.id)
-          if (!file.isFile) continue
-          val objs = loadPageObjects(meta.id, page.id)
-          objs.textBoxes.forEach { checkText(it.text) }
-          objs.stickyNotes.forEach { checkText(it.title); checkText(it.body) }
-          objs.tables.forEach { it.cells.forEach(::checkText) }
-          objs.tapes.forEach { checkText(it.label) }
-          objs.formFieldValues.values.forEach(::checkText)
-          objs.pdfHighlights.forEach { checkText(it.extractedText); checkText(it.translatedText) }
-          objs.shapes.forEach { checkText(it.labelText) }
-          objs.referenceLinks.forEach { checkText(it.label); checkText(it.excerptText) }
-          objs.internalLinks.forEach { checkText(it.label) }
-          objs.pageTranslations.forEach { checkText(it.originalText); checkText(it.translatedText) }
-          objs.comments.forEach { thread ->
-            checkText(thread.body)
-            thread.replies.forEach { checkText(it.text) }
+          val fields = ioMutex.withLock {
+            val file = objectsFile(meta.id, page.id)
+            recoverPageWrite<PageObjects>(file)
+            if (!file.isFile) emptyList() else try {
+              pageTextIndex.fields(file) { readJson<PageObjects>(file) }
+            } catch (_: Exception) {
+              emptyList()
+            }
           }
-          objs.pdfTextEdits.forEach { checkText(it.newText) }
+          for (key in fields) {
+            remaining.removeAll { term -> term in key }
+            if (remaining.isEmpty()) break
+          }
         }
         if (remaining.isNotEmpty() && meta.hasPdf) {
           loadOrBuildPdfTextIndex(meta.id).values.forEach(::checkText)
@@ -2399,7 +2400,27 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   private fun objectsFile(notebookId: String, pageId: String): File =
     File(File(File(File(notebooksDir, notebookId), "pages"), pageId), "objects.json")
 
-  private fun atomicWrite(target: File, content: String) {
+  // A .ready file is published only after the complete write and fsync.
+  // Never promote an incomplete .tmp file over a previously saved page.
+  private inline fun <reified T> recoverPageWrite(target: File) {
+    val ready = File(target.parentFile, target.name + ".ready")
+    if (!ready.isFile) return
+    try {
+      readJson<T>(ready)
+    } catch (invalid: kotlinx.serialization.SerializationException) {
+      if (!target.isFile) throw invalid
+      return
+    }
+    replaceFile(ready, target)
+    pageTextIndex.invalidate(target)
+  }
+
+  private fun replaceFile(from: File, to: File) {
+    java.nio.file.Files.move(from.toPath(), to.toPath(),
+      java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+  }
+
+  private fun atomicWrite(target: File, content: String, stagePage: Boolean = false) {
     target.parentFile?.mkdirs()
     val tmp = File(target.parentFile, "${target.name}.${UUID.randomUUID()}.tmp")
     try {
@@ -2407,8 +2428,11 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         stream.write(content.toByteArray(Charsets.UTF_8))
         stream.fd.sync()
       }
-      java.nio.file.Files.move(tmp.toPath(), target.toPath(),
-        java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+      if (stagePage) {
+        val ready = File(target.parentFile, target.name + ".ready")
+        replaceFile(tmp, ready)
+        replaceFile(ready, target)
+      } else replaceFile(tmp, target)
     } finally {
       tmp.delete()
     }

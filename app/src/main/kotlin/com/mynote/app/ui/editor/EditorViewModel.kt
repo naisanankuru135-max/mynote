@@ -160,7 +160,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -413,7 +412,7 @@ class EditorViewModel(
   private var deferredMetaFlushJob: Job? = null
   @Volatile private var pendingStudyStrokes: Int = 0
   private var suppressMicroStrokeUntilMs: Long = 0L
-  private val persistenceQueue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+  private val persistenceQueue = EditorWriteQueue()
   private var copiedLassoBounds: Rect? = null
   private var copiedLassoStrokes: List<TimedStroke> = emptyList()
   private var copiedLassoObjects: PageObjects = PageObjects()
@@ -719,12 +718,23 @@ class EditorViewModel(
     }
   }
 
+  private var measuredPages: List<PageMeta>? = null
+  private var measuredStrip = emptyList<PageStripMetric>()
+
+  @Synchronized private fun metricsFor(pages: List<PageMeta>): List<PageStripMetric> {
+    if (measuredPages !== pages) {
+      measuredStrip = VerticalStripLayout.computeMetrics(pages)
+      measuredPages = pages
+    }
+    return measuredStrip
+  }
+
   private fun isVerticalStrip(state: EditorUiState): Boolean =
     state.pageLayoutMode == PageLayoutMode.VERTICAL_CONTINUOUS && state.meta?.mode == NotebookMode.PAGED
 
   private fun stripOffsetYDp(state: EditorUiState, pageIndex: Int = state.currentPageIndex): Float {
     if (!isVerticalStrip(state)) return 0f
-    return VerticalStripLayout.computeMetrics(state.pages).getOrNull(pageIndex)?.topYDp ?: 0f
+    return metricsFor(state.pages).getOrNull(pageIndex)?.topYDp ?: 0f
   }
 
   private fun activateLoadedStripPage(targetIndex: Int): PageMeta? {
@@ -752,7 +762,7 @@ class EditorViewModel(
 
   private fun pageIndexAtStripY(state: EditorUiState, stripWorldY: Float): Int {
     if (!isVerticalStrip(state)) return state.currentPageIndex
-    val metrics = VerticalStripLayout.computeMetrics(state.pages)
+    val metrics = metricsFor(state.pages)
     return VerticalStripLayout.findPageIndexAtY(metrics, stripWorldY)
   }
 
@@ -810,7 +820,7 @@ class EditorViewModel(
     val meta = state.meta ?: return
     if (!isVerticalStrip(state) || state.pages.isEmpty()) return
 
-    val metrics = VerticalStripLayout.computeMetrics(state.pages)
+    val metrics = metricsFor(state.pages)
     val scale = (state.camera.zoom * density).coerceAtLeast(1e-4f)
     val visTop = -state.camera.panY / scale
     val visBottom = (viewportHeightPx - state.camera.panY) / scale
@@ -1159,7 +1169,7 @@ class EditorViewModel(
     val prevMode = state.pageLayoutMode
     if (prevMode == mode) return
     val density = lastViewportMetrics?.third ?: 2.5f
-    val metrics = VerticalStripLayout.computeMetrics(state.pages)
+    val metrics = metricsFor(state.pages)
     val pageTop = metrics.getOrNull(state.currentPageIndex)?.topYDp ?: 0f
     val shiftPx = pageTop * state.camera.zoom * density
 
@@ -2101,7 +2111,7 @@ class EditorViewModel(
     }
 
     val targetExisting = _uiState.value.layerStrokes[targetLayerId].orEmpty()
-    val nextStrokes = targetExisting + timed
+    val nextStrokes = InkChunks.append(targetExisting, timed)
     _uiState.update { cur ->
       val nextLayerMap = cur.layerStrokes + (targetLayerId to nextStrokes)
       cur.copy(
@@ -4620,7 +4630,7 @@ class EditorViewModel(
     val oldToNew = state.pages.indices.associateWith { newIndex.getValue(state.pages[it].id) }
     val newCurIdx = oldToNew[state.currentPageIndex] ?: return
     val shift = if (isVerticalStrip(state)) {
-      val before = VerticalStripLayout.computeMetrics(state.pages)[state.currentPageIndex].topYDp
+      val before = metricsFor(state.pages)[state.currentPageIndex].topYDp
       val after = VerticalStripLayout.computeMetrics(moved)[newCurIdx].topYDp
       (before - after) * state.camera.zoom * (lastViewportMetrics?.third ?: 1f)
     } else 0f
@@ -4645,7 +4655,7 @@ class EditorViewModel(
     val meta = state.meta ?: return
     if (index !in state.pages.indices) return
     val isStrip = isVerticalStrip(state)
-    val metrics = if (isStrip) VerticalStripLayout.computeMetrics(state.pages) else emptyList()
+    val metrics = if (isStrip) metricsFor(state.pages) else emptyList()
     val density = lastViewportMetrics?.third ?: 2.5f
     val computedTargetCamera = when {
       targetCamera != null -> targetCamera
@@ -5802,14 +5812,14 @@ class EditorViewModel(
   }
 
   private fun persistLayer(pageId: String, layerId: String, strokes: List<TimedStroke>) {
-    persistenceQueue.trySend {
+    persistenceQueue.latest(pageId, layerId) {
       repository.saveLayerStrokes(notebookId, pageId, layerId, strokes)
     }
     scheduleDeferredMetaFlush()
   }
 
   private fun persistObjects(pageId: String, objects: PageObjects) {
-    persistenceQueue.trySend {
+    persistenceQueue.latest(pageId, null) {
       repository.savePageObjects(notebookId, pageId, objects)
     }
     scheduleDeferredMetaFlush()
@@ -6222,7 +6232,7 @@ class EditorViewModel(
     val zoomScale = fitted.zoom * density.coerceAtLeast(1f)
     val desiredScreenY = viewportHeightPx * 0.35f
     val targetPanY = if (isVerticalStrip(state)) {
-      val topDp = VerticalStripLayout.computeMetrics(state.pages).getOrNull(pageIndex)?.topYDp ?: 0f
+      val topDp = metricsFor(state.pages).getOrNull(pageIndex)?.topYDp ?: 0f
       desiredScreenY - (topDp + worldY) * zoomScale
     } else {
       desiredScreenY - worldY * zoomScale

@@ -6,6 +6,7 @@ import com.mynote.app.ui.theme.MyNoteTheme
 import com.mynote.app.ui.editor.EditorViewModel
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelProvider
+import kotlinx.coroutines.flow.first
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -60,6 +61,30 @@ class StartupTest {
         store.clear()
       }
     }
+  }
+
+  @Test fun createAfterRepeatedDocumentAndNotebookVisits() {
+    rule.setContent { MyNoteTheme { MainNavigation() } }
+    fun tap(text: String) {
+      rule.waitUntil(10000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+      val matcher = if (text == "ドキュメント形式") hasText(text) and hasAnyAncestor(isDialog()) else hasText(text)
+      rule.onNode(matcher).assertIsDisplayed().performClick()
+    }
+    repeat(3) {
+      tap("作成")
+      tap("ドキュメント形式")
+      tap("一覧へ戻る")
+      tap("すぐ書く")
+      tap("一覧へ戻る")
+    }
+    rule.waitUntil(10000) { rule.onAllNodesWithTag("drive_shelf_grid").fetchSemanticsNodes().isNotEmpty() }
+    rule.onNodeWithTag("drive_shelf_grid").performScrollToIndex(0)
+    rule.waitUntil(10000) { rule.onAllNodesWithTag("continue_note").fetchSemanticsNodes().isNotEmpty() }
+    rule.onNodeWithTag("continue_note").assertIsDisplayed()
+    val repo = com.mynote.app.data.FileNotebookRepository.getInstance(org.robolectric.RuntimeEnvironment.getApplication())
+    val notes = kotlinx.coroutines.runBlocking { repo.notebooks.first() }
+    org.junit.Assert.assertTrue(notes.count { it.mode == com.mynote.app.data.NotebookMode.DOCUMENT } >= 3)
+    org.junit.Assert.assertTrue(notes.count { it.title.startsWith("メモ ") } >= 3)
   }
 
   @Test fun launchThroughNavigation() {

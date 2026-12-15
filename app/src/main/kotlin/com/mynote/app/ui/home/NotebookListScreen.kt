@@ -1030,6 +1030,7 @@ fun NotebookListScreen(
   }
 
   if (showAssetGallery) {
+    LaunchedEffect(viewModel) { viewModel.loadShelfAssets(fonts = false) }
     AssetGallerySheet(
       fontDir = viewModel.getFontDir(),
       customCsvStamps = uiState.customCsvStamps,
@@ -1345,6 +1346,7 @@ fun NotebookListScreen(
 
   if (showSettingsDialog) {
     LaunchedEffect(Unit) {
+      viewModel.loadShelfAssets(fonts = true)
       viewModel.refreshKanariaModelState(context)
     }
     AppSettingsDialog(
@@ -3999,32 +4001,37 @@ internal fun OptionSection(
 private fun RecentShelf(notes: List<NotebookMeta>, open: (NotebookMeta) -> Unit) {
   Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
     Text("最近更新したノート", style = MaterialTheme.typography.titleSmall)
-    androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-      items(notes.size, key = { notes[it].id }) { i ->
-        val note = notes[i]
-        val count = note.pageIds.size
-        Surface(
-          onClick = { open(note) },
-          shape = RoundedCornerShape(18.dp),
-          color = if (i == 0) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-          modifier = Modifier.fillParentMaxWidth(if (notes.size == 1) 1f else 0.88f)
-            .animateItem().testTag(if (i == 0) "continue_note" else "recent_${note.id}"),
-        ) {
-          Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.size(44.dp, 56.dp).clip(RoundedCornerShape(4.dp, 9.dp, 9.dp, 4.dp))
-              .background(Color(note.coverColorHex))) {
-              Box(Modifier.width(6.dp).fillMaxHeight().background(Color.Black.copy(alpha = 0.2f)))
-              Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp).size(22.dp, 10.dp)
-                .background(Color.White.copy(alpha = 0.9f), RoundedCornerShape(2.dp)))
+    // At most four cards. Keep the first slot stable while an editor opens and the list reorders.
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+      val cardWidth = maxWidth * (if (notes.size == 1) 1f else 0.88f)
+      androidx.compose.runtime.key(notes.firstOrNull()?.id) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          notes.forEachIndexed { i, note ->
+            val count = note.pageIds.size
+            Surface(
+              onClick = { open(note) },
+              shape = RoundedCornerShape(18.dp),
+              color = if (i == 0) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+              modifier = Modifier.width(cardWidth)
+                .testTag(if (i == 0) "continue_note" else "recent_${note.id}"),
+            ) {
+              Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.size(44.dp, 56.dp).clip(RoundedCornerShape(4.dp, 9.dp, 9.dp, 4.dp))
+                  .background(Color(note.coverColorHex))) {
+                  Box(Modifier.width(6.dp).fillMaxHeight().background(Color.Black.copy(alpha = 0.2f)))
+                  Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp).size(22.dp, 10.dp)
+                    .background(Color.White.copy(alpha = 0.9f), RoundedCornerShape(2.dp)))
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  Text(note.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                  Text(if (note.mode == NotebookMode.PAGED && count > 0)
+                    "${(note.lastViewedPageIndex + 1).coerceIn(1, count)} / $count ページ" else note.mode.displayName,
+                    style = MaterialTheme.typography.bodySmall)
+                }
+                Text("続ける", style = MaterialTheme.typography.labelLarge)
+              }
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-              Text(note.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-              Text(if (note.mode == NotebookMode.PAGED && count > 0)
-                "${(note.lastViewedPageIndex + 1).coerceIn(1, count)} / $count ページ" else note.mode.displayName,
-                style = MaterialTheme.typography.bodySmall)
-            }
-            Text("続ける", style = MaterialTheme.typography.labelLarge)
           }
         }
       }

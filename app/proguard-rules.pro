@@ -33,3 +33,7 @@
 -dontwarn com.tom_roush.fontbox.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.apache.commons.logging.**
+
+# The offline recognizer creates configuration and result objects through JNI.
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-keepattributes SourceFile,LineNumberTable

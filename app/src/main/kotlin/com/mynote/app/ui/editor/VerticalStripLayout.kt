@@ -52,16 +52,9 @@ object VerticalStripLayout {
     bufferPages: Int = 1,
   ): IntRange {
     if (metrics.isEmpty()) return IntRange.EMPTY
-    var first = -1
-    var last = -1
-    for (i in metrics.indices) {
-      val m = metrics[i]
-      if (m.bottomYDp >= visibleTopWorldY && m.topYDp <= visibleBottomWorldY) {
-        if (first == -1) first = i
-        last = i
-      }
-    }
-    if (first == -1) {
+    var first = lowerBound(metrics) { it.bottomYDp >= visibleTopWorldY }
+    var last = lowerBound(metrics) { it.topYDp > visibleBottomWorldY } - 1
+    if (first > last) {
       val nearest = findPageIndexAtY(metrics, (visibleTopWorldY + visibleBottomWorldY) / 2f)
       first = nearest
       last = nearest
@@ -74,13 +67,18 @@ object VerticalStripLayout {
     worldY: Float,
   ): Int {
     if (metrics.isEmpty()) return 0
-    for (i in metrics.indices) {
-      val m = metrics[i]
-      if (worldY <= m.bottomYDp + PAGE_GAP_DP * 0.5f) {
-        return i
-      }
+    return lowerBound(metrics) { worldY <= it.bottomYDp + PAGE_GAP_DP * 0.5f }
+      .coerceAtMost(metrics.lastIndex)
+  }
+
+  private inline fun lowerBound(metrics: List<PageStripMetric>, matches: (PageStripMetric) -> Boolean): Int {
+    var lo = 0
+    var hi = metrics.size
+    while (lo < hi) {
+      val mid = (lo + hi) ushr 1
+      if (matches(metrics[mid])) hi = mid else lo = mid + 1
     }
-    return metrics.lastIndex
+    return lo
   }
 
   fun centerPageIndex(

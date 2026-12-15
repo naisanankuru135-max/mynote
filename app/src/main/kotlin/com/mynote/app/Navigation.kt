@@ -1,6 +1,7 @@
 package com.mynote.app
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -57,6 +58,18 @@ fun MainNavigation(
   val uiContext = LocalContext.current
   val repository = remember(context) { FileNotebookRepository.getInstance(context) }
   val backStack = rememberNavBackStack(Main)
+  fun openEditor(id: String, page: Int = 0, fromShelf: Boolean = false) {
+    val current = backStack.lastOrNull()
+    val target = Editor(id, page)
+    if (current == target || (fromShelf && current != Main)) return
+    // A second intent may arrive while the same editor still owns its saved state.
+    lastScreenPhase = ScreenPhase.OPEN_EDITOR
+    when {
+      target in backStack -> while (backStack.size > 1 && backStack.lastOrNull() != target) backStack.removeLastOrNull()
+      current is Editor && current.notebookId == id -> backStack[backStack.lastIndex] = target
+      else -> backStack.add(target)
+    }
+  }
   var pendingLockedOpen by remember { mutableStateOf<PendingLockedOpen?>(null) }
   var openFsrsFromWidget by remember { mutableStateOf(false) }
 
@@ -74,7 +87,7 @@ fun MainNavigation(
             template = PaperTemplate.GRID,
             coverColorHex = COVER_COLOR_PRESETS[1],
           )
-          backStack.add(Editor(created.id))
+          openEditor(created.id)
         }
         is IncomingAppAction.OpenNotebook -> {
           val doc = repository.loadNotebookDocument(action.notebookId)
@@ -86,13 +99,13 @@ fun MainNavigation(
               pinHash = settings.pinHashSha256,
             )
           } else if (doc != null) {
-            backStack.add(Editor(action.notebookId))
+            openEditor(action.notebookId)
           }
         }
         is IncomingAppAction.ImportPdf -> {
           val meta = repository.importPdfNotebook(context, action.uri, title = "共有PDFノート")
           if (meta != null) {
-            backStack.add(Editor(meta.id))
+            openEditor(meta.id)
           }
         }
         is IncomingAppAction.CreateTextNote -> {
@@ -110,7 +123,7 @@ fun MainNavigation(
               PageObjects(textBoxes = listOf(TextBoxItem(x = 48f, y = 48f, widthDp = 640f, text = action.text))),
             )
           }
-          backStack.add(Editor(created.id))
+          openEditor(created.id)
         }
         is IncomingAppAction.ImportImage -> {
           val created = repository.createNotebook(
@@ -143,7 +156,7 @@ fun MainNavigation(
               }
             }
           }
-          backStack.add(Editor(created.id))
+          openEditor(created.id)
         }
         is IncomingAppAction.ImportEmail -> {
           val raw = withContext(Dispatchers.IO) {
@@ -151,7 +164,7 @@ fun MainNavigation(
           }
           val parsed = com.mynote.app.data.EmailToNoteManager.parseRawEmail(raw)
           com.mynote.app.data.EmailToNoteManager.ingestParsedEmailIntoRepository(context, repository, parsed).getOrNull()?.let { nbId ->
-            backStack.add(Editor(nbId))
+            openEditor(nbId)
           }
         }
       }
@@ -175,7 +188,7 @@ fun MainNavigation(
           title = "「${locked.title}」を開く",
           onSuccess = {
             pendingLockedOpen = null
-            backStack.add(Editor(locked.notebookId))
+            openEditor(locked.notebookId)
           },
           onFallbackOrError = { err -> if (!err.isNullOrBlank()) pinError = err },
         )
@@ -206,7 +219,7 @@ fun MainNavigation(
                   title = "「${locked.title}」を開く",
                   onSuccess = {
                     pendingLockedOpen = null
-                    backStack.add(Editor(locked.notebookId))
+                    openEditor(locked.notebookId)
                   },
                   onFallbackOrError = { err -> if (!err.isNullOrBlank()) pinError = err },
                 )
@@ -229,7 +242,7 @@ fun MainNavigation(
             onClick = {
               if (FileNotebookRepository.verifyPin(pinInput, locked.pinHash)) {
                 pendingLockedOpen = null
-                backStack.add(Editor(locked.notebookId))
+                openEditor(locked.notebookId)
               } else {
                 pinError = "PINが正しくありません"
               }
@@ -245,6 +258,9 @@ fun MainNavigation(
 
   NavDisplay(
     backStack = backStack,
+    // Do not keep a departing editor and its new canvas active for a crossfade.
+    transitionSpec = { androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None },
+    popTransitionSpec = { androidx.compose.animation.EnterTransition.None togetherWith androidx.compose.animation.ExitTransition.None },
     entryDecorators = listOf(
       androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator(),
       androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator(),
@@ -252,27 +268,29 @@ fun MainNavigation(
     onBack = { if (backStack.size > 1) backStack.removeLastOrNull() },
     entryProvider = entryProvider {
       entry<Main> {
+        LaunchedEffect(Unit) { lastScreenPhase = ScreenPhase.HOME }
         NotebookListScreen(
           repository = repository,
-          onOpenNotebook = { notebookId -> if (backStack.lastOrNull() == Main) backStack.add(Editor(notebookId)) },
-          onOpenNotebookAtPage = { notebookId, pageIndex -> if (backStack.lastOrNull() == Main) backStack.add(Editor(notebookId, pageIndex)) },
+          onOpenNotebook = { notebookId -> openEditor(notebookId, fromShelf = true) },
+          onOpenNotebookAtPage = { notebookId, pageIndex -> openEditor(notebookId, pageIndex, fromShelf = true) },
           startFsrsOnLaunch = openFsrsFromWidget,
           onConsumeFsrsLaunch = { openFsrsFromWidget = false },
         )
       }
       entry<Editor> { key ->
+        LaunchedEffect(key) { lastScreenPhase = ScreenPhase.OPEN_EDITOR }
         EditorScreen(
           notebookId = key.notebookId,
           initialPageIndex = key.initialPageIndex,
           repository = repository,
           onOpenNotebook = { targetId, targetPage ->
-            if (backStack.lastOrNull() is Editor) {
-              backStack[backStack.lastIndex] = Editor(targetId, targetPage)
-            } else {
-              backStack.add(Editor(targetId, targetPage))
+            if (backStack.lastOrNull() == key) {
+              val target = Editor(targetId, targetPage)
+              if (target in backStack) openEditor(targetId, targetPage)
+              else backStack[backStack.lastIndex] = target
             }
           },
-          onBack = { if (backStack.size > 1) backStack.removeLastOrNull() },
+          onBack = { if (backStack.lastOrNull() == key) backStack.removeLastOrNull() },
         )
       }
     },

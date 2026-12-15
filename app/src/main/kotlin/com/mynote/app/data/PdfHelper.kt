@@ -73,6 +73,38 @@ object PdfHelper {
   private fun cacheKey(pdfFile: File, pageIndex: Int, widthPx: Int, rotationDegrees: Int): String =
     "${pdfFile.absolutePath}:${pdfFile.lastModified()}:$pageIndex:$widthPx:$rotationDegrees"
 
+  /** Render into a viewport-sized surface, never a bitmap as large as the zoomed page. */
+  internal suspend fun renderRegion(
+    file: File, index: Int, rotation: Int, x: Int, y: Int, region: PdfRegion,
+  ): Bitmap? = withContext(Dispatchers.IO) {
+    pdfMutex.withLock {
+      try {
+        val renderer = getOrOpenSessionLocked(file).renderer
+        if (index !in 0 until renderer.pageCount) return@withLock null
+        renderer.openPage(index).use { page ->
+          val matrix = Matrix().apply { setRotate(rotation.toFloat()) }
+          val bounds = android.graphics.RectF(0f, 0f, page.width.toFloat(), page.height.toFloat())
+          matrix.mapRect(bounds)
+          matrix.postTranslate(-bounds.left, -bounds.top)
+          matrix.postScale(region.fullWidth / bounds.width(), region.fullHeight / bounds.height())
+          matrix.postTranslate((x - region.left).toFloat(), (y - region.top).toFloat())
+          matrix.postScale(region.pixelsWide.toFloat() / region.width, region.pixelsHigh.toFloat() / region.height)
+          val image = createBitmap(region.pixelsWide, region.pixelsHigh)
+          image.eraseColor(Color.WHITE)
+          page.render(image, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+          image
+        }
+      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+      } catch (_: OutOfMemoryError) {
+        clearBitmapCache()
+        null
+      } catch (_: Exception) {
+        null // Keep the already visible preview.
+      }
+    }
+  }
+
   private fun sessionKey(pdfFile: File): String =
     "${pdfFile.absolutePath}:${pdfFile.lastModified()}"
 

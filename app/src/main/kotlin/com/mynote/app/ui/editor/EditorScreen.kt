@@ -460,10 +460,11 @@ private fun SingleEditorPane(
     }
   }
 
+  val stripMetrics = remember(uiState.pages) { VerticalStripLayout.computeMetrics(uiState.pages) }
   val viewportCenterWorld = remember(viewportSize, uiState.camera, uiState.pages, uiState.currentPageIndex, uiState.pageLayoutMode, uiState.meta?.mode, density) {
     val raw = uiState.camera.screenToWorldPoint(Offset(viewportSize.width / 2f, viewportSize.height / 2f), density)
     val topDp = if (uiState.pageLayoutMode == PageLayoutMode.VERTICAL_CONTINUOUS && uiState.meta?.mode == NotebookMode.PAGED) {
-      VerticalStripLayout.computeMetrics(uiState.pages).getOrNull(uiState.currentPageIndex)?.topYDp ?: 0f
+      stripMetrics.getOrNull(uiState.currentPageIndex)?.topYDp ?: 0f
     } else 0f
     Offset(raw.x, raw.y - topDp)
   }
@@ -806,7 +807,7 @@ private fun SingleEditorPane(
         if (initialPageIndex == 0 && meta.lastScrollYDp != 0f) {
           fitted.copy(panY = meta.lastScrollYDp)
         } else if (uiState.pageLayoutMode == PageLayoutMode.VERTICAL_CONTINUOUS) {
-          val metrics = VerticalStripLayout.computeMetrics(uiState.pages)
+          val metrics = stripMetrics
           val topDp = metrics.getOrNull(uiState.currentPageIndex)?.topYDp ?: 0f
           fitted.copy(panY = fitted.panY - topDp * fitted.zoom * density)
         } else {
@@ -852,6 +853,10 @@ private fun SingleEditorPane(
     return
   }
 
+  LaunchedEffect(notebookId, meta.mode) {
+    com.mynote.app.lastScreenPhase = if (meta.mode == NotebookMode.DOCUMENT) com.mynote.app.ScreenPhase.DOCUMENT
+      else com.mynote.app.ScreenPhase.NOTE
+  }
   val effectiveTemplate = page.templateOverride ?: meta.template
   val effectiveBgHex = page.backgroundColorHex ?: meta.paperBackgroundColorHex
   val effectiveTexture = page.paperTexture ?: meta.paperTexture
@@ -871,7 +876,6 @@ private fun SingleEditorPane(
   val isVerticalStrip = uiState.pageLayoutMode == PageLayoutMode.VERTICAL_CONTINUOUS && meta.mode == NotebookMode.PAGED
   val isSplitPageLayout = meta.mode == NotebookMode.PAGED &&
     (uiState.foldComparePageIndex != null || uiState.pageLayoutMode == PageLayoutMode.TWO_PAGE_SPREAD)
-  val stripMetrics = remember(uiState.pages) { VerticalStripLayout.computeMetrics(uiState.pages) }
   var primaryPaneSize by remember { mutableStateOf(IntSize.Zero) }
   var wasSplitPageLayout by remember { mutableStateOf(false) }
 
@@ -1354,6 +1358,11 @@ private fun SingleEditorPane(
             resolveMediaFile = { fn -> repository.resolveMediaFile(notebookId, fn) },
             infiniteTileGuide = page.infiniteTileGuide,
           )
+          if (meta.mode == NotebookMode.PAGED) {
+            PdfDetailLayer(repository, notebookId, page, uiState.pdfBitmap, uiState.camera, density,
+              if (isSplitPageLayout) primaryPaneSize else viewportSize, uiState.smartInversion,
+              uiState.pageObjects.pdfTextEdits.isNotEmpty())
+          }
           UnderInkObjectsLayer(
             objects = uiState.pageObjects,
             camera = uiState.camera,
@@ -1861,6 +1870,11 @@ private fun SingleEditorPane(
           smartInversion = uiState.smartInversion,
           resolveMediaFile = { fn -> repository.resolveMediaFile(notebookId, fn) },
         )
+        stripMetrics.getOrNull(uiState.currentPageIndex)?.let { metric ->
+          PdfDetailLayer(repository, notebookId, page, uiState.stripPdfBitmaps[page.id] ?: uiState.pdfBitmap,
+            VerticalStripLayout.pageCameraFor(uiState.camera, metric.topYDp, density), density, viewportSize,
+            uiState.smartInversion, uiState.pageObjects.pdfTextEdits.isNotEmpty())
+        }
         uiState.visibleStripRange.forEach { idx ->
           val stripPage = uiState.pages.getOrNull(idx) ?: return@forEach
           val stripMetric = stripMetrics.getOrNull(idx) ?: return@forEach

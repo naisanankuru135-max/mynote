@@ -434,7 +434,7 @@ class NotebookListViewModel(
         return@launch
       }
       remoteState.update { it.copy(isReady = true) }
-      refreshStatsAndFonts()
+      refreshStatsAndFonts(defer = true)
     }
   }
 
@@ -452,24 +452,42 @@ class NotebookListViewModel(
     if (resumeStats) refreshStatsAndFonts()
   }
 
-  fun refreshStatsAndFonts() {
+  fun refreshStatsAndFonts() = refreshStatsAndFonts(defer = false)
+
+  private fun refreshStatsAndFonts(defer: Boolean) {
     resumeStats = false
     statsJob?.cancel()
     statsJob = viewModelScope.launch {
       try {
+        if (defer) kotlinx.coroutines.delay(450)
         val stats = repository.loadStudyStats()
-        val fonts = withContext(Dispatchers.IO) {
-          repository.getFontDir().listFiles()?.map { it.name }?.sorted().orEmpty()
-        }
+        remoteState.update { it.copy(studyStats = stats) }
         val dueTapes = repository.loadDueFsrsTapes()
-        val csvStamps = repository.loadCsvTableStamps()
-        remoteState.update {
-          it.copy(studyStats = stats, customFonts = fonts, dueFsrsTapes = dueTapes, customCsvStamps = csvStamps)
-        }
+        remoteState.update { it.copy(dueFsrsTapes = dueTapes) }
       } catch (cancelled: kotlinx.coroutines.CancellationException) {
         throw cancelled
       } catch (_: Exception) {
         reportStatus("学習情報を更新できませんでした。学習統計から再度お試しください")
+      }
+    }
+  }
+
+  fun loadShelfAssets(fonts: Boolean) {
+    viewModelScope.launch {
+      try {
+        if (fonts) {
+          val names = withContext(Dispatchers.IO) {
+            repository.getFontDir().listFiles()?.map { it.name }?.sorted().orEmpty()
+          }
+          remoteState.update { it.copy(customFonts = names) }
+        } else {
+          val stamps = repository.loadCsvTableStamps()
+          remoteState.update { it.copy(customCsvStamps = stamps) }
+        }
+      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        reportStatus("素材を読み込めませんでした。もう一度開いてください")
       }
     }
   }
@@ -814,6 +832,8 @@ class NotebookListViewModel(
     val targetFolderId = uiState.value.selectedFolderId
     if (creatingNote) return
     creatingNote = true
+    com.mynote.app.lastScreenPhase = if (mode == NotebookMode.DOCUMENT) com.mynote.app.ScreenPhase.CREATE_DOCUMENT
+      else com.mynote.app.ScreenPhase.CREATE_NOTE
     viewModelScope.launch {
       var createdId: String? = null
       try {
@@ -1068,7 +1088,7 @@ class NotebookListViewModel(
           dest.outputStream().use { out -> inp.copyTo(out) }
         }
       }
-      refreshStatsAndFonts()
+      loadShelfAssets(fonts = true)
       reportStatus("カスタムフォント「$safeName」を追加しました")
     }
   }

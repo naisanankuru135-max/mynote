@@ -54,6 +54,7 @@ import androidx.ink.geometry.Intersection.intersects
 import androidx.ink.geometry.MutableVec
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.ink.strokes.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import com.mynote.app.data.FingerTouchMode
 import com.mynote.app.data.PenFeedbackManager
 import com.mynote.app.data.PenToolType
@@ -260,6 +261,10 @@ fun DrawingSurface(
   val currentOnNudgeDrag by rememberUpdatedState(onNudgeDrag)
   val currentOnNudgeEnd by rememberUpdatedState(onNudgeEnd)
 
+  // Ink strokes are immutable. Reuse geometry across pan, zoom and append-only edits.
+  val customPaths = remember { java.util.WeakHashMap<Stroke, android.graphics.Path>() }
+  val inkBounds = remember { java.util.WeakHashMap<Stroke, android.graphics.RectF>() }
+  val highlighterFamily by remember { lazy(LazyThreadSafetyMode.NONE) { StockBrushes.highlighter() } }
   val customStrokePaint = remember {
     android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
       style = android.graphics.Paint.Style.STROKE
@@ -327,11 +332,14 @@ fun DrawingSurface(
         }
         val tool = timed.effectiveToolType
         if (!tool.usesCustomRenderPass) return false
-        val pts = ShapeRecognizer.extractPoints(timed.stroke)
-        if (pts.size < 2) return false
-        val path = android.graphics.Path().apply {
-          moveTo(pts[0].x, pts[0].y)
-          for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
+        val path = customPaths[timed.stroke] ?: run {
+          val pts = ShapeRecognizer.extractPoints(timed.stroke)
+          if (pts.size < 2) return false
+          android.graphics.Path().apply {
+            moveTo(pts[0].x, pts[0].y)
+            for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
+            if (pts.size <= 512 && customPaths.size < 384) customPaths[timed.stroke] = this
+          }
         }
         val baseColorInt = timed.stroke.brush.colorLong.toInt()
         val rawSize = timed.stroke.brush.size.coerceAtLeast(0.1f)
@@ -422,7 +430,6 @@ fun DrawingSurface(
         return true
       }
 
-      val highlighterFamily = StockBrushes.highlighter()
       fun drawSingleStroke(
         timed: TimedStroke,
         strokeMatrix: android.graphics.Matrix,
@@ -481,10 +488,13 @@ fun DrawingSurface(
         val canCull = strokeMatrix.invert(inverse) && inverse.mapRect(viewport) && inkReplayCutoffMs == null
         fun drawVisible(item: TimedStroke) {
           if (canCull && combined.size >= 80 && item.customBrushId == null) {
-            val box = item.stroke.shape.computeBoundingBox()
-            val margin = item.stroke.brush.size * 4f + 8f
-            if (box != null && (box.xMax + margin < viewport.left || box.xMin - margin > viewport.right ||
-                box.yMax + margin < viewport.top || box.yMin - margin > viewport.bottom)) return
+            val box = inkBounds[item.stroke] ?: item.stroke.shape.computeBoundingBox()?.let { b ->
+              val m = item.stroke.brush.size * 4f + 8f
+              android.graphics.RectF(b.xMin - m, b.yMin - m, b.xMax + m, b.yMax + m).also {
+                if (inkBounds.size < 8192) inkBounds[item.stroke] = it
+              }
+            }
+            if (box != null && !android.graphics.RectF.intersects(box, viewport)) return
           }
           drawSingleStroke(item, strokeMatrix)
         }
@@ -1090,7 +1100,7 @@ fun DrawingSurface(
     )
 
     // Draw above the ink without making the cursor a pointer target.
-    Canvas(Modifier.fillMaxSize()) {
+    Canvas(Modifier.fillMaxSize().graphicsLayer()) {
       // Stylus hover cursor nib preview (Spec Item 23)
       hoverScreenPos?.takeIf { activeTool == EditorTool.PEN }?.let { hp ->
         val brushSize = currentBrushState?.size ?: 3f
