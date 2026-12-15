@@ -130,6 +130,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -1058,7 +1061,21 @@ private fun SingleEditorPane(
             return@onPreviewKeyEvent true
           }
           if (keyEvent.isCtrlPressed) {
+            if (isDialogEditing || (meta.mode == NotebookMode.DOCUMENT && keyEvent.key != Key.F && keyEvent.key != Key.S)) return@onPreviewKeyEvent false
+            val slot = keyEvent.nativeKeyEvent.keyCode - android.view.KeyEvent.KEYCODE_1
+            if (slot in 0..8 && slot in uiState.settings.favoriteTools.indices && !uiState.isReadingMode) {
+              val favorite = EditorTool.entries.firstOrNull { it.name == uiState.settings.favoriteTools[slot] }
+              if (favorite != null && (favorite != EditorTool.PDF_TEXT_EDIT || meta.hasPdf)) {
+                viewModel.selectTool(favorite)
+                return@onPreviewKeyEvent true
+              }
+            }
             when (keyEvent.key) {
+              Key.G -> if (meta.mode == NotebookMode.PAGED) { showPageOverviewSheet = true; true } else false
+              Key.D -> if (uiState.selectedStrokeIndices.isNotEmpty() || uiState.selectedObjectIds.isNotEmpty()) {
+                viewModel.duplicateLassoSelection()
+                true
+              } else false
               Key.Z -> if (meta.mode != NotebookMode.DOCUMENT) {
                 if (keyEvent.isShiftPressed) viewModel.redo() else viewModel.undo()
                 true
@@ -1084,7 +1101,7 @@ private fun SingleEditorPane(
                 true
               } else false
               Key.V -> if (!isDialogEditing && uiState.hasCopiedLassoSelection) {
-                viewModel.pasteLassoSelection()
+                viewModel.pasteLassoSelection(viewportCenterWorld)
                 true
               } else false
               else -> false
@@ -1244,9 +1261,11 @@ private fun SingleEditorPane(
             onResizeCompass = viewModel::resizeCompass,
             onStampCompassCircle = viewModel::stampCompassCircle,
             hasCopiedLassoSelection = isActivePage && uiState.hasCopiedLassoSelection,
+            showLassoTransforms = true,
+            allowQuarterTurn = uiState.selectedObjectIds.isEmpty(),
             onScaleRotateLassoSelection = viewModel::scaleAndRotateLassoSelection,
             onCopyLassoSelection = viewModel::copyLassoSelection,
-            onPasteLassoSelection = { viewModel.pasteLassoSelection() },
+            onPasteLassoSelection = { viewModel.pasteLassoSelection(viewportCenterWorld) },
             hideAllAnnotations = uiState.hideAllAnnotations,
             onTapPdfHighlight = viewModel::openPdfHighlightPopup,
             onTapReferenceLink = viewModel::openReferencePreview,
@@ -2191,7 +2210,8 @@ private fun SingleEditorPane(
       if (uiState.isReadingMode) {
         if (meta.mode == NotebookMode.PAGED) {
           ReadingPageBar(uiState.currentPageIndex, uiState.pages.size, { viewModel.selectPage(it) },
-            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp))
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp),
+            onContents = { showPageOverviewSheet = true }, onNotes = viewModel::toggleAnnotationsSidebar)
         }
         Surface(
           modifier = Modifier
@@ -2429,7 +2449,7 @@ private fun SingleEditorPane(
       if (!uiState.isReadingMode && !uiState.isFocusMode && meta.mode != NotebookMode.DOCUMENT) {
         Column(
           modifier = Modifier
-            .align(Alignment.BottomStart)
+            .align(if (uiState.settings.leftHandedMode) Alignment.BottomEnd else Alignment.BottomStart)
             .navigationBarsPadding()
             .padding(16.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2619,7 +2639,7 @@ private fun SingleEditorPane(
             viewModel.setCamera(nextCamera)
           },
           modifier = Modifier
-            .align(Alignment.BottomEnd)
+            .align(if (uiState.settings.leftHandedMode) Alignment.BottomStart else Alignment.BottomEnd)
             .navigationBarsPadding()
             .padding(16.dp),
         )
@@ -2794,6 +2814,7 @@ private fun SingleEditorPane(
       // 8c. C-08: PDF Highlight & Annotations Sidebar
       if (uiState.showAnnotationsSidebar) {
         AnnotationsSidebarPanel(
+          loadObjects = { id -> repository.loadPageObjects(notebookId, id) },
           pages = uiState.pages,
           currentPageIndex = uiState.currentPageIndex,
           currentPageObjects = uiState.pageObjects,
@@ -3182,8 +3203,9 @@ private fun SingleEditorPane(
     )
   }
 
-  if (showPageOverviewSheet) {
+  EditorOverlay(showPageOverviewSheet) {
     PageOverviewSheet(
+      readOnly = uiState.isReadingMode,
       pages = uiState.pages,
       deletedPages = uiState.deletedPages,
       currentPageIndex = uiState.currentPageIndex,
@@ -3191,10 +3213,16 @@ private fun SingleEditorPane(
       onSelectPage = { idx -> viewModel.selectPage(idx) },
       onDuplicatePage = viewModel::duplicatePage,
       onRotatePage = { viewModel.rotateCurrentPage() },
-      onReorderPage = viewModel::reorderPage,
+      onMove = viewModel::movePages,
+      thumbnail = { item ->
+        com.mynote.app.data.PdfHelper.renderPageToBitmap(
+          repository, notebookId, meta, item,
+          scalePxPerDp = 228f / maxOf(1f, item.totalWidthDp, item.totalHeightDp),
+        )
+      },
       onDeletePage = viewModel::deletePage,
       onRestoreDeletedPage = viewModel::restoreDeletedPage,
-      bookmarkedPageIndices = uiState.bookmarks.map { it.pageIndex }.toSet(),
+      bookmarks = uiState.bookmarks,
     )
   }
 
@@ -3262,6 +3290,7 @@ private fun SingleEditorPane(
           if (uiState.canRedo) action("編集・挿入", "やり直し", run = viewModel::redo)
           action("編集・挿入", "レイヤー（${page.layers.size}）") { showLayerSheet = true }
         }
+        if (meta.mode == NotebookMode.PAGED) action("表示・移動", "ページ一覧・目次・しおり") { showPageOverviewSheet = true }
         action("表示・移動", "閲覧モード", meta.hasPdf, viewModel::toggleReadingMode)
         if (uiState.jumpBackStack.isNotEmpty()) action("表示・移動", "ジャンプ元へ戻る", true, viewModel::navigateBackFromJump)
         if (uiState.jumpForwardStack.isNotEmpty()) action("表示・移動", "ジャンプ先へ進む", true, viewModel::navigateForwardFromJump)
@@ -3320,14 +3349,7 @@ private fun SingleEditorPane(
         }
       },
       isPresentationActive = mirrorPresentation != null,
-      onToggleToolbarPosition = {
-        viewModel.updateSettingsInline {
-          it.copy(
-            toolbarPosition = if (it.toolbarPosition == ToolbarPosition.TOP) ToolbarPosition.BOTTOM else ToolbarPosition.TOP,
-          )
-        }
-      },
-      onSetToolbarPosition = viewModel::setToolbarPosition,
+
       onToggleToolLabels = {
         viewModel.updateSettingsInline { it.copy(showToolLabels = !it.showToolLabels) }
       },
@@ -3363,7 +3385,7 @@ private fun SingleEditorPane(
       onToggleLeftHandedMode = viewModel::toggleLeftHandedMode,
       onSetAmbientVolume = viewModel::setAmbientSoundVolume,
       isLandscape = isLandscapeWindow,
-      onSetOrientationToolbarPosition = { pos -> viewModel.setOrientationToolbarPosition(isLandscapeWindow, pos) },
+      onSetOrientationToolbarPosition = viewModel::setOrientationToolbarPosition,
       onToggleShowPageNumberHud = viewModel::toggleShowPageNumberHud,
       onToggleShowQuickHud = viewModel::toggleShowQuickHud,
       onToggleKeepPaperWhiteInDarkMode = viewModel::toggleKeepPaperWhiteInDarkMode,
@@ -3573,11 +3595,14 @@ private fun SingleEditorPane(
   uiState.activePdfHighlightPopup?.let { hl ->
     AlertDialog(
       onDismissRequest = viewModel::dismissPdfHighlightPopup,
-      title = { Text("PDFハイライト / 読解アクション") },
+      title = { Text("ハイライトを調べる") },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
           if (hl.extractedText.isNotBlank()) {
-            Text(hl.extractedText, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            androidx.compose.foundation.text.selection.SelectionContainer {
+              Text(hl.extractedText, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            }
+            Text("長押しで単語を選択・コピー", style = MaterialTheme.typography.bodySmall)
           }
           if (hl.translatedText.isNotBlank()) {
             Text("訳: ${hl.translatedText}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
@@ -3586,6 +3611,7 @@ private fun SingleEditorPane(
             Text("解説: ${hl.dictionaryNote}", style = MaterialTheme.typography.bodySmall)
           }
           Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            if (hl.extractedText.isNotBlank()) TextButton(onClick = { openDeviceDictionary(context, hl.extractedText) }) { Text("端末の辞書") }
             FilledTonalButton(onClick = { viewModel.lookupOrTranslateHighlight(hl, "TRANSLATE") }) { Text("翻訳") }
             FilledTonalButton(onClick = { viewModel.lookupOrTranslateHighlight(hl, "DICT") }) { Text("辞書") }
             FilledTonalButton(onClick = { viewModel.lookupOrTranslateHighlight(hl, "ASK") }) { Text("AI解説") }
@@ -4120,15 +4146,25 @@ internal fun EditorToolBar(
         )
         if (!arranging) {
           DropdownMenuItem(
+            text = { Text(if (stylusOnlyDrawing) "指で描く" else "指を移動専用にする") },
+            leadingIcon = { Icon(Icons.Default.TouchApp, null) },
+            onClick = { menu = false; onToggleStylusOnlyDrawing() },
+          )
+          DropdownMenuItem(
             text = { Text(if (compact) "すべて横に並べる" else "よく使う道具だけ表示") },
             onClick = { onLayoutChange(!compact, favorites); menu = false },
           )
+        }
+        if (arranging) {
+          DropdownMenuItem(text = { Text("初期配置に戻す") },
+            onClick = { onLayoutChange(true, listOf("LASSO", "SHAPE")) })
+          Text("選んだ順に Ctrl ＋ 1〜9 を割り当て", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
         }
         androidx.compose.material3.HorizontalDivider()
         tools.forEach { (tool, icon, label) ->
           val pinned = tool.name in favorites
           DropdownMenuItem(
-            text = { Text(if (arranging && pinned) "✓ $label" else label) },
+            text = { Text(if (arranging && pinned) "✓ $label　${favorites.indexOf(tool.name) + 1}" else label) },
             leadingIcon = { Icon(icon, contentDescription = null) },
             onClick = {
               if (arranging) onLayoutChange(true, if (pinned) favorites - tool.name else favorites + tool.name)
@@ -4273,6 +4309,10 @@ private fun ColorPalettePill(
                 Modifier
               },
             )
+            .semantics {
+              contentDescription = "ペン色 ${com.mynote.app.ui.theme.einkColorDisplayName(hex)}"
+              stateDescription = if (selected) "選択中" else "未選択"
+            }
             .clickable { onColorClick(hex) }
             .padding(3.dp),
         ) {
@@ -4284,10 +4324,10 @@ private fun ColorPalettePill(
               .background(Color(hex))
               .border(1.dp, Color.Gray.copy(alpha = 0.45f), CircleShape),
           ) {
-            if (einkColorLabels) {
+            if (einkColorLabels || selected) {
               val isDarkCircle = Color(hex).let { (0.299f * it.red + 0.587f * it.green + 0.114f * it.blue) < 0.5f }
               Text(
-                text = com.mynote.app.ui.theme.einkColorDisplayName(hex),
+                text = if (selected) "✓" else com.mynote.app.ui.theme.einkColorDisplayName(hex),
                 style = MaterialTheme.typography.labelSmall,
                 color = if (isDarkCircle) Color.White else Color.Black,
                 fontWeight = FontWeight.Bold,
@@ -4427,13 +4467,19 @@ private fun BrushQuickSettingsCard(
         text = "手ブレ補正: ${(slot.stabilization * 100).roundToInt()}%",
         style = MaterialTheme.typography.labelSmall,
       )
+      Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("補正なし" to 0f, "標準" to 0.25f, "なめらか" to 0.55f).forEach { (name, amount) ->
+          FilterChip(selected = slot.stabilization == amount, label = { Text(name) },
+            onClick = { onUpdate(null, null, null, amount, null) })
+        }
+      }
       Slider(
         value = slot.stabilization,
         onValueChange = { onUpdate(null, null, null, it, null) },
         valueRange = 0f..1f,
       )
       Text(
-        text = "筆圧感度 (γ): ${(slot.pressureGamma * 10).roundToInt() / 10f}",
+        text = "筆圧の強弱: ${(slot.pressureGamma * 10).roundToInt() / 10f}",
         style = MaterialTheme.typography.labelSmall,
       )
       Slider(
@@ -5227,5 +5273,19 @@ private fun SecondaryPageInteractivePane(
         .align(Alignment.TopStart)
         .padding(8.dp),
     )
+  }
+}
+
+private fun openDeviceDictionary(context: android.content.Context, text: String) {
+  val intent = android.content.Intent(android.content.Intent.ACTION_PROCESS_TEXT).apply {
+    type = "text/plain"
+    putExtra(android.content.Intent.EXTRA_PROCESS_TEXT, text.trim().take(200))
+    putExtra(android.content.Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+  }
+  try {
+    if (intent.resolveActivity(context.packageManager) == null) throw android.content.ActivityNotFoundException()
+    context.startActivity(android.content.Intent.createChooser(intent, "辞書アプリを選択"))
+  } catch (_: android.content.ActivityNotFoundException) {
+    android.widget.Toast.makeText(context, "対応アプリが見つかりません。文字を長押ししてコピーできます", android.widget.Toast.LENGTH_LONG).show()
   }
 }

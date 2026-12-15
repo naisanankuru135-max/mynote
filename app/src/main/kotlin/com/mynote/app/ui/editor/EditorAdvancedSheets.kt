@@ -119,168 +119,6 @@ import kotlinx.coroutines.delay
 import java.net.URLEncoder
 import kotlin.math.roundToInt
 
-/**
- * Page Overview Grid + Soft-Delete Restore + Reorder + Jump-to-Page (Spec Item 8).
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun PageOverviewSheet(
-  pages: List<PageMeta>,
-  deletedPages: List<PageMeta>,
-  currentPageIndex: Int,
-  onDismiss: () -> Unit,
-  onSelectPage: (Int) -> Unit,
-  onDuplicatePage: (Int) -> Unit,
-  onRotatePage: (Int) -> Unit,
-  onReorderPage: (Int, Int) -> Unit,
-  onDeletePage: (Int) -> Unit,
-  onRestoreDeletedPage: (String) -> Unit,
-  bookmarkedPageIndices: Set<Int> = emptySet(),
-) {
-  var jumpInput by remember { mutableStateOf("") }
-  var bookmarkedOnly by remember { mutableStateOf(false) }
-  val indexedPages = remember(pages, bookmarkedOnly, bookmarkedPageIndices) {
-    pages.mapIndexedNotNull { idx, page ->
-      if (!bookmarkedOnly || idx in bookmarkedPageIndices) idx to page else null
-    }
-  }
-
-  ModalBottomSheet(onDismissRequest = onDismiss) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 18.dp, vertical = 8.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        Text("ページ一覧 (${pages.size}P)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        OutlinedTextField(
-          value = jumpInput,
-          onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) jumpInput = it },
-          placeholder = { Text("1〜${pages.size}") },
-          singleLine = true,
-          modifier = Modifier.width(88.dp),
-        )
-        FilledTonalButton(
-          enabled = jumpInput.toIntOrNull()?.let { it in 1..pages.size } == true,
-          onClick = {
-            jumpInput.toIntOrNull()?.let { p ->
-              onSelectPage(p - 1)
-              onDismiss()
-            }
-          },
-        ) { Text("移動") }
-      }
-
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        FilterChip(
-          selected = !bookmarkedOnly,
-          onClick = { bookmarkedOnly = false },
-          label = { Text("すべて (${pages.size})") },
-        )
-        FilterChip(
-          selected = bookmarkedOnly,
-          onClick = { bookmarkedOnly = true },
-          label = { Text("ブックマーク付きのみ (${bookmarkedPageIndices.size})") },
-        )
-      }
-
-      LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 148.dp),
-        modifier = Modifier
-          .fillMaxWidth()
-          .heightIn(max = 360.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        itemsIndexed(indexedPages, key = { _, pair -> pair.second.id }) { _, pair ->
-          val idx = pair.first
-          val page = pair.second
-          val isCurrent = idx == currentPageIndex
-          Surface(
-            onClick = {
-              onSelectPage(idx)
-              onDismiss()
-            },
-            shape = RoundedCornerShape(12.dp),
-            color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-            border = if (isCurrent) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-          ) {
-            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Text(
-                  text = if (page.isCoverPage) "表紙 (0P)" else "P.${idx + 1}",
-                  fontWeight = FontWeight.Bold,
-                  style = MaterialTheme.typography.labelLarge,
-                )
-                if (page.rotationDegrees != 0) {
-                  Text("${page.rotationDegrees}°", style = MaterialTheme.typography.labelSmall)
-                }
-              }
-              Text(
-                text = if (page.pdfPageIndex != null) "PDFページ" else (page.templateOverride?.displayName ?: "通常ページ"),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-              Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                IconButton(
-                  enabled = idx > 0,
-                  onClick = { onReorderPage(idx, idx - 1) },
-                  modifier = Modifier.size(28.dp),
-                ) { Icon(Icons.Default.ChevronLeft, contentDescription = "左へ移動", modifier = Modifier.size(16.dp)) }
-                IconButton(
-                  enabled = idx < pages.lastIndex,
-                  onClick = { onReorderPage(idx, idx + 1) },
-                  modifier = Modifier.size(28.dp),
-                ) { Icon(Icons.Default.ChevronRight, contentDescription = "右へ移動", modifier = Modifier.size(16.dp)) }
-                IconButton(onClick = { onDuplicatePage(idx) }, modifier = Modifier.size(28.dp)) {
-                  Icon(Icons.Default.ContentCopy, contentDescription = "複製", modifier = Modifier.size(15.dp))
-                }
-                if (isCurrent) {
-                  IconButton(onClick = { onRotatePage(idx) }, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "90度回転", modifier = Modifier.size(16.dp))
-                  }
-                }
-                IconButton(
-                  enabled = pages.size > 1,
-                  onClick = { onDeletePage(idx) },
-                  modifier = Modifier.size(28.dp),
-                ) { Icon(Icons.Default.Delete, contentDescription = "削除", modifier = Modifier.size(15.dp)) }
-              }
-            }
-          }
-        }
-      }
-
-      if (deletedPages.isNotEmpty()) {
-        HorizontalDivider()
-        Text("削除されたページ（ゴミ箱: ${deletedPages.size}件）", style = MaterialTheme.typography.labelLarge)
-        Row(
-          modifier = Modifier.horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          deletedPages.forEachIndexed { idx, dp ->
-            FilledTonalButton(onClick = { onRestoreDeletedPage(dp.id) }) {
-              Icon(Icons.Default.RestoreFromTrash, contentDescription = null, modifier = Modifier.size(16.dp))
-              Spacer(Modifier.width(4.dp))
-              Text("削除ページ #${idx + 1} 復元")
-            }
-          }
-        }
-      }
-
-      Spacer(Modifier.height(12.dp))
-    }
-  }
-}
 
 /**
  * In-Notebook Text, Handwriting-Index, & Transcript Search + Bulk Replace Sheet (Spec Item 13).
@@ -873,8 +711,7 @@ internal fun EditorMoreMenuSheet(
   onOpenSplitNotePicker: () -> Unit,
   onTogglePresentationMirror: () -> Unit,
   isPresentationActive: Boolean,
-  onToggleToolbarPosition: () -> Unit,
-  onSetToolbarPosition: (ToolbarPosition) -> Unit = {},
+
   onToggleToolLabels: () -> Unit,
   onToggleOneHandedBar: () -> Unit,
   onOpenGeminiStudio: () -> Unit,
@@ -897,7 +734,7 @@ internal fun EditorMoreMenuSheet(
   onToggleLeftHandedMode: () -> Unit = {},
   onSetAmbientVolume: (Float) -> Unit = {},
   isLandscape: Boolean = false,
-  onSetOrientationToolbarPosition: (ToolbarPosition) -> Unit = { onSetToolbarPosition(it) },
+  onSetOrientationToolbarPosition: (Boolean, ToolbarPosition) -> Unit,
   onToggleShowPageNumberHud: () -> Unit = {},
   onToggleShowQuickHud: () -> Unit = {},
   onToggleKeepPaperWhiteInDarkMode: () -> Unit = {},
@@ -991,7 +828,7 @@ internal fun EditorMoreMenuSheet(
           Switch(checked = uiState.isConvertToTextPenActive, onCheckedChange = { onToggleConvertPen() })
         }
 
-        Text("指タッチの動作（スタイラスと分離）", style = MaterialTheme.typography.labelLarge)
+        Text("指で触れたときの動作", style = MaterialTheme.typography.labelLarge)
         Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           FingerTouchMode.entries.forEach { m ->
             FilterChip(
@@ -1028,18 +865,16 @@ internal fun EditorMoreMenuSheet(
 
       } else if (section == "ツールバー・操作設定") {
         // Toolbar Customization
-        Text("ツールバー設定", style = MaterialTheme.typography.labelLarge)
-        Row(
-          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          ToolbarPosition.entries.forEach { pos ->
-            FilterChip(
-              selected = uiState.settings.toolbarPosition == pos,
-              onClick = { onSetToolbarPosition(pos) },
-              label = { Text(pos.displayName) },
-            )
+        listOf(false, true).forEach { landscape ->
+          val name = if (landscape) "横向き" else "縦向き"
+          Text("$name のツールバー" + if (isLandscape == landscape) "（現在）" else "", style = MaterialTheme.typography.labelLarge)
+          val selected = if (landscape) uiState.settings.landscapeToolbarPosition else uiState.settings.portraitToolbarPosition
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ToolbarPosition.entries.forEach { pos ->
+              FilterChip(selected = selected == pos,
+                onClick = { onSetOrientationToolbarPosition(landscape, pos) },
+                label = { Text(pos.displayName) })
+            }
           }
         }
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1047,7 +882,7 @@ internal fun EditorMoreMenuSheet(
           Switch(checked = uiState.settings.showToolLabels, onCheckedChange = { onToggleToolLabels() })
         }
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-          Text("片手用フローティングミニバー", modifier = Modifier.weight(1f))
+          Text("片手で使うミニバー", modifier = Modifier.weight(1f))
           Switch(checked = uiState.settings.oneHandedFloatingBar, onCheckedChange = { onToggleOneHandedBar() })
         }
         if (uiState.settings.oneHandedFloatingBar) {
@@ -1056,27 +891,13 @@ internal fun EditorMoreMenuSheet(
             Switch(checked = uiState.settings.oneHandedBarOnRight, onCheckedChange = { onToggleOneHandedBarOnRight() })
           }
         }
-        Text(
-          "現在の向き (${if (isLandscape) "横向き" else "縦向き"}) 専用ツールバー位置記憶",
-          style = MaterialTheme.typography.labelLarge,
-        )
-        val orientationPos = if (isLandscape) uiState.settings.landscapeToolbarPosition else uiState.settings.portraitToolbarPosition
-        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          ToolbarPosition.entries.forEach { pos ->
-            FilterChip(
-              selected = orientationPos == pos,
-              onClick = { onSetOrientationToolbarPosition(pos) },
-              label = { Text(pos.displayName) },
-            )
-          }
-        }
 
         HorizontalDivider()
 
         // Stylus / Scribble / Canvas Accessibility & Display (C-11, C-12, C-16, C-17, C-21, C-22, R2-06, N-05)
-        Text("スタイラス・操作・HUD カスタマイズ", style = MaterialTheme.typography.labelLarge)
+        Text("ペンと画面表示", style = MaterialTheme.typography.labelLarge)
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-          Text("左利きモード（左端拡大オフセット保護）", modifier = Modifier.weight(1f))
+          Text("左利き用にペン色とズームの位置を入れ替える", modifier = Modifier.weight(1f))
           Switch(checked = uiState.settings.leftHandedMode, onCheckedChange = { onToggleLeftHandedMode() })
         }
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1084,11 +905,11 @@ internal fun EditorMoreMenuSheet(
           Switch(checked = uiState.settings.keepPaperWhiteInDarkMode, onCheckedChange = { onToggleKeepPaperWhiteInDarkMode() })
         }
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-          Text("ページ番号 HUD を表示", modifier = Modifier.weight(1f))
+          Text("ページ番号を表示", modifier = Modifier.weight(1f))
           Switch(checked = uiState.settings.showPageNumberHud, onCheckedChange = { onToggleShowPageNumberHud() })
         }
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-          Text("ズーム/操作クイック HUD を表示", modifier = Modifier.weight(1f))
+          Text("ズームとロックのボタンを表示", modifier = Modifier.weight(1f))
           Switch(checked = uiState.settings.showQuickHud, onCheckedChange = { onToggleShowQuickHud() })
         }
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

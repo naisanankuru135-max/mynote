@@ -385,8 +385,8 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     val updatedList = withContext(Dispatchers.IO) {
       ioMutex.withLock {
         ensureRoot()
-        writeDocumentLocked(doc)
         val current = readIndexLocked().filterNot { it.id == meta.id } + meta
+        writeDocumentLocked(doc)
         writeIndexLocked(current)
         current
       }
@@ -1502,7 +1502,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
           x = 48f,
           y = 48f,
           widthDp = 680f,
-          text = "MyNote クイックスタートガイド\n・2本指タップで Undo / 3本指タップで Redo\n・色アイコンをもう1回タップするとペンの太さ・種類を調整できます\n・下の暗記テープをタップして知識チェックを体験しましょう！",
+          text = "まず、ここに一文字書いてみましょう\n① ペンで書く。指なら「指で移動」を押して「指で描く」に変更。\n② 同じペン色をもう一度押して、太さや手ブレ補正を調整。\n③ 右の暗記テープをタップして答えを確認。",
           fontSizeSp = 18f,
         ),
       ),
@@ -1510,8 +1510,8 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         StickyNoteItem(
           x = 48f,
           y = 260f,
-          title = "Tips: 図形自動認識＆AI",
-          body = "線や円を描いてペン先を0.4秒止めると綺麗な図形になります。なげなわで囲むとML Kit文字変換やGemini解説も使えます。",
+          title = "文字を動かすには",
+          body = "「道具」から「なげなわ」を選び、書いた文字を囲みます。囲んだ中をドラッグして移動できます。",
           isExpanded = true,
         ),
       ),
@@ -1539,7 +1539,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
           y = 440f,
           rows = 3,
           cols = 3,
-          cells = listOf("機能", "ショートカット", "ポイント", "Undo / Redo", "2本指 / 3本指", "即座に取り消し", "縦スペース", "ツールで下ドラッグ", "余白を後から挿入"),
+          cells = listOf("機能", "ショートカット", "ポイント", "元に戻す・やり直す", "2本指・3本指", "タップで操作", "縦スペース", "ツールで下ドラッグ", "余白を後から挿入"),
         ),
       ),
     )
@@ -1646,7 +1646,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         secretStorage.saveApiKey(normalized.geminiApiKey)
         driveTokenStorage.saveApiKey(normalized.googleDriveAccessToken)
         val sanitized = normalized.copy(geminiApiKey = "", googleDriveAccessToken = "")
-        atomicWrite(settingsFile, json.encodeToString(sanitized))
+        writeSettingsLocked(sanitized)
       }
     }
     _settings.value = normalized
@@ -2116,6 +2116,13 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   private fun ensureRoot() {
     if (!rootDir.exists()) rootDir.mkdirs()
     if (!notebooksDir.exists()) notebooksDir.mkdirs()
+    // Initialize only a genuinely empty library, before the first document is created.
+    if (!indexFile.exists() && !indexMirror.exists()) {
+      val existing = notebooksDir.listFiles() ?: throw IOException("ノートの保存先を確認できません")
+      if (existing.none { File(it, "meta.json").isFile } && File(rootDir, "sync-rollback").listFiles().isNullOrEmpty()) {
+        writeIndexLocked(emptyList())
+      }
+    }
   }
 
   private fun recoverInterruptedSync() {
@@ -2154,7 +2161,9 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   private fun readIndexLocked(): List<NotebookMeta> = readIndexStrictLocked()
 
   private fun readIndexStrictLocked(): List<NotebookMeta> {
-    if (!indexFile.exists() && !indexMirror.exists()) return emptyList()
+    if (!indexFile.exists() && !indexMirror.exists()) {
+      throw IOException("ノート一覧が見つかりません。元のデータは保持しています")
+    }
     return try {
       json.decodeFromString<List<NotebookMeta>>(indexFile.readText())
     } catch (failure: Exception) {
@@ -2187,29 +2196,33 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     }
   }
 
-  private fun readFoldersLocked(): List<NotebookFolder> {
-    if (!foldersFile.exists()) return emptyList()
-    return try {
-      json.decodeFromString<List<NotebookFolder>>(foldersFile.readText())
-    } catch (e: Exception) {
-      android.util.Log.e("NotebookRepository", "Failed to decode folders.json", e)
-      emptyList()
-    }
-  }
+  private val folderMirror get() = File(rootDir, "folders.recovery.json")
+
+  private fun readFoldersLocked(): List<NotebookFolder> = readFoldersStrictLocked()
 
   private fun readFoldersStrictLocked(): List<NotebookFolder> {
-    if (!foldersFile.exists()) return emptyList()
-    val raw = foldersFile.readText()
-    if (raw.isBlank()) return emptyList()
+    if (!foldersFile.exists() && !folderMirror.exists()) return emptyList()
     return try {
-      json.decodeFromString<List<NotebookFolder>>(raw)
-    } catch (e: Exception) {
-      throw IOException("フォルダ一覧(folders.json)の読み込みに失敗しました: ${e.message}", e)
+      json.decodeFromString<List<NotebookFolder>>(foldersFile.readText())
+    } catch (failure: Exception) {
+      val recovered = try {
+        json.decodeFromString<List<NotebookFolder>>(folderMirror.readText())
+      } catch (_: Exception) {
+        throw IOException("フォルダ一覧を読み込めません。元のファイルは保持しています", failure)
+      }
+      atomicWrite(foldersFile, json.encodeToString(recovered))
+      recovered
     }
   }
 
   private fun writeFoldersLocked(items: List<NotebookFolder>) {
-    atomicWrite(foldersFile, json.encodeToString(items))
+    val raw = json.encodeToString(items)
+    atomicWrite(foldersFile, raw)
+    try {
+      atomicWrite(folderMirror, raw)
+    } catch (_: IOException) {
+      folderMirror.delete()
+    }
   }
 
   private fun readTombstonesLocked(): SyncTombstones {
@@ -2249,14 +2262,34 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     writeTombstonesLocked(cur.copy(folders = updated))
   }
 
+  private val settingsMirror get() = File(rootDir, "settings.recovery.json")
+
+  private fun writeSettingsLocked(sanitized: AppSettings) {
+    val raw = json.encodeToString(sanitized.copy(geminiApiKey = "", googleDriveAccessToken = ""))
+    // Never fall back to obsolete lock settings after a successful change.
+    if (settingsMirror.exists() && !settingsMirror.delete()) throw IOException("設定の更新に失敗しました")
+    atomicWrite(settingsFile, raw)
+    try {
+      atomicWrite(settingsMirror, raw)
+    } catch (_: IOException) {
+      // The primary file is already committed.
+    }
+  }
+
   private fun readSettingsLocked(): AppSettings {
-    val parsed = if (!settingsFile.exists()) {
+    val parsed = if (!settingsFile.exists() && !settingsMirror.exists()) {
       AppSettings()
     } else {
       try {
         json.decodeFromString<AppSettings>(settingsFile.readText())
-      } catch (_: Exception) {
-        AppSettings()
+      } catch (failure: Exception) {
+        val recovered = try {
+          json.decodeFromString<AppSettings>(settingsMirror.readText())
+        } catch (_: Exception) {
+          throw IOException("設定を復元できません。元の設定は保持しています", failure)
+        }
+        atomicWrite(settingsFile, json.encodeToString(recovered))
+        recovered
       }
     }
     // Migrate legacy plaintext keys from settings.json into encrypted storage automatically
@@ -2289,7 +2322,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     )
     if (rewriteSettings || parsed.geminiModel == "gemini-2.5-flash") {
       val sanitized = normalized.copy(geminiApiKey = "", googleDriveAccessToken = "")
-      atomicWrite(settingsFile, json.encodeToString(sanitized))
+      writeSettingsLocked(sanitized)
     }
     return normalized
   }

@@ -422,6 +422,7 @@ fun DrawingSurface(
         return true
       }
 
+      val highlighterFamily = StockBrushes.highlighter()
       fun drawSingleStroke(
         timed: TimedStroke,
         strokeMatrix: android.graphics.Matrix,
@@ -441,7 +442,7 @@ fun DrawingSurface(
           timed.timestampMs in audioSyncClipRange &&
           timed.timestampMs > audioSyncCutoffMs
         val needsMultiply = !isFutureDuringSync &&
-          (stroke.brush.family == StockBrushes.highlighter() || timed.effectiveToolType == PenToolType.WATERCOLOR) &&
+          (stroke.brush.family == highlighterFamily || timed.effectiveToolType == PenToolType.WATERCOLOR) &&
           !smartInversion
 
         if (isFutureDuringSync || needsMultiply) {
@@ -470,20 +471,32 @@ fun DrawingSurface(
         }
       }
 
-      val highlighterFamily = StockBrushes.highlighter()
       fun drawLayerStrokes(
         combined: List<TimedStroke>,
         strokeMatrix: android.graphics.Matrix,
       ) {
+        // Reject off-screen ink before allocating paths or blending layers.
+        val viewport = android.graphics.RectF(0f, 0f, size.width, size.height)
+        val inverse = android.graphics.Matrix()
+        val canCull = strokeMatrix.invert(inverse) && inverse.mapRect(viewport) && inkReplayCutoffMs == null
+        fun drawVisible(item: TimedStroke) {
+          if (canCull && combined.size >= 80 && item.customBrushId == null) {
+            val box = item.stroke.shape.computeBoundingBox()
+            val margin = item.stroke.brush.size * 4f + 8f
+            if (box != null && (box.xMax + margin < viewport.left || box.xMin - margin > viewport.right ||
+                box.yMax + margin < viewport.top || box.yMin - margin > viewport.bottom)) return
+          }
+          drawSingleStroke(item, strokeMatrix)
+        }
         // Under-ink highlighter pass (G-08): draw highlighters first with Multiply before regular ink
         combined.fastForEach { timed ->
           if (timed.stroke.brush.family == highlighterFamily) {
-            drawSingleStroke(timed, strokeMatrix)
+            drawVisible(timed)
           }
         }
         combined.fastForEach { timed ->
           if (timed.stroke.brush.family != highlighterFamily) {
-            drawSingleStroke(timed, strokeMatrix)
+            drawVisible(timed)
           }
         }
       }
@@ -505,14 +518,14 @@ fun DrawingSurface(
             }
           }
         }
-        if (pendingStrokes.isNotEmpty()) {
+        if (pendingStrokes.isNotEmpty() && lastSeenGeneration == strokeRenderGeneration) {
           drawLayerStrokes(pendingStrokes.map { TimedStroke(it) }, worldToScreenAndroidMatrix)
         }
       } else if (!hideAllAnnotations) {
         layers.fastForEach { layer ->
           if (!layer.isVisible) return@fastForEach
           val baseList = layer.strokes
-          val combined: List<TimedStroke> = if (layer.id == activeLayerId && pendingStrokes.isNotEmpty()) {
+          val combined: List<TimedStroke> = if (layer.id == activeLayerId && pendingStrokes.isNotEmpty() && lastSeenGeneration == strokeRenderGeneration) {
             baseList + pendingStrokes
               .filter { pending -> baseList.none { it.stroke === pending } }
               .map { TimedStroke(it) }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -458,6 +459,9 @@ fun NotebookListScreen(
     uiState.folders.associateBy { it.id }
   }
   val activeFolder = uiState.selectedFolderId?.let { folderMap[it] }
+  val firstVisit = uiState.selectedFolderId == null && uiState.allActiveNotebooks.singleOrNull()?.let {
+    !it.isLocked && it.title.startsWith("Quick Start Guide") && "サンプル" in it.tags
+  } == true
 
   BackHandler(enabled = uiState.isHierarchyMode && activeFolder != null) {
     viewModel.selectFolder(activeFolder?.parentId)
@@ -650,8 +654,19 @@ fun NotebookListScreen(
           onResetFilters = viewModel::resetShelfFilters,
           showRecent = uiState.isHierarchyMode && !uiState.isSelectionMode,
           notices = if (uiState.isHierarchyMode && !uiState.isSelectionMode &&
-            (uiState.dueFsrsTapes.isNotEmpty() || (uiState.showBackupWarningBanner && !dismissBackupBanner))) {
+            (firstVisit || uiState.dueFsrsTapes.isNotEmpty() || (uiState.showBackupWarningBanner && !dismissBackupBanner))) {
             {
+              if (firstVisit) {
+                Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                  Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("最初の1ページ", style = MaterialTheme.typography.titleMedium)
+                    Text("下の「すぐ書く」で方眼ノートを開くか、「PDF読込」で資料に書き込めます。",
+                      style = MaterialTheme.typography.bodyMedium)
+                    if (uiState.settings.stylusOnlyDrawing) Text("指で書くときは、編集画面の「道具」から「指で描く」を選びます。",
+                      style = MaterialTheme.typography.bodySmall)
+                  }
+                }
+              }
               if (uiState.dueFsrsTapes.isNotEmpty() && uiState.filter != NotebookFilter.TRASH) {
                 Surface(
                   shape = RoundedCornerShape(12.dp),
@@ -1497,8 +1512,8 @@ internal fun DriveHomeShelfContent(
   val isShelfEmpty = visibleFolders.isEmpty() && notebooks.isEmpty()
   val useListLayout = isListView || compactHomeListMode
   val recent = remember(notebooks, showRecent) {
-    if (showRecent && notebooks.size >= 2) notebooks.filterNot { it.isLocked }.maxByOrNull { it.updatedAtMs }
-    else null
+    if (showRecent && notebooks.size >= 2) notebooks.filterNot { it.isLocked }.sortedByDescending { it.updatedAtMs }.take(4)
+    else emptyList()
   }
 
   Column(
@@ -1554,28 +1569,9 @@ internal fun DriveHomeShelfContent(
             .fillMaxSize()
             .testTag("drive_shelf_grid"),
         ) {
-          if (recent != null && !isTrash && !filtered && !isSelectionMode) {
+          if (recent.isNotEmpty() && !isTrash && !filtered && !isSelectionMode) {
             item(key = "recent", span = { GridItemSpan(maxLineSpan) }) {
-              Surface(
-                onClick = { onOpenNotebookClick(recent) },
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                modifier = Modifier.fillMaxWidth().testTag("continue_note"),
-              ) {
-                Row(
-                  modifier = Modifier.padding(14.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                  Icon(Icons.Default.Edit, contentDescription = null)
-                  Column(Modifier.weight(1f)) {
-                    Text("最近更新したノート", style = MaterialTheme.typography.labelMedium)
-                    Text(recent.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                      style = MaterialTheme.typography.titleMedium)
-                  }
-                  Text("続ける", fontWeight = FontWeight.Bold)
-                }
-              }
+              RecentShelf(recent, onOpenNotebookClick)
             }
           }
           if (notices != null) {
@@ -1635,7 +1631,7 @@ internal fun DriveHomeShelfContent(
             items(notebooks, key = { "note_${it.id}" }) { meta ->
               val folderName = if (!isHierarchyMode) meta.folderId?.let { folderMap[it]?.name } else null
               val isSelected = meta.id in selectedNotebookIds
-              val coverFile = resolveCoverFile(meta)
+              val coverFile = if (meta.isLocked) null else resolveCoverFile(meta)
               if (useListLayout) {
                 DriveStyleNotebookListRow(
                   meta = meta,
@@ -2305,12 +2301,13 @@ private fun DriveStyleNotebookListRow(
     initialValue = coverImageFile?.let { f -> UiBitmapCache.getCached("file:${f.absolutePath}:${f.lastModified()}") },
     coverImageFile?.absolutePath,
     coverImageFile?.lastModified(),
+    meta.isLocked,
     meta.id,
     meta.coverStyle,
     meta.updatedAtMs,
   ) {
     value = coverImageFile?.let { UiBitmapCache.loadFileBitmap(it) }
-      ?: if (meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) onLoadFirstPagePreview(meta)?.asImageBitmap() else null
+      ?: if (!meta.isLocked && meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) onLoadFirstPagePreview(meta)?.asImageBitmap() else null
   }
   val pageSummary = "${if (meta.hasPdf) "PDF" else meta.template.displayName}・${meta.pageIds.size.coerceAtLeast(1)}P・$dateLabel"
   val subtitleText = buildString {
@@ -2358,7 +2355,7 @@ private fun DriveStyleNotebookListRow(
           ),
         contentAlignment = Alignment.Center,
       ) {
-        val currentCoverBmp = coverBmp
+        val currentCoverBmp = if (meta.isLocked) null else coverBmp
         if (currentCoverBmp != null) {
           Image(
             bitmap = currentCoverBmp,
@@ -2505,12 +2502,13 @@ private fun NotebookCard(
     initialValue = coverImageFile?.let { f -> UiBitmapCache.getCached("file:${f.absolutePath}:${f.lastModified()}") },
     coverImageFile?.absolutePath,
     coverImageFile?.lastModified(),
+    meta.isLocked,
     meta.id,
     meta.coverStyle,
     meta.updatedAtMs,
   ) {
     value = coverImageFile?.let { UiBitmapCache.loadFileBitmap(it) }
-      ?: if (meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) onLoadFirstPagePreview(meta)?.asImageBitmap() else null
+      ?: if (!meta.isLocked && meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) onLoadFirstPagePreview(meta)?.asImageBitmap() else null
   }
 
   ElevatedCard(
@@ -2544,7 +2542,7 @@ private fun NotebookCard(
             },
           ),
       ) {
-        val currentCoverBmp = coverBmp
+        val currentCoverBmp = if (meta.isLocked) null else coverBmp
         if (currentCoverBmp != null) {
           Image(
             bitmap = currentCoverBmp,
@@ -3992,4 +3990,40 @@ internal fun OptionSection(
     }
   }
   if (open) content()
+}
+@Composable
+private fun RecentShelf(notes: List<NotebookMeta>, open: (NotebookMeta) -> Unit) {
+  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Text("最近更新したノート", style = MaterialTheme.typography.titleSmall)
+    androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+      items(notes.size, key = { notes[it].id }) { i ->
+        val note = notes[i]
+        val count = note.pageIds.size
+        Surface(
+          onClick = { open(note) },
+          shape = RoundedCornerShape(18.dp),
+          color = if (i == 0) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+          modifier = Modifier.fillParentMaxWidth(if (notes.size == 1) 1f else 0.88f)
+            .animateItem().testTag(if (i == 0) "continue_note" else "recent_${note.id}"),
+        ) {
+          Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.size(44.dp, 56.dp).clip(RoundedCornerShape(4.dp, 9.dp, 9.dp, 4.dp))
+              .background(Color(note.coverColorHex))) {
+              Box(Modifier.width(6.dp).fillMaxHeight().background(Color.Black.copy(alpha = 0.2f)))
+              Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp).size(22.dp, 10.dp)
+                .background(Color.White.copy(alpha = 0.9f), RoundedCornerShape(2.dp)))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+              Text(note.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+              Text(if (note.mode == NotebookMode.PAGED && count > 0)
+                "${(note.lastViewedPageIndex + 1).coerceIn(1, count)} / $count ページ" else note.mode.displayName,
+                style = MaterialTheme.typography.bodySmall)
+            }
+            Text("続ける", style = MaterialTheme.typography.labelLarge)
+          }
+        }
+      }
+    }
+  }
 }

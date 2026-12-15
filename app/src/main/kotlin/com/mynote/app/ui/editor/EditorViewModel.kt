@@ -412,6 +412,7 @@ class EditorViewModel(
   @Volatile private var pendingStudyStrokes: Int = 0
   private var suppressMicroStrokeUntilMs: Long = 0L
   private val persistenceQueue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+  private var copiedLassoBounds: Rect? = null
   private var copiedLassoStrokes: List<TimedStroke> = emptyList()
   private var copiedLassoObjects: PageObjects = PageObjects()
 
@@ -2639,8 +2640,9 @@ class EditorViewModel(
     }
     val effScale = scaleFactor.coerceIn(0.6f, 1.8f)
     val updatedObjects = transformSelectedObjectsInPage(state.pageObjects, objIds, 0f, 0f, effScale, cx, cy)
-    val halfW = (bounds.width * 0.5f * effScale).coerceAtLeast(18f)
-    val halfH = (bounds.height * 0.5f * effScale).coerceAtLeast(18f)
+    val turn = objIds.isEmpty() && kotlin.math.abs(kotlin.math.cos(rotationRad)) < 0.0001f
+    val halfW = ((if (turn) bounds.height else bounds.width) * 0.5f * effScale).coerceAtLeast(18f)
+    val halfH = ((if (turn) bounds.width else bounds.height) * 0.5f * effScale).coerceAtLeast(18f)
     _uiState.update { cur ->
       val nextMap = cur.layerStrokes + (layerId to updatedStrokes)
       cur.copy(
@@ -2747,6 +2749,7 @@ class EditorViewModel(
     val objIds = state.selectedObjectIds
     if (indices.isEmpty() && objIds.isEmpty()) return
     val currentStrokes = state.layerStrokes[state.activeLayerId].orEmpty()
+    copiedLassoBounds = state.selectedStrokeBoundsWorld
     copiedLassoStrokes = indices.sorted().mapNotNull { currentStrokes.getOrNull(it) }
     val o = state.pageObjects
     copiedLassoObjects = PageObjects(
@@ -2782,8 +2785,10 @@ class EditorViewModel(
     ) {
       return
     }
-    val pasteDx = targetCenterWorld?.let { it.x - 240f } ?: 28f
-    val pasteDy = targetCenterWorld?.let { it.y - 240f } ?: 28f
+    val source = copiedLassoBounds
+    val delta = pasteOffset(source, targetCenterWorld)
+    val pasteDx = delta.x
+    val pasteDy = delta.y
     val currentStrokes = state.layerStrokes[layerId].orEmpty()
     val pastedStrokes = copiedLassoStrokes.map { StrokeTransform.transform(it, dx = pasteDx, dy = pasteDy) }
     val nextStrokes = currentStrokes + pastedStrokes
@@ -2832,6 +2837,7 @@ class EditorViewModel(
         stripPageObjects = cur.stripPageObjects + (pageId to nextObjects),
         selectedStrokeIndices = newIndices,
         selectedObjectIds = newObjIds,
+        selectedStrokeBoundsWorld = source?.translate(delta),
         statusMessage = "選択範囲を貼り付けました",
       )
     }
@@ -4562,28 +4568,38 @@ class EditorViewModel(
       LayerMeta(name = l.name, isVisible = l.isVisible, opacity = l.opacity, isLocked = l.isLocked)
     }
     val copyPage = src.copy(id = UUID.randomUUID().toString(), layers = newLayers)
-    val nextPages = state.pages.toMutableList().apply { add(index + 1, copyPage) }
     viewModelScope.launch {
       repository.copyPageAssets(notebookId, src, copyPage)
-      _uiState.update { it.copy(pages = nextPages, statusMessage = "ページを複製しました") }
+      val live = _uiState.value.pages
+      val anchor = live.indexOfFirst { it.id == src.id }
+      if (anchor < 0) return@launch
+      val inserted = live.toMutableList().apply { add(anchor + 1, copyPage) }
+      val mapping = live.indices.associateWith { if (it > anchor) it + 1 else it }
+      _uiState.update { remapPageIndicesInState(it, mapping).copy(pages = inserted, statusMessage = "ページを複製しました") }
       persistDocument()
-      selectPage(index + 1, forceReload = true)
+      selectPage(anchor + 1, forceReload = true)
     }
   }
 
-  fun reorderPage(fromIdx: Int, toIdx: Int) {
+  fun movePages(ids: Set<String>, destination: Int) {
     val state = _uiState.value
-    if (fromIdx !in state.pages.indices || toIdx !in state.pages.indices || fromIdx == toIdx) return
-    val indexed = state.pages.mapIndexed { oldIdx, p -> oldIdx to p }.toMutableList()
-    val movedPair = indexed.removeAt(fromIdx)
-    indexed.add(toIdx, movedPair)
-    val moved = indexed.map { it.second }
-    val oldToNew = indexed.mapIndexed { newIdx, (oldIdx, _) -> oldIdx to newIdx }.toMap()
-    val currentId = state.currentPage?.id
-    val newCurIdx = moved.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
+    val moved = movedPages(state.pages, ids, destination)
+    if (moved == state.pages) return
+    val newIndex = moved.mapIndexed { i, page -> page.id to i }.toMap()
+    val oldToNew = state.pages.indices.associateWith { newIndex.getValue(state.pages[it].id) }
+    val newCurIdx = oldToNew[state.currentPageIndex] ?: return
+    val shift = if (isVerticalStrip(state)) {
+      val before = VerticalStripLayout.computeMetrics(state.pages)[state.currentPageIndex].topYDp
+      val after = VerticalStripLayout.computeMetrics(moved)[newCurIdx].topYDp
+      (before - after) * state.camera.zoom * (lastViewportMetrics?.third ?: 1f)
+    } else 0f
     _uiState.update { cur ->
-      val remapped = remapPageIndicesInState(cur, oldToNew)
-      remapped.copy(pages = moved, currentPageIndex = newCurIdx)
+      remapPageIndicesInState(cur, oldToNew).copy(
+        pages = moved, currentPageIndex = newCurIdx,
+        camera = cur.camera.copy(panY = cur.camera.panY + shift),
+        foldComparePageIndex = cur.foldComparePageIndex?.let { oldToNew[it] },
+        statusMessage = "${ids.size}ページを移動しました",
+      )
     }
     persistDocument()
   }
@@ -9479,3 +9495,5 @@ internal fun matchingExcerpt(text: String, query: String): String? {
   return (if (from > 0) "…" else "") + text.substring(from, to).replace('\n', ' ') +
     (if (to < text.length) "…" else "")
 }
+internal fun pasteOffset(source: Rect?, center: Offset?): Offset =
+  if (source != null && center != null) center - source.center else Offset(28f, 28f)

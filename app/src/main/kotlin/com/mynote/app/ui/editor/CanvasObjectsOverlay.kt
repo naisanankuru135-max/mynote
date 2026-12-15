@@ -241,6 +241,8 @@ fun CanvasObjectsOverlay(
   onStampCompassCircle: () -> Unit = {},
   hasCopiedLassoSelection: Boolean = false,
   onScaleRotateLassoSelection: (Float, Float) -> Unit = { _, _ -> },
+  showLassoTransforms: Boolean = false,
+  allowQuarterTurn: Boolean = false,
   onCopyLassoSelection: (Boolean) -> Unit = {},
   onPasteLassoSelection: () -> Unit = {},
   hideAllAnnotations: Boolean = false,
@@ -1089,16 +1091,35 @@ fun CanvasObjectsOverlay(
             .padding(horizontal = 6.dp, vertical = 2.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          IconButton(onClick = { onCopyLassoSelection(false) }, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Default.ContentCopy, contentDescription = "コピー", modifier = Modifier.size(18.dp))
+          if (showLassoTransforms) {
+            var transformMenu by remember { mutableStateOf(false) }
+            TextButton(onClick = { transformMenu = true }) {
+              Text("変形 ▾")
+              DropdownMenu(expanded = transformMenu, onDismissRequest = { transformMenu = false }) {
+                @Composable fun apply(label: String, scale: Float, angle: Float) {
+                  DropdownMenuItem(text = { Text(label) }, onClick = {
+                    transformMenu = false
+                    onScaleRotateLassoSelection(scale, angle)
+                    onMoveLassoSelectionEnd()
+                  })
+                }
+                apply("10% 拡大", 1.1f, 0f)
+                apply("10% 縮小", 0.9f, 0f)
+                if (allowQuarterTurn) apply("右に90度回転", 1f, (Math.PI / 2).toFloat())
+                if (allowQuarterTurn) apply("左に90度回転", 1f, (-Math.PI / 2).toFloat())
+              }
+            }
+            IconButton(onClick = { onCopyLassoSelection(false) }, modifier = Modifier.size(44.dp)) {
+              Icon(Icons.Default.ContentCopy, contentDescription = "コピー", modifier = Modifier.size(18.dp))
+            }
+            IconButton(onClick = { onCopyLassoSelection(true) }, modifier = Modifier.size(44.dp)) {
+              Icon(Icons.Default.Crop, contentDescription = "切り取り", modifier = Modifier.size(18.dp))
+            }
           }
-          IconButton(onClick = { onCopyLassoSelection(true) }, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Default.Crop, contentDescription = "切り取り", modifier = Modifier.size(18.dp))
-          }
-          IconButton(onClick = onDuplicateLassoSelection, modifier = Modifier.size(32.dp)) {
+          IconButton(onClick = onDuplicateLassoSelection, modifier = Modifier.size(44.dp)) {
             Icon(Icons.Default.Add, contentDescription = "複製", modifier = Modifier.size(18.dp))
           }
-          IconButton(onClick = onDeleteLassoSelection, modifier = Modifier.size(32.dp)) {
+          IconButton(onClick = onDeleteLassoSelection, modifier = Modifier.size(44.dp)) {
             Icon(Icons.Default.Delete, contentDescription = "削除", modifier = Modifier.size(18.dp))
           }
           IconButton(onClick = onRestyleLasso, modifier = Modifier.size(32.dp)) {
@@ -1236,7 +1257,7 @@ fun CanvasObjectsOverlay(
           .padding(top = 132.dp),
       ) {
         Text(
-          "コピー範囲をこのページに貼付",
+          "ここに貼り付け",
           style = MaterialTheme.typography.labelMedium,
           color = MaterialTheme.colorScheme.onPrimaryContainer,
           modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),

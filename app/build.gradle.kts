@@ -13,8 +13,9 @@ android {
     applicationId = "com.mynote.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 16
-    versionName = "5.2.0"
+    testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    versionCode = 17
+    versionName = "5.3.0"
   }
 
   buildTypes {

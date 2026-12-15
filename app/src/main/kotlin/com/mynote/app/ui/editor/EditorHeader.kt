@@ -1,6 +1,8 @@
 package com.mynote.app.ui.editor
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.*
@@ -125,17 +127,26 @@ internal fun EditorTopBar(
 }
 
 @Composable
-internal fun ReadingPageBar(index: Int, count: Int, jump: (Int) -> Unit, modifier: Modifier = Modifier) {
+internal fun ReadingPageBar(
+  index: Int, count: Int, jump: (Int) -> Unit, modifier: Modifier = Modifier,
+  onContents: (() -> Unit)? = null, onNotes: (() -> Unit)? = null,
+) {
   if (count < 2) return
   var editing by remember { mutableStateOf(false) }
   Surface(modifier = modifier, shape = RoundedCornerShape(28.dp), tonalElevation = 4.dp, shadowElevation = 2.dp) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+      if (onContents != null) IconButton(onClick = onContents) {
+        Icon(Icons.Default.GridView, "目次とページ一覧")
+      }
       IconButton(enabled = index > 0, onClick = { jump(index - 1) }) {
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "前のページ")
       }
       TextButton(onClick = { editing = true }) { Text("${index + 1} / $count  ▾") }
       IconButton(enabled = index + 1 < count, onClick = { jump(index + 1) }) {
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "次のページ")
+      }
+      if (onNotes != null) IconButton(onClick = onNotes) {
+        Icon(Icons.Default.Bookmarks, "注釈一覧")
       }
     }
   }

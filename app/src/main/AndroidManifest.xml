@@ -12,6 +12,10 @@
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
 
     <queries>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/plain" />
+        </intent>
         <package android:name="com.google.android.apps.docs" />
     </queries>
 
