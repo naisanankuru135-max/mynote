@@ -1,0 +1,66 @@
+name: APK startup
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version without v
+        required: true
+        type: string
+      api:
+        description: Android API level
+        type: choice
+        options: ['33', '35']
+        default: '33'
+
+permissions:
+  contents: read
+
+jobs:
+  launch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      API: ${{ inputs.api }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Download the packaged release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" -p "MyNote-v$VERSION-release.apk" -O app.apk
+          sha256sum app.apk
+      - name: Prepare clean emulator
+        run: |
+          sudo chmod 666 /dev/kvm
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          image="system-images;android-$API;google_apis;x86_64"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" "platform-tools" "$image"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n startup -k "$image" --force
+          "$ANDROID_HOME/emulator/emulator" -avd startup -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader_indirect -memory 3072 > emulator.log 2>&1 &
+          for i in {1..120}; do
+            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then exit 0; fi
+            sleep 3
+          done
+          tail -50 emulator.log
+          exit 1
+      - name: Launch twice and check home screen
+        run: |
+          adb shell input keyevent 82
+          adb install app.apk
+          adb logcat -c
+          for attempt in 1 2; do
+            adb shell am force-stop com.mynote.app
+            adb shell am start -W -n com.mynote.app/.MainActivity -a android.intent.action.MAIN -c android.intent.category.LAUNCHER
+            sleep 12
+            adb logcat -b crash -d
+            adb shell pidof com.mynote.app
+            adb shell uiautomator dump /sdcard/home.xml
+            adb pull /sdcard/home.xml .
+            grep -q 'すぐ書く\|ノートを作成\|作成' home.xml || { head -c 3000 home.xml; exit 1; }
+          done
+      - name: Diagnose failed launch on empty emulator
+        if: failure()
+        run: |
+          tail -20 emulator.log || true
+          adb logcat -d -t 5000 | grep -E 'AndroidRuntime|FATAL|com.mynote.app|Fatal signal' | tail -90 || true
