@@ -219,7 +219,7 @@ data class EditorUiState(
   val selectedSlotIndex: Int = 0,
   val activeTool: EditorTool = EditorTool.PEN,
   val selectedShapeType: ShapeType = ShapeType.RECTANGLE,
-  val eraserMode: EraserMode = EraserMode.STROKE_ALL,
+  val eraserMode: EraserMode = EraserMode.PARTIAL_SEGMENT,
   val isConvertToTextPenActive: Boolean = false,
   val isZoomLocked: Boolean = false,
   val isCanvasLocked: Boolean = false,
@@ -391,7 +391,7 @@ class EditorViewModel(
   private var secondaryEraseLayerId: String? = null
   private var secondaryErasePrevPoint: MutableVec? = null
   private var secondaryEraseWorkingStrokes: List<TimedStroke>? = null
-  private val eraserPaddingPx = 42f
+
 
   private var shapeStartWorld: Offset? = null
   private var tapeStartWorld: Offset? = null
@@ -543,6 +543,7 @@ class EditorViewModel(
           otherNotebooks = allOthers,
           audioClips = doc.audioClips,
           settings = nextSettings,
+          eraserMode = nextSettings.eraserMode,
           penBox = penBox,
           penCases = penCases,
           customStamps = stamps,
@@ -945,7 +946,12 @@ class EditorViewModel(
     }
   }
 
+  fun setEraserSize(size: com.mynote.app.data.EraserSize) {
+    updateSettingsInline { it.copy(eraserSize = size) }
+  }
+
   fun setEraserMode(mode: EraserMode) {
+    updateSettingsInline { it.copy(eraserMode = mode) }
     _uiState.update { it.copy(eraserMode = mode, activeTool = EditorTool.ERASER) }
   }
 
@@ -1370,7 +1376,7 @@ class EditorViewModel(
     val currentVec = MutableVec(screenX, screenY)
     val prev = secondaryErasePrevPoint
     val effFilter = state.eraserFilter
-    if (effFilter == EraserFilter.ALL || effFilter == EraserFilter.SHAPES_ONLY) {
+    if ((effFilter == EraserFilter.ALL && state.eraserMode == EraserMode.STROKE_ALL) || effFilter == EraserFilter.SHAPES_ONLY) {
       val curObjs = if (state.currentPage?.id == pageId) state.pageObjects else state.stripPageObjects[pageId] ?: PageObjects()
       if (curObjs.fillRegions.isNotEmpty()) {
         val wp = paneCamera.screenToWorldPoint(Offset(screenX, screenY), density)
@@ -1402,9 +1408,7 @@ class EditorViewModel(
     val worldToScreen: AndroidMatrix = paneCamera.worldToScreenAndroidMatrix(density)
     val meshToEraser: AffineTransform = createAffineTransform(worldToScreen) ?: AffineTransform.IDENTITY
     val segment = MutableSegment(prev, currentVec)
-    val effectivePad = if (state.settings.pressureEraseEnabled) {
-      eraserPaddingPx * (0.45f + pressure.coerceIn(0.1f, 1.5f) * 1.15f)
-    } else eraserPaddingPx
+    val effectivePad = state.settings.eraserSize.radiusPx(density, pressure, state.settings.pressureEraseEnabled)
     val eraserBox = MutableParallelogram().populateFromSegmentAndPadding(segment, effectivePad)
 
     val survivors: List<TimedStroke> = if (effFilter == EraserFilter.TAPE_ONLY || effFilter == EraserFilter.SHAPES_ONLY) {
@@ -1427,7 +1431,7 @@ class EditorViewModel(
         }
         state.eraserMode == EraserMode.PARTIAL_SEGMENT -> {
           val worldPt = paneCamera.screenToWorldPoint(Offset(screenX, screenY), density)
-          val radiusDp = (effectivePad / (paneCamera.zoom * density)).coerceIn(8f, 56f)
+          val radiusDp = (effectivePad / (paneCamera.zoom * density))
           working.flatMap { item ->
             if ((!skipHighlighter || item.stroke.brush.family != StockBrushes.highlighter()) &&
               item.stroke.shape.intersects(eraserBox, meshToEraser)
@@ -2191,7 +2195,7 @@ class EditorViewModel(
     val currentVec = MutableVec(screenX, screenY)
     val effFilter = state.eraserFilter
     val curPageId = state.currentPage?.id
-    if (curPageId != null && (effFilter == EraserFilter.ALL || effFilter == EraserFilter.SHAPES_ONLY) && state.pageObjects.fillRegions.isNotEmpty()) {
+    if (curPageId != null && ((effFilter == EraserFilter.ALL && state.eraserMode == EraserMode.STROKE_ALL) || effFilter == EraserFilter.SHAPES_ONLY) && state.pageObjects.fillRegions.isNotEmpty()) {
       val pageCamForFill = VerticalStripLayout.pageCameraFor(state.camera, stripOffsetYDp(state), density)
       val wp = pageCamForFill.screenToWorldPoint(Offset(screenX, screenY), density)
       val hitIds = state.pageObjects.fillRegions.filter { region ->
@@ -2227,9 +2231,7 @@ class EditorViewModel(
     val worldToScreen: AndroidMatrix = pageCam.worldToScreenAndroidMatrix(density)
     val meshToEraser: AffineTransform = createAffineTransform(worldToScreen) ?: AffineTransform.IDENTITY
     val segment = MutableSegment(prev, currentVec)
-    val effectivePad = if (state.settings.pressureEraseEnabled) {
-      eraserPaddingPx * (0.45f + pressure.coerceIn(0.1f, 1.5f) * 1.15f)
-    } else eraserPaddingPx
+    val effectivePad = state.settings.eraserSize.radiusPx(density, pressure, state.settings.pressureEraseEnabled)
     val eraserBox = MutableParallelogram().populateFromSegmentAndPadding(segment, effectivePad)
 
     if (effFilter == EraserFilter.TAPE_ONLY || effFilter == EraserFilter.SHAPES_ONLY) {
@@ -2255,7 +2257,7 @@ class EditorViewModel(
       }
       state.eraserMode == EraserMode.PARTIAL_SEGMENT -> {
         val worldPt = pageCam.screenToWorldPoint(Offset(screenX, screenY), density)
-        val radiusDp = (effectivePad / (pageCam.zoom * density)).coerceIn(8f, 56f)
+        val radiusDp = (effectivePad / (pageCam.zoom * density))
         working.flatMap { item ->
           if ((!skipHighlighter || item.stroke.brush.family != StockBrushes.highlighter()) &&
             item.stroke.shape.intersects(eraserBox, meshToEraser)

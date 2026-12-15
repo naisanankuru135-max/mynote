@@ -433,7 +433,12 @@ object StrokeTransform {
   ): List<TimedStroke> {
     val src = timedStroke.stroke
     val inp = src.inputs
-    if (inp.size < 2) return listOf(timedStroke)
+    if (inp.size == 1) {
+      val point = StrokeInput().also { inp.populate(0, it) }
+      return if (kotlin.math.hypot(point.x - centerX, point.y - centerY) <= radiusDp) emptyList()
+      else listOf(timedStroke)
+    }
+    if (inp.size == 0) return listOf(timedStroke)
 
     val rawInputs = Array(inp.size) { idx -> StrokeInput().also { inp.populate(idx, it) } }
     val coords = rawInputs.map { it.x to it.y }
@@ -468,6 +473,7 @@ object StrokeTransform {
       val batch = MutableStrokeInputBatch()
       val (_, tStart) = nearestInput(poly.first().first, poly.first().second)
       val baseElapsed = (tStart * totalRawSpan).toLong()
+      var previousElapsed = 0L
       var runningPolyArc = 0f
       for (idx in poly.indices) {
         val (px, py) = poly[idx]
@@ -476,7 +482,9 @@ object StrokeTransform {
         }
         val (nearest, _) = nearestInput(px, py)
         val elapsed = ((runningPolyArc / totalArc) * totalRawSpan).toLong()
-          .coerceAtLeast((nearest.elapsedTimeMillis - firstTemplate.elapsedTimeMillis - baseElapsed).coerceAtLeast(0L))
+          .coerceAtLeast(nearest.elapsedTimeMillis - firstTemplate.elapsedTimeMillis - baseElapsed)
+          .coerceAtLeast(previousElapsed)
+        previousElapsed = elapsed
         batch.add(
           type = nearest.toolType,
           x = px,

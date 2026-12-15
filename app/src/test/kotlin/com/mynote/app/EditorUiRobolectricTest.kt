@@ -22,6 +22,8 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeRight
+import com.mynote.app.data.EraserSize
+import com.mynote.app.data.EraserMode
 import com.mynote.app.data.FingerTouchMode
 import com.mynote.app.data.PageObjects
 import com.mynote.app.data.TableItem
@@ -295,6 +297,26 @@ class EditorUiRobolectricTest {
     assertNodeInsideContainer("object_selection_action_bar", minTopPx = 110f * densityPx)
     assertNodeInsideContainer("object_selection_delete_button", minTopPx = 110f * densityPx)
     assertNodeInsideContainer("lasso_action_bar", minTopPx = 110f * densityPx)
+  }
+
+  @Test
+  fun eraserMenuChangesSizeAndKeepsWholeStrokeOption() {
+    composeTestRule.setContent {
+      var size by remember { mutableStateOf(EraserSize.SMALL) }
+      var mode by remember { mutableStateOf(EraserMode.PARTIAL_SEGMENT) }
+      MyNoteTheme {
+        EditorToolBar(
+          activeTool = EditorTool.ERASER, hasPdf = false, activeLayerLocked = false,
+          showLabels = true, eraserSize = size, eraserMode = mode,
+          onEraserSize = { size = it }, onEraserMode = { mode = it }, onSelectTool = {},
+        )
+      }
+    }
+    composeTestRule.onNodeWithText("部分消し・小 ▾").performClick()
+    composeTestRule.onNodeWithText("極細").performClick()
+    composeTestRule.onNodeWithText("部分消し・極細 ▾").performClick()
+    composeTestRule.onNodeWithText("ストローク全体").performScrollTo().performClick()
+    composeTestRule.onNodeWithText("線全体・極細 ▾").assertIsDisplayed()
   }
 
   @Test

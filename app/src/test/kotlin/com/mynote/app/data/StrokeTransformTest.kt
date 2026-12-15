@@ -6,6 +6,28 @@ import org.junit.Test
 class StrokeTransformTest {
 
   @Test
+  fun smallEraserLeavesNearbyInkAndBothEndsIntact() {
+    val settings = AppSettings()
+    assertEquals(EraserMode.PARTIAL_SEGMENT, settings.eraserMode)
+    assertEquals(EraserSize.SMALL, settings.eraserSize)
+    val radius = settings.eraserSize.radiusPx(2f, 0.5f, true) / 2f
+    val line = listOf(0f to 0f, 40f to 0f)
+    val pieces = StrokeTransform.splitPolylineByCircle(line, 20f, 0f, radius)!!
+    assertEquals(2, pieces.size)
+    assertEquals(16f, pieces.first().last().first, 0.001f)
+    assertEquals(24f, pieces.last().first().first, 0.001f)
+    assertEquals(null, StrokeTransform.splitPolylineByCircle(line, 20f, 5f, radius))
+  }
+
+  @Test
+  fun eraserPressureAndDensityAreBounded() {
+    assertEquals(5f, EraserSize.SMALL.radiusPx(1f, 3f, true), 0f)
+    assertEquals(6f, EraserSize.FINE.radiusPx(3f, 1f, false), 0f)
+    assertEquals(8f, EraserSize.SMALL.radiusPx(2f, Float.NaN, true), 0f)
+    assertEquals(4, EraserSize.entries.map { it.radiusDp }.distinct().size)
+  }
+
+  @Test
   fun shiftObjectsBelowY_shiftsOnlyItemsAtOrBelowSplitLine() {
     val objects = PageObjects(
       shapes = listOf(

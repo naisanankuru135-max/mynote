@@ -99,6 +99,16 @@ enum class FingerTouchMode(val displayName: String) {
 }
 
 @Serializable
+enum class EraserSize(val label: String, val radiusDp: Float) {
+  FINE("極細", 2f), SMALL("小", 4f), MEDIUM("中", 8f), LARGE("大", 16f);
+
+  fun radiusPx(density: Float, pressure: Float, pressureEnabled: Boolean): Float {
+    val factor = if (pressureEnabled && pressure.isFinite()) 0.75f + 0.5f * pressure.coerceIn(0f, 1f) else 1f
+    return radiusDp * density * factor
+  }
+}
+
+@Serializable
 enum class EraserMode(val displayName: String) {
   STROKE_ALL("ストローク全体"),
   HIGHLIGHTER_ONLY("蛍光ペンのみ"),
@@ -1116,6 +1126,8 @@ data class AppSettings(
   val showPersistentPageNavButtons: Boolean = true,
   val eraserFilter: EraserFilter = EraserFilter.ALL,
   val lassoFilter: LassoFilter = LassoFilter.ALL,
+  val eraserSize: EraserSize = EraserSize.SMALL,
+  val eraserMode: EraserMode = EraserMode.PARTIAL_SEGMENT,
   val pressureEraseEnabled: Boolean = true,
   val protectTypedTextFromEraser: Boolean = true,
   val highlighterMultiplyUnderInk: Boolean = true,

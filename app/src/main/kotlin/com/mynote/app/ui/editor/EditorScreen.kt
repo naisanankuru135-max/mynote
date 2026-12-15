@@ -21,6 +21,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
+import com.mynote.app.data.EraserMode
+import com.mynote.app.data.EraserSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -2083,6 +2085,10 @@ private fun SingleEditorPane(
           if (toolbarPos == ToolbarPosition.TOP && meta.mode != NotebookMode.DOCUMENT) {
             EditorToolBar(
               activeTool = uiState.activeTool,
+              eraserSize = uiState.settings.eraserSize,
+              eraserMode = uiState.eraserMode,
+              onEraserSize = viewModel::setEraserSize,
+              onEraserMode = viewModel::setEraserMode,
               hasPdf = meta.hasPdf,
               activeLayerLocked = uiState.activeLayer?.isLocked == true,
               showLabels = uiState.settings.showToolLabels,
@@ -2203,6 +2209,10 @@ private fun SingleEditorPane(
           ) {
             EditorToolBar(
               activeTool = uiState.activeTool,
+              eraserSize = uiState.settings.eraserSize,
+              eraserMode = uiState.eraserMode,
+              onEraserSize = viewModel::setEraserSize,
+              onEraserMode = viewModel::setEraserMode,
               hasPdf = meta.hasPdf,
               activeLayerLocked = uiState.activeLayer?.isLocked == true,
               showLabels = false,
@@ -2231,6 +2241,10 @@ private fun SingleEditorPane(
           ) {
             EditorToolBar(
               activeTool = uiState.activeTool,
+              eraserSize = uiState.settings.eraserSize,
+              eraserMode = uiState.eraserMode,
+              onEraserSize = viewModel::setEraserSize,
+              onEraserMode = viewModel::setEraserMode,
               hasPdf = meta.hasPdf,
               activeLayerLocked = uiState.activeLayer?.isLocked == true,
               showLabels = uiState.settings.showToolLabels,
@@ -4208,11 +4222,51 @@ internal fun EditorToolBar(
   onToggleEditLayerMode: () -> Unit = {},
   onToggleStylusOnlyDrawing: () -> Unit = {},
   onToggleCanvasLock: () -> Unit = {},
+  eraserSize: EraserSize = EraserSize.SMALL,
+  eraserMode: EraserMode = EraserMode.PARTIAL_SEGMENT,
+  onEraserSize: (EraserSize) -> Unit = {},
+  onEraserMode: (EraserMode) -> Unit = {},
   onSelectTool: (EditorTool) -> Unit,
 ) {
   val content: @Composable () -> Unit = {
     ToolChip(activeTool == EditorTool.PEN, Icons.Default.Edit, "ペン", showLabels) { onSelectTool(EditorTool.PEN) }
     ToolChip(activeTool == EditorTool.ERASER, Icons.Default.AutoFixNormal, "消去", showLabels) { onSelectTool(EditorTool.ERASER) }
+    if (activeTool == EditorTool.ERASER) {
+      var expanded by remember { mutableStateOf(false) }
+      Box {
+        FilterChip(
+          selected = true,
+          onClick = { expanded = true },
+          label = {
+            val mode = if (eraserMode == EraserMode.STROKE_ALL) "線全体" else eraserMode.displayName
+            Text(if (eraserMode == EraserMode.ZERO_WIDTH_SLICE) "$mode ▾" else "$mode・${eraserSize.label} ▾")
+          },
+        )
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+          if (eraserMode != EraserMode.ZERO_WIDTH_SLICE) {
+            EraserSize.entries.forEach { option ->
+              DropdownMenuItem(
+                text = { Text(if (option == eraserSize) "✓ ${option.label}" else option.label) },
+                leadingIcon = {
+                  val color = MaterialTheme.colorScheme.primary
+                  androidx.compose.foundation.Canvas(Modifier.size(32.dp)) {
+                    drawCircle(color, radius = option.radiusDp.dp.toPx())
+                  }
+                },
+                onClick = { onEraserSize(option); expanded = false },
+              )
+            }
+            androidx.compose.material3.HorizontalDivider()
+          }
+          EraserMode.entries.forEach { mode ->
+            DropdownMenuItem(
+              text = { Text(if (mode == eraserMode) "✓ ${mode.displayName}" else mode.displayName) },
+              onClick = { onEraserMode(mode); expanded = false },
+            )
+          }
+        }
+      }
+    }
     FilterChip(
       selected = !stylusOnlyDrawing,
       onClick = onToggleStylusOnlyDrawing,
