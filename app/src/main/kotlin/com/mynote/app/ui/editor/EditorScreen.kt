@@ -168,7 +168,7 @@ import com.mynote.app.data.NormalizedPoint
 import com.mynote.app.data.NotebookMode
 import com.mynote.app.data.NotebookRepository
 import com.mynote.app.data.PageLayoutMode
-import com.mynote.app.data.PaperStylePreset
+import com.mynote.app.ui.PanelAction
 import com.mynote.app.data.PaperTemplate
 import com.mynote.app.data.PenCaseProfile
 import com.mynote.app.data.PenSlot
@@ -341,7 +341,7 @@ private fun SingleEditorPane(
   var showPenCustomizerSheet by remember { mutableStateOf(false) }
   var isEyedropperActive by remember { mutableStateOf(false) }
   var showLayerSheet by remember { mutableStateOf(false) }
-  var showTemplateMenu by remember { mutableStateOf(false) }
+
   var showInsertSheet by remember { mutableStateOf(false) }
   var showAudioAiSheet by remember { mutableStateOf(false) }
   var showExportSheet by remember { mutableStateOf(false) }
@@ -431,7 +431,13 @@ private fun SingleEditorPane(
     onBack()
   }
 
-  BackHandler { exitWithMirror() }
+  BackHandler {
+    when {
+      uiState.isReadingMode -> viewModel.toggleReadingMode()
+      uiState.isFocusMode -> viewModel.toggleFocusMode()
+      else -> exitWithMirror()
+    }
+  }
 
   val viewportCenterWorld = remember(viewportSize, uiState.camera, uiState.pages, uiState.currentPageIndex, uiState.pageLayoutMode, uiState.meta?.mode, density) {
     val raw = uiState.camera.screenToWorldPoint(Offset(viewportSize.width / 2f, viewportSize.height / 2f), density)
@@ -1091,15 +1097,16 @@ private fun SingleEditorPane(
                     viewModel.clearLassoSelection()
                   uiState.selectedObjectId != null -> viewModel.clearSelectedObject()
                   uiState.isReadingMode -> viewModel.toggleReadingMode()
+                  uiState.isFocusMode -> viewModel.toggleFocusMode()
                   else -> return@onPreviewKeyEvent false
                 }
                 true
               }
-              Key.PageUp, Key.DirectionLeft -> if (!isDialogEditing && meta.mode == NotebookMode.PAGED && !uiState.isReadingMode && uiState.currentPageIndex > 0) {
+              Key.PageUp, Key.DirectionLeft -> if (!isDialogEditing && meta.mode == NotebookMode.PAGED && uiState.currentPageIndex > 0) {
                 viewModel.selectPage(uiState.currentPageIndex - 1)
                 true
               } else false
-              Key.PageDown, Key.DirectionRight -> if (!isDialogEditing && meta.mode == NotebookMode.PAGED && !uiState.isReadingMode && uiState.currentPageIndex < uiState.pages.lastIndex) {
+              Key.PageDown, Key.DirectionRight -> if (!isDialogEditing && meta.mode == NotebookMode.PAGED && uiState.currentPageIndex < uiState.pages.lastIndex) {
                 viewModel.selectPage(uiState.currentPageIndex + 1)
                 true
               } else false
@@ -2035,21 +2042,12 @@ private fun SingleEditorPane(
             pageCount = uiState.pages.size,
             canUndo = uiState.canUndo,
             canRedo = uiState.canRedo,
-            canJumpBack = uiState.jumpBackStack.isNotEmpty(),
-            canJumpForward = uiState.jumpForwardStack.isNotEmpty(),
             isRecording = uiState.audioState.isRecording,
-            layerCount = page.layers.size,
-            smartInversion = uiState.smartInversion,
             showPageNumberHud = uiState.settings.showPageNumberHud,
-            showTemplateMenu = showTemplateMenu,
-            onToggleTemplateMenu = { showTemplateMenu = it },
-            onSelectTemplate = {
-              viewModel.setTemplate(it)
-              showTemplateMenu = false
-            },
+            onFocus = viewModel::toggleFocusMode,
+            onSearch = { showSearchSheet = true },
+            onStopRecord = viewModel::toggleAudioRecording,
             onBack = { exitWithMirror() },
-            onJumpBack = viewModel::navigateBackFromJump,
-            onJumpForward = viewModel::navigateForwardFromJump,
             onUndo = viewModel::undo,
             onRedo = viewModel::redo,
             onPrevPage = { viewModel.selectPage(uiState.currentPageIndex - 1) },
@@ -2060,36 +2058,14 @@ private fun SingleEditorPane(
             onInsertPageGrid = { viewModel.insertPageAt(afterCurrent = true, templateOverride = PaperTemplate.GRID) },
             onToggleFoldCompare = { viewModel.toggleFoldCompare() },
             onOpenInsert = { showInsertSheet = true },
-            onOpenAudioAi = { showAudioAiSheet = true },
-            onToggleRecord = {
-              val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
-              if (granted) viewModel.toggleAudioRecording()
-              else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            },
-            onToggleTimer = viewModel::toggleTimerVisible,
-            onToggleSmartInversion = viewModel::toggleSmartInversion,
-            onOpenLayers = { showLayerSheet = true },
             onOpenExport = { showExportSheet = true },
             onEnterReadingMode = viewModel::toggleReadingMode,
-            onOpenAiAgent = { viewModel.toggleAiWorkspacePanel() },
-            onToggleMindMap = viewModel::toggleMindMapPanel,
-            onOpenMiniBrowser = { viewModel.openWebSearch(meta.title) },
-            onTogglePopupNote = viewModel::togglePopupMiniNote,
-            onToggleLiveCaption = viewModel::toggleLiveCaptionPanel,
-            onToggleEyeCare = viewModel::toggleEyeCareFilter,
-            onToggleReadingRuler = viewModel::toggleReadingRuler,
-            onToggleRuler = viewModel::toggleRulerVisible,
-            onToggleProtractor = viewModel::toggleProtractorVisible,
-            onToggleCompass = viewModel::toggleCompassVisible,
-            onInsertBgDecorImage = { bgDecorImageLauncher.launch(arrayOf("image/*", "image/svg+xml")) },
-            onOpenPaperStudio = { showPaperStudioSheet = true },
             paperStylePresets = uiState.paperStylePresets,
             onInsertPaperPreset = viewModel::insertPageWithPaperPreset,
             onOpenMoreMenu = { showMoreMenuSheet = true },
           )
 
-          if (uiState.openTabMetas.isNotEmpty()) {
+          if (uiState.openTabMetas.size > 1) {
             Row(
               modifier = Modifier
                 .fillMaxWidth()
@@ -2204,7 +2180,7 @@ private fun SingleEditorPane(
                   onClick = { viewModel.setEditLayerMode(EditorEditLayerMode.CONTENT) },
                   contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                 ) {
-                  Text("完了してロック")
+                  Text("完了")
                 }
               }
             }
@@ -2213,6 +2189,10 @@ private fun SingleEditorPane(
       }
 
       if (uiState.isReadingMode) {
+        if (meta.mode == NotebookMode.PAGED) {
+          ReadingPageBar(uiState.currentPageIndex, uiState.pages.size, { viewModel.selectPage(it) },
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp))
+        }
         Surface(
           modifier = Modifier
             .align(Alignment.TopEnd)
@@ -2229,7 +2209,7 @@ private fun SingleEditorPane(
       }
 
       // 4b. One-Handed Floating Mini Bar (Spec Item 26)
-      if (!uiState.isReadingMode && uiState.settings.oneHandedFloatingBar) {
+      if (!uiState.isReadingMode && !uiState.isFocusMode && uiState.settings.oneHandedFloatingBar) {
         Surface(
           shape = RoundedCornerShape(22.dp),
           tonalElevation = 6.dp,
@@ -2345,7 +2325,7 @@ private fun SingleEditorPane(
       }
 
       // 4d. Pull-to-Add-Page trigger at bottom of last page
-      if (!uiState.isReadingMode && meta.mode == NotebookMode.PAGED && uiState.currentPageIndex == uiState.pages.lastIndex && !isBottomToolbar) {
+      if (!uiState.isReadingMode && !uiState.isFocusMode && meta.mode == NotebookMode.PAGED && uiState.currentPageIndex == uiState.pages.lastIndex && !isBottomToolbar) {
         Surface(
           onClick = viewModel::addPage,
           shape = RoundedCornerShape(16.dp),
@@ -2446,7 +2426,7 @@ private fun SingleEditorPane(
       }
 
       // 5. Bottom-Left Dock: Pomodoro Pill + Minimal 5-Color Dock (PRESERVED USER PREFERENCE!)
-      if (!uiState.isReadingMode && meta.mode != NotebookMode.DOCUMENT) {
+      if (!uiState.isReadingMode && !uiState.isFocusMode && meta.mode != NotebookMode.DOCUMENT) {
         Column(
           modifier = Modifier
             .align(Alignment.BottomStart)
@@ -2599,7 +2579,7 @@ private fun SingleEditorPane(
         }
       }
 
-      if (!uiState.isReadingMode && uiState.settings.showQuickHud) {
+      if (!uiState.isReadingMode && !uiState.isFocusMode && uiState.settings.showQuickHud) {
         ZoomHudPill(
           zoom = uiState.camera.zoom,
           isZoomLocked = uiState.isZoomLocked,
@@ -2909,7 +2889,7 @@ private fun SingleEditorPane(
       }
 
       // 8g. G-48: Focus Mode Corner Restore Pill
-      if (uiState.isFocusMode) {
+      if (uiState.isFocusMode && !uiState.isReadingMode) {
         Surface(
           onClick = viewModel::toggleFocusMode,
           shape = RoundedCornerShape(16.dp),
@@ -2920,7 +2900,7 @@ private fun SingleEditorPane(
             .statusBarsPadding()
             .padding(10.dp),
         ) {
-          Text("UI復帰 (4本指タップ)", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+          Text("集中モードを終了", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp))
         }
       }
 
@@ -3054,7 +3034,7 @@ private fun SingleEditorPane(
     )
   }
 
-  if (showInsertSheet) {
+  EditorOverlay(showInsertSheet) {
     InsertAndPageToolsSheet(
       selectedShapeType = uiState.selectedShapeType,
       currentMargin = page.margin,
@@ -3148,7 +3128,7 @@ private fun SingleEditorPane(
     )
   }
 
-  if (showExportSheet) {
+  EditorOverlay(showExportSheet) {
     ExportSheet(
       onDismiss = { showExportSheet = false },
       onExportPdf = { opts ->
@@ -3221,10 +3201,12 @@ private fun SingleEditorPane(
   if (showSearchSheet) {
     InNoteSearchSheet(
       results = uiState.searchResults,
+      pending = uiState.noteSearchPending,
+      failed = uiState.noteSearchFailed,
       onSearch = viewModel::searchInNotebook,
       onReplaceAll = viewModel::replaceInNotebook,
       onJumpToPage = { idx -> viewModel.selectPage(idx) },
-      onDismiss = { showSearchSheet = false },
+      onDismiss = { viewModel.searchInNotebook(""); showSearchSheet = false },
     )
   }
 
@@ -3266,9 +3248,44 @@ private fun SingleEditorPane(
     )
   }
 
-  if (showMoreMenuSheet) {
+  EditorOverlay(showMoreMenuSheet) {
     EditorMoreMenuSheet(
       uiState = uiState,
+      extraActions = buildList {
+        fun action(group: String, label: String, featured: Boolean = false, run: () -> Unit) {
+          add(PanelAction(group, label, featured = featured) { showMoreMenuSheet = false; run() })
+        }
+        val drawing = meta.mode != NotebookMode.DOCUMENT
+        if (drawing) {
+          action("編集・挿入", "挿入・余白・表", !meta.hasPdf) { showInsertSheet = true }
+          if (uiState.canUndo) action("編集・挿入", "元に戻す", run = viewModel::undo)
+          if (uiState.canRedo) action("編集・挿入", "やり直し", run = viewModel::redo)
+          action("編集・挿入", "レイヤー（${page.layers.size}）") { showLayerSheet = true }
+        }
+        action("表示・移動", "閲覧モード", meta.hasPdf, viewModel::toggleReadingMode)
+        if (uiState.jumpBackStack.isNotEmpty()) action("表示・移動", "ジャンプ元へ戻る", true, viewModel::navigateBackFromJump)
+        if (uiState.jumpForwardStack.isNotEmpty()) action("表示・移動", "ジャンプ先へ進む", true, viewModel::navigateForwardFromJump)
+        if (drawing) {
+          action("表示・移動", if (uiState.smartInversion) "スマート反転を解除" else "スマート反転", run = viewModel::toggleSmartInversion)
+          action("ノート・用紙", "用紙と背景の編集") { showPaperStudioSheet = true }
+          action("ノート・用紙", "背景画像を追加") { bgDecorImageLauncher.launch(arrayOf("image/*", "image/svg+xml")) }
+        }
+        action("共有・連携", "書き出し", true) { showExportSheet = true }
+        action("学習・録音", if (uiState.audioState.isRecording) "録音を停止" else "録音を開始") {
+          if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+            viewModel.toggleAudioRecording()
+          else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+        action("学習・録音", "音声同期・AIページ分析") { showAudioAiSheet = true }
+        action("学習・録音", "集中タイマー・環境音", run = viewModel::toggleTimerVisible)
+        action("学習・録音", "マインドマップ", run = viewModel::toggleMindMapPanel)
+        action("学習・録音", "暗記メモ", run = viewModel::togglePopupMiniNote)
+        action("学習・録音", "リアルタイム文字起こし・AI要約", run = viewModel::toggleLiveCaptionPanel)
+        action("表示・移動", "目に優しい温色フィルタ", run = viewModel::toggleEyeCareFilter)
+        action("表示・移動", "行を追う読書定規", run = viewModel::toggleReadingRuler)
+        action("編集・挿入", "分度器", run = viewModel::toggleProtractorVisible)
+        action("編集・挿入", "コンパス", run = viewModel::toggleCompassVisible)
+      },
       onDismiss = { showMoreMenuSheet = false },
       onSetFingerMode = viewModel::setFingerTouchMode,
       onSetEraserMode = viewModel::setEraserMode,
@@ -3980,311 +3997,11 @@ private fun SingleEditorPane(
   }
 }
 
+
+// Isolate large modal callback trees from the drawing pane and compose only the open panel.
 @Composable
-private fun EditorTopBar(
-  title: String,
-  mode: NotebookMode,
-  hasPdf: Boolean,
-  pageIndex: Int,
-  pageCount: Int,
-  canUndo: Boolean,
-  canRedo: Boolean,
-  canJumpBack: Boolean,
-  canJumpForward: Boolean = false,
-  isRecording: Boolean,
-  layerCount: Int,
-  smartInversion: Boolean,
-  showPageNumberHud: Boolean = true,
-  showTemplateMenu: Boolean,
-  onToggleTemplateMenu: (Boolean) -> Unit,
-  onSelectTemplate: (PaperTemplate) -> Unit,
-  onBack: () -> Unit,
-  onJumpBack: () -> Unit,
-  onJumpForward: () -> Unit = {},
-  onUndo: () -> Unit,
-  onRedo: () -> Unit,
-  onPrevPage: () -> Unit,
-  onNextPage: () -> Unit,
-  onOpenPageOverview: () -> Unit,
-  onAddPage: () -> Unit,
-  onInsertPageBefore: () -> Unit = {},
-  onInsertPageGrid: () -> Unit = {},
-  onToggleFoldCompare: () -> Unit = {},
-  onOpenInsert: () -> Unit,
-  onOpenAudioAi: () -> Unit,
-  onToggleRecord: () -> Unit,
-  onToggleTimer: () -> Unit,
-  onToggleSmartInversion: () -> Unit,
-  onOpenLayers: () -> Unit,
-  onOpenExport: () -> Unit,
-  onEnterReadingMode: () -> Unit,
-  onOpenAiAgent: () -> Unit = {},
-  onToggleMindMap: () -> Unit = {},
-  onOpenMiniBrowser: () -> Unit = {},
-  onTogglePopupNote: () -> Unit = {},
-  onToggleLiveCaption: () -> Unit = {},
-  onToggleEyeCare: () -> Unit = {},
-  onToggleReadingRuler: () -> Unit = {},
-  onToggleRuler: () -> Unit = {},
-  onToggleProtractor: () -> Unit = {},
-  onToggleCompass: () -> Unit = {},
-  onInsertBgDecorImage: () -> Unit = {},
-  onOpenPaperStudio: () -> Unit = {},
-  paperStylePresets: List<PaperStylePreset> = emptyList(),
-  onInsertPaperPreset: (PaperStylePreset) -> Unit = {},
-  onOpenMoreMenu: () -> Unit,
-) {
-  var showPageInsertMenu by remember { mutableStateOf(false) }
-  var showWorkspacePanelsMenu by remember { mutableStateOf(false) }
-
-  Surface(
-    shape = RoundedCornerShape(22.dp),
-    tonalElevation = 4.dp,
-    shadowElevation = 4.dp,
-    modifier = Modifier.fillMaxWidth(),
-  ) {
-    Row(
-      modifier = Modifier
-        .horizontalScroll(rememberScrollState())
-        .padding(horizontal = 6.dp, vertical = 2.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      IconButton(onClick = onBack) {
-        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る")
-      }
-
-      if (canJumpBack) {
-        IconButton(onClick = onJumpBack) {
-          Icon(
-            Icons.AutoMirrored.Filled.Reply,
-            contentDescription = "ジャンプ元へ戻る",
-            tint = MaterialTheme.colorScheme.primary,
-          )
-        }
-      }
-      if (canJumpForward) {
-        IconButton(onClick = onJumpForward) {
-          Icon(
-            Icons.AutoMirrored.Filled.ArrowForward,
-            contentDescription = "ジャンプ先へ進む",
-            tint = MaterialTheme.colorScheme.primary,
-          )
-        }
-      }
-
-      Text(
-        text = title,
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.SemiBold,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier
-          .widthIn(max = 150.dp)
-          .padding(end = 4.dp),
-      )
-
-      if (mode != NotebookMode.DOCUMENT) {
-        IconButton(onClick = onUndo, enabled = canUndo) {
-          Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "元に戻す")
-        }
-        IconButton(onClick = onRedo, enabled = canRedo) {
-          Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "やり直し")
-        }
-      }
-
-      if (mode == NotebookMode.PAGED) {
-        IconButton(onClick = onPrevPage, enabled = pageIndex > 0, modifier = Modifier.size(34.dp)) {
-          Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "前のページ")
-        }
-        Box {
-          Text(
-            text = if (showPageNumberHud) "${pageIndex + 1}/$pageCount +" else "+",
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier
-              .clip(RoundedCornerShape(8.dp))
-              .clickable { showPageInsertMenu = true }
-              .padding(horizontal = 6.dp, vertical = 4.dp),
-          )
-          DropdownMenu(
-            expanded = showPageInsertMenu,
-            onDismissRequest = { showPageInsertMenu = false },
-          ) {
-            DropdownMenuItem(
-              text = { Text("次へ新規ページを追加") },
-              onClick = { showPageInsertMenu = false; onAddPage() },
-            )
-            DropdownMenuItem(
-              text = { Text("このページの前に挿入") },
-              onClick = { showPageInsertMenu = false; onInsertPageBefore() },
-            )
-            DropdownMenuItem(
-              text = { Text("方眼ページを挿入") },
-              onClick = { showPageInsertMenu = false; onInsertPageGrid() },
-            )
-            DropdownMenuItem(
-              text = { Text("2ページ折り比較 (並列)") },
-              onClick = { showPageInsertMenu = false; onToggleFoldCompare() },
-            )
-            DropdownMenuItem(
-              text = { Text("ページ一覧・並び替え") },
-              onClick = { showPageInsertMenu = false; onOpenPageOverview() },
-            )
-            if (paperStylePresets.isNotEmpty()) {
-              HorizontalDivider()
-              paperStylePresets.forEach { preset ->
-                DropdownMenuItem(
-                  leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                  text = { Text("マイ用紙で追加: ${preset.name}") },
-                  onClick = { showPageInsertMenu = false; onInsertPaperPreset(preset) },
-                )
-              }
-            }
-          }
-        }
-        IconButton(onClick = onNextPage, enabled = pageIndex < pageCount - 1, modifier = Modifier.size(34.dp)) {
-          Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "次のページ")
-        }
-      }
-
-      if (mode != NotebookMode.DOCUMENT) {
-        IconButton(onClick = onOpenInsert) {
-          Icon(Icons.Default.AddBox, contentDescription = "挿入・余白・CSV表")
-        }
-      }
-
-      Box {
-        IconButton(onClick = { showWorkspacePanelsMenu = true }) {
-          Icon(Icons.AutoMirrored.Filled.ViewSidebar, contentDescription = "分割・学習パネル")
-        }
-        DropdownMenu(
-          expanded = showWorkspacePanelsMenu,
-          onDismissRequest = { showWorkspacePanelsMenu = false },
-        ) {
-          DropdownMenuItem(
-            leadingIcon = { Icon(Icons.Default.AccountTree, contentDescription = null) },
-            text = { Text("付属マインドマップ（分割）") },
-            onClick = { showWorkspacePanelsMenu = false; onToggleMindMap() },
-          )
-          DropdownMenuItem(
-            leadingIcon = { Icon(Icons.Default.Public, contentDescription = null) },
-            text = { Text("分割ミニブラウザ") },
-            onClick = { showWorkspacePanelsMenu = false; onOpenMiniBrowser() },
-          )
-          DropdownMenuItem(
-            text = { Text("ミニ暗記メモ窓（フローティング）") },
-            onClick = { showWorkspacePanelsMenu = false; onTogglePopupNote() },
-          )
-          DropdownMenuItem(
-            text = { Text("リアルタイム文字起こし＆AI要約") },
-            onClick = { showWorkspacePanelsMenu = false; onToggleLiveCaption() },
-          )
-          DropdownMenuItem(
-            leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null) },
-            text = { Text("用紙下地・背景スタジオ") },
-            onClick = { showWorkspacePanelsMenu = false; onOpenPaperStudio() },
-          )
-          DropdownMenuItem(
-            text = { Text("背景デコ画像を追加") },
-            onClick = { showWorkspacePanelsMenu = false; onInsertBgDecorImage() },
-          )
-          DropdownMenuItem(
-            text = { Text("集中アイケア温色フィルタ切替") },
-            onClick = { showWorkspacePanelsMenu = false; onToggleEyeCare() },
-          )
-          DropdownMenuItem(
-            text = { Text("1行リーディング・定規マスク切替") },
-            onClick = { showWorkspacePanelsMenu = false; onToggleReadingRuler() },
-          )
-          DropdownMenuItem(
-            leadingIcon = { Icon(Icons.Default.Straighten, contentDescription = null) },
-            text = { Text("直線定規（スナップ＆2本指回転）") },
-            onClick = { showWorkspacePanelsMenu = false; onToggleRuler() },
-          )
-          DropdownMenuItem(
-            leadingIcon = { Icon(Icons.Default.Straighten, contentDescription = null) },
-            text = { Text("分度器（0°〜360°）") },
-            onClick = { showWorkspacePanelsMenu = false; onToggleProtractor() },
-          )
-          DropdownMenuItem(
-            leadingIcon = { Icon(Icons.Default.Straighten, contentDescription = null) },
-            text = { Text("コンパス（真円・円弧スタンプ）") },
-            onClick = { showWorkspacePanelsMenu = false; onToggleCompass() },
-          )
-          DropdownMenuItem(
-            text = { Text("録音・音声同期・AIページ分析") },
-            onClick = { showWorkspacePanelsMenu = false; onOpenAudioAi() },
-          )
-          DropdownMenuItem(
-            text = { Text("録音開始/停止 (${if (isRecording) "録音中" else "待機"})") },
-            onClick = { showWorkspacePanelsMenu = false; onToggleRecord() },
-          )
-          DropdownMenuItem(
-            text = { Text("集中タイマー・環境音") },
-            onClick = { showWorkspacePanelsMenu = false; onToggleTimer() },
-          )
-        }
-      }
-
-      IconButton(onClick = onOpenAiAgent) {
-        Icon(Icons.Default.AutoAwesome, contentDescription = "AI操作アシスタント", tint = MaterialTheme.colorScheme.primary)
-      }
-
-      if (mode != NotebookMode.DOCUMENT) {
-        IconButton(onClick = onOpenPaperStudio) {
-          Icon(Icons.Default.Palette, contentDescription = "用紙下地・背景スタジオ")
-        }
-      }
-
-      if (!hasPdf && mode != NotebookMode.DOCUMENT) {
-        Box {
-          IconButton(onClick = { onToggleTemplateMenu(true) }) {
-            Icon(Icons.Default.GridOn, contentDescription = "用紙テンプレート")
-          }
-          DropdownMenu(
-            expanded = showTemplateMenu,
-            onDismissRequest = { onToggleTemplateMenu(false) },
-          ) {
-            PaperTemplate.entries.forEach { template ->
-              DropdownMenuItem(
-                text = { Text(template.displayName) },
-                onClick = { onSelectTemplate(template) },
-              )
-            }
-          }
-        }
-      }
-
-      if (mode != NotebookMode.DOCUMENT) {
-        IconButton(onClick = onToggleSmartInversion) {
-          Icon(
-            imageVector = if (smartInversion) Icons.Default.LightMode else Icons.Default.DarkMode,
-            contentDescription = "スマート反転",
-            tint = if (smartInversion) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-          )
-        }
-
-        IconButton(onClick = onOpenLayers) {
-          BadgedBox(badge = { Badge { Text("$layerCount") } }) {
-            Icon(Icons.Default.Layers, contentDescription = "レイヤー")
-          }
-        }
-      }
-
-      IconButton(onClick = onOpenExport) {
-        Icon(Icons.Default.FileDownload, contentDescription = "書き出し")
-      }
-
-      IconButton(onClick = onEnterReadingMode) {
-        Icon(Icons.Default.Fullscreen, contentDescription = "閲覧モード")
-      }
-
-      IconButton(onClick = onOpenMoreMenu) {
-        Icon(Icons.Default.MoreVert, contentDescription = "もっと見る")
-      }
-    }
-  }
+private fun EditorOverlay(visible: Boolean, content: @Composable () -> Unit) {
+  if (visible) content()
 }
 
 @Composable

@@ -71,7 +71,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import com.mynote.app.ui.PanelAction
+import com.mynote.app.ui.ActionPanel
+import com.mynote.app.ui.ActionDialog
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -120,80 +122,30 @@ fun QuickCreateTileSheet(
   onOpenEmailToNote: () -> Unit = {},
   onOpenEinkCompanion: () -> Unit = {},
 ) {
-  ModalBottomSheet(onDismissRequest = onDismiss) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .verticalScroll(rememberScrollState())
-        .padding(horizontal = 20.dp, vertical = 10.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      Text("ノートを作成", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-      FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-      ) {
-        QuickTileItem(Icons.Default.TextFields, "用紙・表紙を選ぶ") { onDismiss(); onQuickText() }
-        QuickTileItem(Icons.Default.Draw, "方眼にすぐ書く") { onDismiss(); onQuickCanvas() }
-        QuickTileItem(Icons.Default.TextFields, "ドキュメント形式") { onDismiss(); onQuickDocument() }
-        QuickTileItem(Icons.Default.Mic, "音声録音ノート") { onDismiss(); onQuickAudio() }
-        QuickTileItem(Icons.Default.CreateNewFolder, "フォルダ作成") { onDismiss(); onCreateFolder() }
-        QuickTileItem(Icons.Default.Draw, "デジタルダイアリー") { onDismiss(); onCreateDiary() }
-      }
-      Text("ファイルを取り込む", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-      FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-      ) {
-        QuickTileItem(Icons.Default.PictureAsPdf, "PDF読込") { onDismiss(); onImportPdf() }
-        QuickTileItem(Icons.Default.PictureAsPdf, "複数PDF一括") { onDismiss(); onImportMultiPdf() }
-        QuickTileItem(Icons.Default.DocumentScanner, "書類スキャン") { onDismiss(); onDocumentScan() }
-        QuickTileItem(Icons.Default.CameraAlt, "カメラ撮影") { onDismiss(); onTakePhoto() }
-        QuickTileItem(Icons.Default.TextFields, "Office / EPUB取込") { onDismiss(); onImportOfficeEpub() }
-        QuickTileItem(Icons.Default.TextFields, "Markdown取込") { onDismiss(); onImportMarkdown() }
-        QuickTileItem(Icons.Default.Search, "Webクリッパー") { onDismiss(); onOpenWebClipper() }
-        QuickTileItem(Icons.Default.TextFields, "メール取込 (.eml/IMAP)") { onDismiss(); onOpenEmailToNote() }
-      }
-      Text("学習・整理", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-      FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-      ) {
-        QuickTileItem(Icons.Default.Search, "スマート集約") { onDismiss(); onOpenSmartViews() }
-        QuickTileItem(Icons.Default.Mic, "AI音声要約") { onDismiss(); onOpenAudioOverview() }
-        QuickTileItem(Icons.Default.Search, "引用AI検索") { onDismiss(); onOpenCitationAsk() }
-      }
-      Text("端末と連携", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-      FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-      ) {
-        QuickTileItem(Icons.Default.Mic, "ウォッチ音声同期") { onDismiss(); onOpenWearVoiceSync() }
-        QuickTileItem(Icons.Default.Draw, "画面オフ・常駐メモ") { onDismiss(); onOpenScreenOffOverlay() }
-        QuickTileItem(Icons.Default.Search, "E-Ink / PC・Web連携") { onDismiss(); onOpenEinkCompanion() }
-      }
-      Spacer(Modifier.height(14.dp))
-    }
-  }
-}
-
-@Composable
-private fun QuickTileItem(
-  icon: ImageVector,
-  label: String,
-  onClick: () -> Unit,
-) {
-  FilledTonalButton(
-    onClick = onClick,
-    shape = RoundedCornerShape(14.dp),
-  ) {
-    Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
-    Spacer(Modifier.width(6.dp))
-    Text(label)
+  ActionDialog(onDismiss) {
+    ActionPanel("作成・取り込み", "PDF、録音、フォルダなど",
+      listOf(
+        PanelAction("ノートを作成", "用紙・表紙を選ぶ", Icons.Default.TextFields, featured = true) { onDismiss(); onQuickText() },
+        PanelAction("ノートを作成", "方眼にすぐ書く", Icons.Default.Draw) { onDismiss(); onQuickCanvas() },
+        PanelAction("ノートを作成", "ドキュメント形式", Icons.Default.TextFields, featured = true) { onDismiss(); onQuickDocument() },
+        PanelAction("ノートを作成", "音声録音ノート", Icons.Default.Mic) { onDismiss(); onQuickAudio() },
+        PanelAction("ノートを作成", "フォルダ作成", Icons.Default.CreateNewFolder, featured = true) { onDismiss(); onCreateFolder() },
+        PanelAction("ノートを作成", "デジタルダイアリー", Icons.Default.Draw) { onDismiss(); onCreateDiary() },
+        PanelAction("ファイルを取り込む", "PDF読込", Icons.Default.PictureAsPdf) { onDismiss(); onImportPdf() },
+        PanelAction("ファイルを取り込む", "複数PDF一括", Icons.Default.PictureAsPdf) { onDismiss(); onImportMultiPdf() },
+        PanelAction("ファイルを取り込む", "書類スキャン", Icons.Default.DocumentScanner, featured = true) { onDismiss(); onDocumentScan() },
+        PanelAction("ファイルを取り込む", "カメラ撮影", Icons.Default.CameraAlt) { onDismiss(); onTakePhoto() },
+        PanelAction("ファイルを取り込む", "Office / EPUB取込", Icons.Default.TextFields) { onDismiss(); onImportOfficeEpub() },
+        PanelAction("ファイルを取り込む", "Markdown取込", Icons.Default.TextFields) { onDismiss(); onImportMarkdown() },
+        PanelAction("ファイルを取り込む", "Webクリッパー", Icons.Default.Search) { onDismiss(); onOpenWebClipper() },
+        PanelAction("ファイルを取り込む", "メール取込 (.eml/IMAP)", Icons.Default.TextFields) { onDismiss(); onOpenEmailToNote() },
+        PanelAction("学習・整理", "スマート集約", Icons.Default.Search) { onDismiss(); onOpenSmartViews() },
+        PanelAction("学習・整理", "AI音声要約", Icons.Default.Mic) { onDismiss(); onOpenAudioOverview() },
+        PanelAction("学習・整理", "引用AI検索", Icons.Default.Search) { onDismiss(); onOpenCitationAsk() },
+        PanelAction("端末と連携", "ウォッチ音声同期", Icons.Default.Mic) { onDismiss(); onOpenWearVoiceSync() },
+        PanelAction("端末と連携", "画面オフ・常駐メモ", Icons.Default.Draw) { onDismiss(); onOpenScreenOffOverlay() },
+        PanelAction("端末と連携", "E-Ink / PC・Web連携", Icons.Default.Search) { onDismiss(); onOpenEinkCompanion() },
+      ), onDismiss)
   }
 }
 
@@ -205,6 +157,9 @@ private fun QuickTileItem(
 fun StudyDashboardSheet(
   stats: List<DailyStudyMetric>,
   notebookCount: Int,
+  dueCount: Int = 0,
+  onReview: () -> Unit = {},
+  onBundle: () -> Unit = {},
   onDismiss: () -> Unit,
 ) {
   val totalStrokes = stats.sumOf { it.strokeCount }
@@ -227,7 +182,11 @@ fun StudyDashboardSheet(
   val primary = MaterialTheme.colorScheme.primary
   val surfaceVar = MaterialTheme.colorScheme.surfaceVariant
 
-  ModalBottomSheet(onDismissRequest = onDismiss) {
+  ActionDialog(onDismiss) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+      Text("今日の学習", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+      TextButton(onClick = onDismiss) { Text("閉じる") }
+    }
     Column(
       modifier = Modifier
         .fillMaxWidth()
@@ -235,7 +194,20 @@ fun StudyDashboardSheet(
         .padding(horizontal = 20.dp, vertical = 10.dp),
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-      Text("学習統計＆継続ヒートマップ", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      if (dueCount > 0) {
+        Button(onClick = { onDismiss(); onReview() }, modifier = Modifier.fillMaxWidth()) {
+          Text("復習を始める　${dueCount}件")
+        }
+      } else {
+        Text(if (notebookCount == 0) "まずはノートを作って、覚えたい答えをテープで隠してみましょう。"
+          else "今日の復習はありません。テープで隠した答えは復習の時期になるとここに表示されます。")
+      }
+      if (notebookCount > 0) {
+        OutlinedButton(onClick = { onDismiss(); onBundle() }, modifier = Modifier.fillMaxWidth()) {
+          Text("複数のノートからまとめノートを作る")
+        }
+      }
+      Text("過去12週間の記録", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
       Row(
         modifier = Modifier.fillMaxWidth(),

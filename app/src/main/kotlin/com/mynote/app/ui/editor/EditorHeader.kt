@@ -1,0 +1,171 @@
+package com.mynote.app.ui.editor
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.*
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.mynote.app.data.NotebookMode
+import com.mynote.app.data.PaperStylePreset
+
+@Composable
+internal fun EditorTopBar(
+  title: String,
+  mode: NotebookMode,
+  hasPdf: Boolean,
+  pageIndex: Int,
+  pageCount: Int,
+  canUndo: Boolean,
+  canRedo: Boolean,
+  isRecording: Boolean,
+  showPageNumberHud: Boolean,
+  onBack: () -> Unit,
+  onUndo: () -> Unit,
+  onRedo: () -> Unit,
+  onPrevPage: () -> Unit,
+  onNextPage: () -> Unit,
+  onOpenPageOverview: () -> Unit,
+  onAddPage: () -> Unit,
+  onInsertPageBefore: () -> Unit,
+  onInsertPageGrid: () -> Unit,
+  onToggleFoldCompare: () -> Unit,
+  onOpenInsert: () -> Unit,
+  onOpenExport: () -> Unit,
+  onEnterReadingMode: () -> Unit,
+  onSearch: () -> Unit,
+  onFocus: () -> Unit,
+  onStopRecord: () -> Unit,
+  paperStylePresets: List<PaperStylePreset>,
+  onInsertPaperPreset: (PaperStylePreset) -> Unit,
+  onOpenMoreMenu: () -> Unit,
+) {
+  var pages by remember { mutableStateOf(false) }
+  Surface(shape = RoundedCornerShape(20.dp), tonalElevation = 3.dp, shadowElevation = 2.dp) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+      val paged = mode == NotebookMode.PAGED
+      val drawing = mode != NotebookMode.DOCUMENT
+      val room = maxWidth - (if (isRecording) 48.dp else 0.dp)
+      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "戻る") }
+        Box(Modifier.weight(1f)) {
+          Surface(onClick = { if (paged) pages = true else onOpenMoreMenu() },
+            shape = RoundedCornerShape(12.dp), color = androidx.compose.ui.graphics.Color.Transparent) {
+            Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp),
+              verticalArrangement = Arrangement.Center) {
+              Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+              if (paged) Text(if (showPageNumberHud) "${pageIndex + 1} / $pageCount  ▾" else "ページ ▾",
+                maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary)
+            }
+          }
+          DropdownMenu(expanded = pages, onDismissRequest = { pages = false }) {
+            @Composable
+            fun item(label: String, enabled: Boolean = true, run: () -> Unit) {
+              DropdownMenuItem(text = { Text(label) }, enabled = enabled, onClick = { pages = false; run() })
+            }
+            item("ページ一覧・並び替え", run = onOpenPageOverview)
+            item("次にページを追加", run = onAddPage)
+            item("前のページ", pageIndex > 0, onPrevPage)
+            item("次のページ", pageIndex + 1 < pageCount, onNextPage)
+            HorizontalDivider()
+            item("このページの前に挿入", run = onInsertPageBefore)
+            item("方眼ページを挿入", run = onInsertPageGrid)
+            item("2ページを並べて比較", run = onToggleFoldCompare)
+            paperStylePresets.forEach { preset ->
+              item("マイ用紙で追加　${preset.name}") { onInsertPaperPreset(preset) }
+            }
+          }
+        }
+        if (isRecording) {
+          IconButton(onClick = onStopRecord) { Icon(Icons.Default.Stop, "録音を停止", tint = MaterialTheme.colorScheme.error) }
+        }
+        if (drawing && room >= 200.dp) {
+          IconButton(onClick = onUndo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "元に戻す") }
+          if (room >= 258.dp) {
+            IconButton(onClick = onRedo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "やり直し") }
+          }
+        }
+        if (room >= 332.dp || (!drawing && room >= 220.dp)) {
+          if (hasPdf || !drawing) {
+            IconButton(onClick = onSearch) { Icon(Icons.Default.Search, "ノート内検索") }
+          } else {
+            IconButton(onClick = onOpenInsert) { Icon(Icons.Default.AddBox, "挿入") }
+          }
+        }
+        if (room >= 405.dp) {
+          IconButton(onClick = if (hasPdf) onEnterReadingMode else onFocus) {
+            Icon(Icons.Default.Fullscreen, if (hasPdf) "閲覧モード" else "集中モード")
+          }
+        }
+        if (room >= 500.dp && paged) {
+          IconButton(onClick = onOpenPageOverview) { Icon(Icons.Default.GridView, "ページ一覧") }
+          IconButton(onClick = onAddPage) { Icon(Icons.Default.Add, "ページを追加") }
+        }
+        if (room >= 590.dp) {
+          IconButton(onClick = onOpenExport) { Icon(Icons.Default.FileDownload, "書き出し") }
+        }
+        if (room >= 700.dp && drawing) {
+          IconButton(onClick = if (hasPdf) onOpenInsert else onSearch) {
+            Icon(if (hasPdf) Icons.Default.AddBox else Icons.Default.Search, if (hasPdf) "挿入" else "ノート内検索")
+          }
+        }
+        IconButton(onClick = onOpenMoreMenu) { Icon(Icons.Default.MoreVert, "機能と設定") }
+      }
+    }
+  }
+}
+
+@Composable
+internal fun ReadingPageBar(index: Int, count: Int, jump: (Int) -> Unit, modifier: Modifier = Modifier) {
+  if (count < 2) return
+  var editing by remember { mutableStateOf(false) }
+  Surface(modifier = modifier, shape = RoundedCornerShape(28.dp), tonalElevation = 4.dp, shadowElevation = 2.dp) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      IconButton(enabled = index > 0, onClick = { jump(index - 1) }) {
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "前のページ")
+      }
+      TextButton(onClick = { editing = true }) { Text("${index + 1} / $count  ▾") }
+      IconButton(enabled = index + 1 < count, onClick = { jump(index + 1) }) {
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "次のページ")
+      }
+    }
+  }
+  if (editing) {
+    var number by remember { mutableStateOf("") }
+    val page = number.toIntOrNull()?.takeIf { it in 1..count }
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    fun go() {
+      if (page != null) {
+        editing = false
+        jump(page - 1)
+      }
+    }
+    AlertDialog(
+      onDismissRequest = { editing = false },
+      title = { Text("ページへ移動") },
+      text = {
+        OutlinedTextField(value = number, onValueChange = { number = it.trim() },
+          singleLine = true, label = { Text("ページ番号（1〜$count）") },
+          isError = number.isNotEmpty() && page == null,
+          supportingText = { if (page == null && number.isNotEmpty()) Text("1〜${count}の数字を入力してください") },
+          keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+            imeAction = androidx.compose.ui.text.input.ImeAction.Go),
+          keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { go() }),
+          modifier = Modifier.focusRequester(focus))
+        LaunchedEffect(Unit) { focus.requestFocus() }
+      },
+      confirmButton = { TextButton(enabled = page != null, onClick = ::go) { Text("移動") } },
+      dismissButton = { TextButton(onClick = { editing = false }) { Text("キャンセル") } },
+    )
+  }
+}

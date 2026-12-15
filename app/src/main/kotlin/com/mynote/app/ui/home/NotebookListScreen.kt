@@ -43,6 +43,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
@@ -91,7 +94,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -208,6 +211,7 @@ fun NotebookListScreen(
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
   var showHomeMenu by remember { mutableStateOf(false) }
+  var showFilters by remember { mutableStateOf(false) }
   var showTags by remember { mutableStateOf(false) }
 
   var showCreateDialog by remember { mutableStateOf(false) }
@@ -468,32 +472,30 @@ fun NotebookListScreen(
     topBar = {
       TopAppBar(
         title = {
-          Column {
-            Text("MyNote", fontWeight = FontWeight.Bold)
-            Text(
-              text = if (activeFolder != null && uiState.isHierarchyMode) {
-                "フォルダ: ${activeFolder.name}"
-              } else {
-                "ノート一覧"
+          if (uiState.isSelectionMode) {
+            Text("${uiState.selectedNotebookIds.size}件を選択中", style = MaterialTheme.typography.titleMedium)
+          } else {
+            OutlinedTextField(
+              value = uiState.searchQuery,
+              onValueChange = viewModel::onSearchQueryChange,
+              leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+              trailingIcon = {
+                if (uiState.searchQuery.isNotEmpty()) {
+                  IconButton(onClick = { viewModel.onSearchQueryChange("") }) {
+                    Icon(Icons.Default.Close, contentDescription = "クリア")
+                  }
+                }
               },
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
+              placeholder = { Text("ノートを検索") },
+              singleLine = true,
+              shape = RoundedCornerShape(16.dp),
+              modifier = Modifier.fillMaxWidth(),
             )
           }
         },
         actions = {
           if (uiState.isSelectionMode) {
-            TextButton(onClick = viewModel::toggleSelectionMode) { Text("選択を終了") }
-          } else {
-            IconButton(onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) }) {
-              Icon(Icons.Default.PictureAsPdf, contentDescription = "PDFを読み込む")
-            }
-            TextButton(onClick = { showQuickCreateSheet = true }) {
-              Icon(Icons.Default.Add, contentDescription = null)
-              Text("作成")
-            }
+            TextButton(onClick = viewModel::clearSelection) { Text("終了") }
           }
           Box {
             IconButton(onClick = { showHomeMenu = true }) {
@@ -545,15 +547,17 @@ fun NotebookListScreen(
         },
       )
     },
-    floatingActionButton = {
-      if (uiState.filter != NotebookFilter.TRASH && !uiState.isSelectionMode) {
-        if (!uiState.isCurrentShelfEmpty && !uiState.isLoading) {
-          ExtendedFloatingActionButton(onClick = { viewModel.quickWrite(onOpenNotebook) }) {
-            Icon(Icons.Default.Edit, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text("すぐ書く")
-          }
-        }
+    bottomBar = {
+      if (uiState.filter != NotebookFilter.TRASH && !uiState.isSelectionMode &&
+        !uiState.isLoading && !uiState.shelfLoadFailed) {
+        HomeActionBar(
+          showWrite = !uiState.isCurrentShelfEmpty,
+          due = uiState.dueFsrsTapes.size,
+          write = { viewModel.quickWrite(onOpenNotebook) },
+          pdf = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
+          create = { showQuickCreateSheet = true },
+          study = { viewModel.refreshStatsAndFonts(); showStudyDashboard = true },
+        )
       }
     },
   ) { innerPadding ->
@@ -568,23 +572,6 @@ fun NotebookListScreen(
           .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        OutlinedTextField(
-          value = uiState.searchQuery,
-          onValueChange = viewModel::onSearchQueryChange,
-          leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-          trailingIcon = {
-            if (uiState.searchQuery.isNotEmpty()) {
-              IconButton(onClick = { viewModel.onSearchQueryChange("") }) {
-                Icon(Icons.Default.Close, contentDescription = "クリア")
-              }
-            }
-          },
-          placeholder = { Text("ノート名・タグ・本文を検索") },
-          singleLine = true,
-          shape = RoundedCornerShape(16.dp),
-          modifier = Modifier.fillMaxWidth(),
-        )
-
         Row(
           modifier = Modifier
             .fillMaxWidth()
@@ -592,6 +579,26 @@ fun NotebookListScreen(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
+          FilterChip(
+            selected = uiState.isHierarchyMode, onClick = viewModel::resetShelfFilters,
+            label = { Text("すべて") },
+          )
+          Box {
+            val specific = uiState.filter != NotebookFilter.ALL && uiState.filter != NotebookFilter.PINNED
+            FilterChip(selected = specific, onClick = { showFilters = true },
+              label = { Text(if (specific) "${uiState.filter.label} ▾" else "絞り込み ▾") })
+            DropdownMenu(expanded = showFilters, onDismissRequest = { showFilters = false }) {
+              NotebookFilter.entries.forEach { filter ->
+                DropdownMenuItem(text = { Text(if (filter == uiState.filter) "✓ ${filter.label}" else filter.label) },
+                  onClick = { showFilters = false; viewModel.onFilterSelected(filter) })
+              }
+            }
+          }
+          if (uiState.filter != NotebookFilter.TRASH) {
+            FilterChip(selected = uiState.filter == NotebookFilter.PINNED,
+              onClick = { viewModel.onFilterSelected(if (uiState.filter == NotebookFilter.PINNED) NotebookFilter.ALL else NotebookFilter.PINNED) },
+              label = { Text("ピン留め") })
+          }
           if (uiState.allTags.isNotEmpty() && uiState.filter != NotebookFilter.TRASH) {
             Box {
               FilterChip(
@@ -610,13 +617,7 @@ fun NotebookListScreen(
               }
             }
           }
-          NotebookFilter.entries.forEach { filter ->
-            FilterChip(
-              selected = uiState.filter == filter,
-              onClick = { viewModel.onFilterSelected(filter) },
-              label = { Text(filter.label) },
-            )
-          }
+
           if (uiState.filter == NotebookFilter.TRASH && uiState.notebooks.isNotEmpty() && uiState.searchQuery.isBlank() && uiState.selectedTag == null) {
             TextButton(onClick = { showEmptyTrashConfirm = true }) {
               Text("ゴミ箱を空にする", color = MaterialTheme.colorScheme.error)
@@ -1173,6 +1174,9 @@ fun NotebookListScreen(
   if (showStudyDashboard) {
     StudyDashboardSheet(
       stats = uiState.studyStats,
+      dueCount = uiState.dueFsrsTapes.size,
+      onReview = { showFsrsDialog = true },
+      onBundle = { showBundleBuilder = true },
       notebookCount = uiState.allActiveNotebooks.size,
       onDismiss = { showStudyDashboard = false },
     )
@@ -1543,7 +1547,7 @@ internal fun DriveHomeShelfContent(
       else -> {
         LazyVerticalGrid(
           columns = if (useListLayout) GridCells.Fixed(1) else GridCells.Adaptive(minSize = 185.dp),
-          contentPadding = PaddingValues(bottom = 104.dp),
+          contentPadding = PaddingValues(bottom = if (isSelectionMode) 104.dp else 16.dp),
           horizontalArrangement = Arrangement.spacedBy(12.dp),
           verticalArrangement = Arrangement.spacedBy(if (useListLayout) 6.dp else 12.dp),
           modifier = Modifier
@@ -3196,7 +3200,7 @@ private fun CreateNotebookDialog(
   onDismiss: () -> Unit,
   onCreate: (CreateNotebookRequest) -> Unit,
 ) {
-  var title by remember { mutableStateOf("新しいノート") }
+  var title by remember { mutableStateOf("") }
   var tagsCsv by remember { mutableStateOf("") }
   var mode by remember { mutableStateOf(NotebookMode.PAGED) }
   var template by remember { mutableStateOf(PaperTemplate.GRID) }
@@ -3230,6 +3234,7 @@ private fun CreateNotebookDialog(
           value = title,
           onValueChange = { title = it },
           label = { Text("ノートタイトル") },
+          placeholder = { Text("新しいノート") },
           singleLine = true,
           modifier = Modifier.fillMaxWidth(),
         )
@@ -3255,154 +3260,157 @@ private fun CreateNotebookDialog(
           }
         }
 
-        Text("用紙サイズ・向き", style = MaterialTheme.typography.labelLarge)
-        Row(
-          modifier = Modifier.horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          PaperSize.entries.forEach { sz ->
-            FilterChip(
-              selected = paperSize == sz,
-              onClick = { paperSize = sz },
-              label = { Text(sz.displayName) },
-            )
+        OptionSection("用紙", "${paperSize.displayName}・${orientation.displayName}・${template.displayName}") {
+          Text("用紙サイズ・向き", style = MaterialTheme.typography.labelLarge)
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            PaperSize.entries.forEach { sz ->
+              FilterChip(
+                selected = paperSize == sz,
+                onClick = { paperSize = sz },
+                label = { Text(sz.displayName) },
+              )
+            }
+            PaperOrientation.entries.forEach { ori ->
+              FilterChip(
+                selected = orientation == ori,
+                onClick = { orientation = ori },
+                label = { Text(ori.displayName) },
+              )
+            }
           }
-          PaperOrientation.entries.forEach { ori ->
-            FilterChip(
-              selected = orientation == ori,
-              onClick = { orientation = ori },
-              label = { Text(ori.displayName) },
-            )
-          }
-        }
 
-        Text("用紙テンプレート", style = MaterialTheme.typography.labelLarge)
-        Row(
-          modifier = Modifier.horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          PaperTemplate.entries.forEach { t ->
-            FilterChip(
-              selected = template == t,
-              onClick = { template = t },
-              label = { Text(t.displayName) },
-            )
+          Text("用紙テンプレート", style = MaterialTheme.typography.labelLarge)
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            PaperTemplate.entries.forEach { t ->
+              FilterChip(
+                selected = template == t,
+                onClick = { template = t },
+                label = { Text(t.displayName) },
+              )
+            }
           }
-        }
 
-        Text("用紙の質感・背景色", style = MaterialTheme.typography.labelLarge)
-        Row(
-          modifier = Modifier.horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          PaperTexture.entries.forEach { tex ->
-            FilterChip(
-              selected = paperTexture == tex,
-              onClick = { paperTexture = tex },
-              label = { Text(tex.displayName) },
-            )
+          Text("用紙の質感・背景色", style = MaterialTheme.typography.labelLarge)
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            PaperTexture.entries.forEach { tex ->
+              FilterChip(
+                selected = paperTexture == tex,
+                onClick = { paperTexture = tex },
+                label = { Text(tex.displayName) },
+              )
+            }
           }
-        }
-        Row(
-          modifier = Modifier.horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          PAPER_BG_COLOR_PRESETS.forEach { bg ->
-            val sel = paperBgColor == bg
-            Box(
-              modifier = Modifier
-                .size(26.dp)
-                .clip(CircleShape)
-                .background(Color(bg))
-                .border(if (sel) 2.5.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else Color.Gray, CircleShape)
-                .clickable { paperBgColor = bg },
-            )
-          }
-        }
-
-        Text("表紙デザイン＆カラー", style = MaterialTheme.typography.labelLarge)
-        Row(
-          modifier = Modifier.horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          CoverStyle.entries.forEach { st ->
-            FilterChip(
-              selected = coverStyle == st,
-              onClick = { coverStyle = st },
-              label = { Text(st.displayName) },
-            )
-          }
-        }
-        Row(
-          modifier = Modifier.horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          COVER_COLOR_PRESETS.forEach { hex ->
-            val selected = coverColor == hex
-            Box(
-              modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(Color(hex))
-                .border(
-                  width = if (selected) 3.dp else 1.dp,
-                  color = if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
-                  shape = CircleShape,
-                )
-                .clickable { coverColor = hex },
-            )
-          }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          OutlinedButton(onClick = { photoLauncher.launch(arrayOf("image/*")) }) {
-            Text(if (coverPhotoUri != null) "写真変更済み" else "写真を表紙に")
-          }
-          if (hasApiKey) {
-            OutlinedButton(
-              enabled = !isGeneratingCover,
-              onClick = {
-                val p = aiCoverPrompt.ifBlank { title }
-                onGenerateAiCover(p) { bytes ->
-                  aiCoverBytes = bytes
-                  coverPhotoUri = null
-                  coverStyle = CoverStyle.PHOTO
-                }
-              },
-            ) {
-              Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-              Spacer(Modifier.width(4.dp))
-              Text(if (isGeneratingCover) "生成中..." else "AI表紙生成")
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            PAPER_BG_COLOR_PRESETS.forEach { bg ->
+              val sel = paperBgColor == bg
+              Box(
+                modifier = Modifier
+                  .size(26.dp)
+                  .clip(CircleShape)
+                  .background(Color(bg))
+                  .border(if (sel) 2.5.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else Color.Gray, CircleShape)
+                  .clickable { paperBgColor = bg },
+              )
             }
           }
         }
-        if (hasApiKey) {
-          OutlinedTextField(
-            value = aiCoverPrompt,
-            onValueChange = { aiCoverPrompt = it },
-            label = { Text("AI表紙プロンプト（任意）") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-        }
-        aiCoverBytes?.let { bytes ->
-          val previewKey = "aicover:${bytes.size}:${bytes.contentHashCode()}"
-          val preview by produceState<ImageBitmap?>(
-            initialValue = UiBitmapCache.getCached(previewKey),
-            previewKey,
+        OptionSection("表紙", coverStyle.displayName) {
+          Text("表紙デザイン＆カラー", style = MaterialTheme.typography.labelLarge)
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
           ) {
-            value = UiBitmapCache.loadByteArrayBitmap(previewKey, bytes)
+            CoverStyle.entries.forEach { st ->
+              FilterChip(
+                selected = coverStyle == st,
+                onClick = { coverStyle = st },
+                label = { Text(st.displayName) },
+              )
+            }
           }
-          preview?.let { bmp ->
-            Image(
-              bitmap = bmp,
-              contentDescription = "AI生成表紙",
-              contentScale = ContentScale.Crop,
-              modifier = Modifier
-                .fillMaxWidth()
-                .height(80.dp)
-                .clip(RoundedCornerShape(10.dp)),
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            COVER_COLOR_PRESETS.forEach { hex ->
+              val selected = coverColor == hex
+              Box(
+                modifier = Modifier
+                  .size(28.dp)
+                  .clip(CircleShape)
+                  .background(Color(hex))
+                  .border(
+                    width = if (selected) 3.dp else 1.dp,
+                    color = if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
+                    shape = CircleShape,
+                  )
+                  .clickable { coverColor = hex },
+              )
+            }
+          }
+
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { photoLauncher.launch(arrayOf("image/*")) }) {
+              Text(if (coverPhotoUri != null) "写真変更済み" else "写真を表紙に")
+            }
+            if (hasApiKey) {
+              OutlinedButton(
+                enabled = !isGeneratingCover,
+                onClick = {
+                  val p = aiCoverPrompt.ifBlank { title.ifBlank { "新しいノート" } }
+                  onGenerateAiCover(p) { bytes ->
+                    aiCoverBytes = bytes
+                    coverPhotoUri = null
+                    coverStyle = CoverStyle.PHOTO
+                  }
+                },
+              ) {
+                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(if (isGeneratingCover) "生成中..." else "AI表紙生成")
+              }
+            }
+          }
+          if (hasApiKey) {
+            OutlinedTextField(
+              value = aiCoverPrompt,
+              onValueChange = { aiCoverPrompt = it },
+              label = { Text("AI表紙プロンプト（任意）") },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth(),
             )
+          }
+          aiCoverBytes?.let { bytes ->
+            val previewKey = "aicover:${bytes.size}:${bytes.contentHashCode()}"
+            val preview by produceState<ImageBitmap?>(
+              initialValue = UiBitmapCache.getCached(previewKey),
+              previewKey,
+            ) {
+              value = UiBitmapCache.loadByteArrayBitmap(previewKey, bytes)
+            }
+            preview?.let { bmp ->
+              Image(
+                bitmap = bmp,
+                contentDescription = "AI生成表紙",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(80.dp)
+                  .clip(RoundedCornerShape(10.dp)),
+              )
+            }
           }
         }
       }
@@ -3413,7 +3421,7 @@ private fun CreateNotebookDialog(
         onClick = {
           onCreate(
             CreateNotebookRequest(
-              title = title,
+              title = title.trim().ifEmpty { "新しいノート" },
               mode = mode,
               template = template,
               coverColorHex = coverColor,
@@ -3484,6 +3492,14 @@ private fun AppSettingsDialog(
     (RECOMMENDED_GEMINI_MODELS + availableModels).distinct()
   }
 
+  var examTitle by remember(settings.examCountdownTitle) { mutableStateOf(settings.examCountdownTitle) }
+  var examDaysInput by remember(settings.examCountdownDateMs) {
+    mutableStateOf(
+      if (settings.examCountdownDateMs > System.currentTimeMillis()) {
+        ((settings.examCountdownDateMs - System.currentTimeMillis()) / 86_400_000L).coerceAtLeast(1L).toString()
+      } else "",
+    )
+  }
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text("MyNote 設定") },
@@ -3492,284 +3508,278 @@ private fun AppSettingsDialog(
         modifier = Modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        Text("アプリ着せ替えテーマ", style = MaterialTheme.typography.labelLarge)
-        Row(
-          modifier = Modifier.horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          AppThemePreset.entries.forEach { preset ->
-            FilterChip(
-              selected = themePreset == preset,
-              onClick = { themePreset = preset },
-              label = { Text(preset.displayName, style = MaterialTheme.typography.labelSmall) },
-            )
+        OptionSection("ペンと指の操作", "描画・図形補正・レーザー") {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("スタイラスのみで描画（指は移動専用）", modifier = Modifier.weight(1f))
+            Switch(checked = stylusOnly, onCheckedChange = { stylusOnly = it })
           }
-        }
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("長押し自動図形認識 (Hold-to-Shape)", modifier = Modifier.weight(1f))
+            Switch(checked = holdToShape, onCheckedChange = { holdToShape = it })
+          }
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("蛍光ペン水平・垂直自動補正", modifier = Modifier.weight(1f))
+            Switch(checked = autoStraighten, onCheckedChange = { autoStraighten = it })
+          }
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("スクラッチアウト（塗りつぶし消去）", modifier = Modifier.weight(1f))
+            Switch(checked = scratchOut, onCheckedChange = { scratchOut = it })
+          }
 
-        HorizontalDivider()
-        OutlinedTextField(
-          value = apiKey,
-          onValueChange = { apiKey = it.trim() },
-          label = { Text("Gemini API キー（AI機能用）") },
-          visualTransformation = PasswordVisualTransformation(),
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        Text("Gemini モデル選択（テキスト・Vision・音声）", style = MaterialTheme.typography.labelLarge)
-        Row(
-          modifier = Modifier.horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          modelSuggestions.forEach { candidate ->
-            FilterChip(
-              selected = model == candidate,
-              onClick = { model = candidate },
-              label = { Text(candidate, style = MaterialTheme.typography.labelSmall) },
-            )
+          Column {
+            Text("レーザーポインター残光時間: ${(laserMs / 1000f * 10).roundToInt() / 10f}秒")
+            Slider(value = laserMs, onValueChange = { laserMs = it }, valueRange = 500f..4000f)
           }
-        }
-        OutlinedTextField(
-          value = model,
-          onValueChange = { model = it.trim() },
-          label = { Text("Gemini モデル名") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedButton(
-          enabled = !isFetchingModels && apiKey.isNotBlank(),
-          onClick = { onFetchModels(apiKey) },
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          if (isFetchingModels) {
-            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-            Spacer(Modifier.width(6.dp))
-          }
-          Text("APIから利用可能な最新モデルを取得")
-        }
 
-        Text("Nano Banana 画像生成モデル", style = MaterialTheme.typography.labelLarge)
-        Row(
-          modifier = Modifier.horizontalScroll(rememberScrollState()),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          RECOMMENDED_IMAGE_GEN_MODELS.forEach { candidate ->
-            FilterChip(
-              selected = imageGenModel == candidate,
-              onClick = { imageGenModel = candidate },
-              label = { Text(candidate, style = MaterialTheme.typography.labelSmall) },
-            )
-          }
         }
-
-        HorizontalDivider()
-        Text("オフライン日本語文字起こし（Kanaria v1.0）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-        val totalMb = (kanariaModelState.totalBytes / (1024f * 1024f)).roundToInt()
-        val downloadedMb = (kanariaModelState.downloadedBytes / (1024f * 1024f)).roundToInt()
-        val installedMb = (kanariaModelState.installedBytes / (1024f * 1024f)).roundToInt()
-        Text(
-          text = "Parakeet Kanaria v1.0 (INT8) + Silero VAD ・ Apache 2.0 ・ 約${totalMb}MB ・ 音声をクラウド送信せず端末内のみで文字起こし",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        when {
-          kanariaModelState.isDownloading -> {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-              LinearProgressIndicator(
-                progress = { kanariaModelState.progressFraction },
-                modifier = Modifier.fillMaxWidth(),
+        OptionSection("画面とフォント", themePreset.displayName) {
+          Text("アプリ着せ替えテーマ", style = MaterialTheme.typography.labelLarge)
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            AppThemePreset.entries.forEach { preset ->
+              FilterChip(
+                selected = themePreset == preset,
+                onClick = { themePreset = preset },
+                label = { Text(preset.displayName, style = MaterialTheme.typography.labelSmall) },
               )
+            }
+          }
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("スマート反転をOSダークモードに連動", modifier = Modifier.weight(1f))
+            Switch(checked = syncDark, onCheckedChange = { syncDark = it })
+          }
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("コンパクト一覧表示", modifier = Modifier.weight(1f))
+            Switch(checked = settings.compactHomeListMode, onCheckedChange = { onToggleCompactMode() })
+          }
+          OutlinedButton(onClick = onImportFont, modifier = Modifier.fillMaxWidth()) {
+            Text("カスタムフォント読込 (.ttf/.otf) — ${customFonts.size}件")
+          }
+        }
+        OptionSection("ノートのロック", if (hasExistingPin) "PIN設定済み" else "PIN未設定", error = pinError) {
+          if (hasExistingPin) {
+            OutlinedTextField(
+              value = currentPin,
+              onValueChange = {
+                if (it.length <= 12 && it.all(Char::isDigit)) {
+                  currentPin = it
+                  pinError = null
+                }
+              },
+              label = { Text("現在のPIN（PIN変更・削除時に必須）") },
+              visualTransformation = PasswordVisualTransformation(),
+              singleLine = true,
+              isError = pinError != null,
+              modifier = Modifier.fillMaxWidth(),
+            )
+          }
+
+          OutlinedTextField(
+            value = newPin,
+            onValueChange = {
+              if (it.length <= 12 && it.all(Char::isDigit)) {
+                newPin = it
+                pinError = null
+              }
+            },
+            label = {
+              Text(if (hasExistingPin) "PIN変更（4〜12桁・空欄で維持）" else "新規PIN設定（4〜12桁）")
+            },
+            visualTransformation = PasswordVisualTransformation(),
+            singleLine = true,
+            isError = pinError != null,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          if (hasExistingPin) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Text("設定済みPINを削除", modifier = Modifier.weight(1f))
+              Switch(
+                checked = clearPin,
+                onCheckedChange = {
+                  clearPin = it
+                  pinError = null
+                },
+              )
+            }
+          }
+        }
+        OptionSection("ファイルと同期", "Google Drive・WebDAV・ノートパック") {
+          val isDriveLinked = settings.isGoogleDriveLinked || settings.googleDriveAccessToken.isNotBlank()
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text("Google Drive 自動連携", style = MaterialTheme.typography.labelLarge)
+              Text(
+                text = if (isDriveLinked) "連携済み（自動更新・同期/資料取込有効）" else "未連携（1タップで連携可能）",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            if (isDriveLinked) {
+              TextButton(onClick = onDisconnectDrive) { Text("解除") }
+            } else {
+              FilledTonalButton(onClick = onConnectDrive) { Text("連携する") }
+            }
+          }
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("ノート終了時にGoogle DriveへPDF自動ミラー保存", modifier = Modifier.weight(1f))
+            Switch(checked = drivePdfAutoMirror, onCheckedChange = { drivePdfAutoMirror = it })
+          }
+          FilledTonalButton(onClick = onOpenCloudSync, modifier = Modifier.fillMaxWidth()) {
+            Text("SAF (Syncthing) / WebDAV・NAS 同期設定")
+          }
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = onExportPack, modifier = Modifier.weight(1f)) {
+              Text(".mynotepack 出力", style = MaterialTheme.typography.labelSmall)
+            }
+            OutlinedButton(onClick = onImportPack, modifier = Modifier.weight(1f)) {
+              Text(".mynotepack 取込", style = MaterialTheme.typography.labelSmall)
+            }
+          }
+        }
+        OptionSection("試験日までのカウントダウン", "ホーム画面のウィジェット") {
+          OutlinedTextField(
+            value = examTitle,
+            onValueChange = { examTitle = it },
+            label = { Text("試験・資格カウントダウン名（例: 共通テスト）") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+              value = examDaysInput,
+              onValueChange = { s -> if (s.length <= 4 && s.all(Char::isDigit)) examDaysInput = s },
+              label = { Text("残り日数") },
+              singleLine = true,
+              modifier = Modifier.weight(1f),
+            )
+            FilledTonalButton(onClick = {
+              val days = examDaysInput.toLongOrNull() ?: 0L
+              val targetMs = if (days > 0L) System.currentTimeMillis() + days * 86_400_000L else 0L
+              onSaveExamCountdown(examTitle, targetMs)
+            }) { Text("ウィジェット反映") }
+          }
+        }
+        OptionSection("文字起こし", "オフライン日本語モデル") {
+          Text("オフライン日本語文字起こし（Kanaria v1.0）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+          val totalMb = (kanariaModelState.totalBytes / (1024f * 1024f)).roundToInt()
+          val downloadedMb = (kanariaModelState.downloadedBytes / (1024f * 1024f)).roundToInt()
+          val installedMb = (kanariaModelState.installedBytes / (1024f * 1024f)).roundToInt()
+          Text(
+            text = "Parakeet Kanaria v1.0 (INT8) + Silero VAD ・ Apache 2.0 ・ 約${totalMb}MB ・ 音声をクラウド送信せず端末内のみで文字起こし",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          when {
+            kanariaModelState.isDownloading -> {
+              Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LinearProgressIndicator(
+                  progress = { kanariaModelState.progressFraction },
+                  modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Text(
+                    text = "ダウンロード中: ${kanariaModelState.currentFileName} (${downloadedMb}/${totalMb} MB)",
+                    style = MaterialTheme.typography.labelSmall,
+                  )
+                  TextButton(onClick = onCancelKanaria) {
+                    Text("キャンセル")
+                  }
+                }
+              }
+            }
+            kanariaModelState.isInstalled -> {
               Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
               ) {
                 Text(
-                  text = "ダウンロード中: ${kanariaModelState.currentFileName} (${downloadedMb}/${totalMb} MB)",
-                  style = MaterialTheme.typography.labelSmall,
+                  text = "インストール済み（${installedMb} MB）・オフライン利用可能",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = onCancelKanaria) {
-                  Text("キャンセル")
+                OutlinedButton(onClick = onDeleteKanaria) {
+                  Text("削除", color = MaterialTheme.colorScheme.error)
                 }
               }
             }
-          }
-          kanariaModelState.isInstalled -> {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-              Text(
-                text = "インストール済み（${installedMb} MB）・オフライン利用可能",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.weight(1f),
-              )
-              OutlinedButton(onClick = onDeleteKanaria) {
-                Text("削除", color = MaterialTheme.colorScheme.error)
+            else -> {
+              kanariaModelState.errorMessage?.let { err ->
+                Text(err, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+              }
+              FilledTonalButton(onClick = onDownloadKanaria, modifier = Modifier.fillMaxWidth()) {
+                Text("Kanaria v1.0 モデルをダウンロード（約${totalMb} MB）")
               }
             }
           }
-          else -> {
-            kanariaModelState.errorMessage?.let { err ->
-              Text(err, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-            }
-            FilledTonalButton(onClick = onDownloadKanaria, modifier = Modifier.fillMaxWidth()) {
-              Text("Kanaria v1.0 モデルをダウンロード（約${totalMb} MB）")
-            }
-          }
-        }
 
-        HorizontalDivider()
-        val isDriveLinked = settings.isGoogleDriveLinked || settings.googleDriveAccessToken.isNotBlank()
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text("Google Drive 自動連携", style = MaterialTheme.typography.labelLarge)
-            Text(
-              text = if (isDriveLinked) "連携済み（自動更新・同期/資料取込有効）" else "未連携（1タップで連携可能）",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-          if (isDriveLinked) {
-            TextButton(onClick = onDisconnectDrive) { Text("解除") }
-          } else {
-            FilledTonalButton(onClick = onConnectDrive) { Text("連携する") }
-          }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Text("ノート終了時にGoogle DriveへPDF自動ミラー保存", modifier = Modifier.weight(1f))
-          Switch(checked = drivePdfAutoMirror, onCheckedChange = { drivePdfAutoMirror = it })
-        }
-
-        OutlinedButton(onClick = onImportFont, modifier = Modifier.fillMaxWidth()) {
-          Text("カスタムフォント読込 (.ttf/.otf) — ${customFonts.size}件")
-        }
-
-        if (hasExistingPin) {
+        OptionSection("AI設定", "Gemini・画像生成") {
           OutlinedTextField(
-            value = currentPin,
-            onValueChange = {
-              if (it.length <= 12 && it.all(Char::isDigit)) {
-                currentPin = it
-                pinError = null
-              }
-            },
-            label = { Text("現在のPIN（PIN変更・削除時に必須）") },
+            value = apiKey,
+            onValueChange = { apiKey = it.trim() },
+            label = { Text("Gemini API キー（AI機能用）") },
             visualTransformation = PasswordVisualTransformation(),
             singleLine = true,
-            isError = pinError != null,
             modifier = Modifier.fillMaxWidth(),
           )
-        }
-
-        OutlinedTextField(
-          value = newPin,
-          onValueChange = {
-            if (it.length <= 12 && it.all(Char::isDigit)) {
-              newPin = it
-              pinError = null
+          Text("Gemini モデル選択（テキスト・Vision・音声）", style = MaterialTheme.typography.labelLarge)
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            modelSuggestions.forEach { candidate ->
+              FilterChip(
+                selected = model == candidate,
+                onClick = { model = candidate },
+                label = { Text(candidate, style = MaterialTheme.typography.labelSmall) },
+              )
             }
-          },
-          label = {
-            Text(if (hasExistingPin) "PIN変更（4〜12桁・空欄で維持）" else "新規PIN設定（4〜12桁）")
-          },
-          visualTransformation = PasswordVisualTransformation(),
-          singleLine = true,
-          isError = pinError != null,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        if (hasExistingPin) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("設定済みPINを削除", modifier = Modifier.weight(1f))
-            Switch(
-              checked = clearPin,
-              onCheckedChange = {
-                clearPin = it
-                pinError = null
-              },
-            )
           }
-        }
-        pinError?.let { err ->
-          Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Text("スマート反転をOSダークモードに連動", modifier = Modifier.weight(1f))
-          Switch(checked = syncDark, onCheckedChange = { syncDark = it })
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Text("スタイラスのみで描画（指は移動専用）", modifier = Modifier.weight(1f))
-          Switch(checked = stylusOnly, onCheckedChange = { stylusOnly = it })
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Text("長押し自動図形認識 (Hold-to-Shape)", modifier = Modifier.weight(1f))
-          Switch(checked = holdToShape, onCheckedChange = { holdToShape = it })
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Text("蛍光ペン水平・垂直自動補正", modifier = Modifier.weight(1f))
-          Switch(checked = autoStraighten, onCheckedChange = { autoStraighten = it })
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Text("スクラッチアウト（塗りつぶし消去）", modifier = Modifier.weight(1f))
-          Switch(checked = scratchOut, onCheckedChange = { scratchOut = it })
-        }
-
-        Column {
-          Text("レーザーポインター残光時間: ${(laserMs / 1000f * 10).roundToInt() / 10f}秒")
-          Slider(value = laserMs, onValueChange = { laserMs = it }, valueRange = 500f..4000f)
-        }
-
-        HorizontalDivider()
-        Text("マルチクラウド同期・カスタムパック・ウィジェット目標", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Text("コンパクト一覧表示", modifier = Modifier.weight(1f))
-          Switch(checked = settings.compactHomeListMode, onCheckedChange = { onToggleCompactMode() })
-        }
-        FilledTonalButton(onClick = onOpenCloudSync, modifier = Modifier.fillMaxWidth()) {
-          Text("SAF (Syncthing) / WebDAV・NAS 同期設定")
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-          OutlinedButton(onClick = onExportPack, modifier = Modifier.weight(1f)) {
-            Text(".mynotepack 出力", style = MaterialTheme.typography.labelSmall)
-          }
-          OutlinedButton(onClick = onImportPack, modifier = Modifier.weight(1f)) {
-            Text(".mynotepack 取込", style = MaterialTheme.typography.labelSmall)
-          }
-        }
-        var examTitle by remember(settings.examCountdownTitle) { mutableStateOf(settings.examCountdownTitle) }
-        var examDaysInput by remember(settings.examCountdownDateMs) {
-          mutableStateOf(
-            if (settings.examCountdownDateMs > System.currentTimeMillis()) {
-              ((settings.examCountdownDateMs - System.currentTimeMillis()) / 86_400_000L).coerceAtLeast(1L).toString()
-            } else "",
-          )
-        }
-        OutlinedTextField(
-          value = examTitle,
-          onValueChange = { examTitle = it },
-          label = { Text("試験・資格カウントダウン名（例: 共通テスト）") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           OutlinedTextField(
-            value = examDaysInput,
-            onValueChange = { s -> if (s.length <= 4 && s.all(Char::isDigit)) examDaysInput = s },
-            label = { Text("残り日数") },
+            value = model,
+            onValueChange = { model = it.trim() },
+            label = { Text("Gemini モデル名") },
             singleLine = true,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.fillMaxWidth(),
           )
-          FilledTonalButton(onClick = {
-            val days = examDaysInput.toLongOrNull() ?: 0L
-            val targetMs = if (days > 0L) System.currentTimeMillis() + days * 86_400_000L else 0L
-            onSaveExamCountdown(examTitle, targetMs)
-          }) { Text("ウィジェット反映") }
+          OutlinedButton(
+            enabled = !isFetchingModels && apiKey.isNotBlank(),
+            onClick = { onFetchModels(apiKey) },
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            if (isFetchingModels) {
+              CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+              Spacer(Modifier.width(6.dp))
+            }
+            Text("APIから利用可能な最新モデルを取得")
+          }
+
+          Text("Nano Banana 画像生成モデル", style = MaterialTheme.typography.labelLarge)
+          Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            RECOMMENDED_IMAGE_GEN_MODELS.forEach { candidate ->
+              FilterChip(
+                selected = imageGenModel == candidate,
+                onClick = { imageGenModel = candidate },
+                label = { Text(candidate, style = MaterialTheme.typography.labelSmall) },
+              )
+            }
+          }
+
         }
       }
     },
@@ -3924,4 +3934,62 @@ private fun RenameNotebookDialog(
       TextButton(onClick = onDismiss) { Text("キャンセル") }
     },
   )
+}
+
+@Composable
+internal fun HomeActionBar(
+  showWrite: Boolean, due: Int, write: () -> Unit, pdf: () -> Unit,
+  create: () -> Unit, study: () -> Unit,
+) {
+  Surface(tonalElevation = 3.dp) {
+    Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
+      verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+      @Composable
+      fun item(label: String, image: androidx.compose.ui.graphics.vector.ImageVector,
+        primary: Boolean = false, click: () -> Unit) {
+        Surface(onClick = click, modifier = Modifier.weight(if (primary) 1.35f else 1f),
+          color = if (primary) MaterialTheme.colorScheme.primary else Color.Transparent,
+          shape = RoundedCornerShape(18.dp)) {
+          Column(Modifier.heightIn(min = 56.dp).padding(vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Icon(image, null, Modifier.size(22.dp))
+            Text(label, style = MaterialTheme.typography.labelMedium)
+          }
+        }
+      }
+      if (showWrite) item("すぐ書く", Icons.Default.Edit, true, write)
+      item("PDF読込", Icons.Default.PictureAsPdf, click = pdf)
+      item("作成", Icons.Default.Add, !showWrite, create)
+      item(if (due > 0) "復習 ${due}件" else "学習", Icons.Default.School, click = study)
+    }
+  }
+}
+@Composable
+internal fun OptionSection(
+  title: String, summary: String, error: String? = null, content: @Composable () -> Unit,
+) {
+  var expanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+  val requester = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+  LaunchedEffect(error) {
+    if (error != null) {
+      expanded = true
+      androidx.compose.runtime.withFrameNanos { }
+      requester.bringIntoView()
+    }
+  }
+  val open = expanded
+  Surface(onClick = { expanded = !open }, shape = RoundedCornerShape(14.dp),
+    color = if (open) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+    modifier = Modifier.fillMaxWidth().bringIntoViewRequester(requester)) {
+    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+      Column(Modifier.weight(1f)) {
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        Text(error ?: summary, style = MaterialTheme.typography.bodySmall,
+          color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+      Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+        contentDescription = if (open) "閉じる" else "開く")
+    }
+  }
+  if (open) content()
 }

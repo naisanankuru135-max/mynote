@@ -53,6 +53,9 @@ import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
+import com.mynote.app.ui.ActionPanel
+import com.mynote.app.ui.ActionDialog
+import com.mynote.app.ui.PanelAction
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -286,6 +289,8 @@ fun PageOverviewSheet(
 @Composable
 fun InNoteSearchSheet(
   results: List<InNoteSearchHit>,
+  pending: Boolean = false,
+  failed: Boolean = false,
   onSearch: (String) -> Unit,
   onReplaceAll: (find: String, replace: String, ignoreCase: Boolean) -> Unit,
   onJumpToPage: (Int) -> Unit,
@@ -294,61 +299,64 @@ fun InNoteSearchSheet(
   var query by remember { mutableStateOf("") }
   var replaceWith by remember { mutableStateOf("") }
   var ignoreCase by remember { mutableStateOf(true) }
-
-  ModalBottomSheet(onDismissRequest = onDismiss) {
+  var replace by remember { mutableStateOf(false) }
+  var confirm by remember { mutableStateOf(false) }
+  if (confirm) {
+    AlertDialog(onDismissRequest = { confirm = false },
+      title = { Text(if (replaceWith.isEmpty()) "一致する文字を削除しますか？" else "全ページを置換しますか？") },
+      text = { Text("テキスト・付箋・表の「${query.trim()}」を" +
+        (if (replaceWith.isEmpty()) "削除します。" else "「$replaceWith」に変更します。") +
+        "手書き・PDFのハイライト・コメント・録音は変わりません。") },
+      confirmButton = {
+        TextButton(onClick = {
+          confirm = false
+          onReplaceAll(query.trim(), replaceWith, ignoreCase)
+          onDismiss()
+        }) { Text(if (replaceWith.isEmpty()) "文字を削除" else "置換する") }
+      },
+      dismissButton = { TextButton(onClick = { confirm = false }) { Text("キャンセル") } })
+  }
+  ActionDialog(onDismiss) {
     Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 20.dp, vertical = 10.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
+      modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      Text("ノート内検索 ＆ 一括置換", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-          value = query,
-          onValueChange = {
-            query = it
-            onSearch(it)
-          },
-          label = { Text("検索ワード（手書き認識・テキスト・音声含む）") },
-          singleLine = true,
-          modifier = Modifier.weight(1f),
-        )
-        IconButton(onClick = { onSearch(query) }) {
-          Icon(Icons.Default.Search, contentDescription = "検索")
-        }
-      }
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-          value = replaceWith,
-          onValueChange = { replaceWith = it },
-          label = { Text("置換後の文字列") },
-          singleLine = true,
-          modifier = Modifier.weight(1f),
-        )
-        FilledTonalButton(
-          enabled = query.isNotBlank(),
-          onClick = { onReplaceAll(query, replaceWith, ignoreCase) },
-        ) {
-          Icon(Icons.Default.FindReplace, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.width(4.dp))
-          Text("一括置換")
-        }
-      }
       Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("置換時に大文字・小文字を区別しない", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-        Switch(checked = ignoreCase, onCheckedChange = { ignoreCase = it })
+        Text("ノート内検索", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        TextButton(onClick = { replace = !replace }) { Text(if (replace) "置換を閉じる" else "置換") }
+        IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "閉じる") }
       }
-
-      Text("一致結果: ${results.size}件", style = MaterialTheme.typography.labelLarge)
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .heightIn(max = 260.dp)
-          .verticalScroll(rememberScrollState()),
+      OutlinedTextField(
+        value = query, onValueChange = { query = it; onSearch(it) },
+        label = { Text("キーワード") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        leadingIcon = { Icon(Icons.Default.Search, null) },
+        trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = ""; onSearch("") }) {
+          Icon(Icons.Default.Close, "検索をクリア")
+        } },
+      )
+      if (replace) {
+        OutlinedTextField(value = replaceWith, onValueChange = { replaceWith = it },
+          label = { Text("置換後の文字（空欄なら削除）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text("英字の大小を区別しない", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+          Switch(checked = ignoreCase, onCheckedChange = { ignoreCase = it })
+        }
+        FilledTonalButton(enabled = !pending && !failed && query.isNotBlank() && results.isNotEmpty(),
+          onClick = { confirm = true }, modifier = Modifier.fillMaxWidth()) { Text("置換内容を確認") }
+      }
+      when {
+        query.isBlank() -> Text("手書き認識済みの文字や付箋、録音の文字起こしなどを探せます。")
+        pending -> LinearProgressIndicator(Modifier.fillMaxWidth())
+        failed -> TextButton(onClick = { onSearch(query) }) { Text("検索できませんでした。再試行") }
+        results.isEmpty() -> Text("一致する箇所がありません。短い言葉で検索してみてください。")
+        else -> Text("検索結果　${results.size}件", style = MaterialTheme.typography.labelLarge)
+      }
+      if (query.isNotBlank()) androidx.compose.foundation.lazy.LazyColumn(
+        modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
-        results.forEach { hit ->
+        items(results.size) { index ->
+          val hit = results[index]
           Surface(
             onClick = {
               onJumpToPage(hit.pageIndex)
@@ -844,8 +852,9 @@ fun InAppGoogleSearchPanel(
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun EditorMoreMenuSheet(
+internal fun EditorMoreMenuSheet(
   uiState: EditorUiState,
+  extraActions: List<com.mynote.app.ui.PanelAction>,
   onDismiss: () -> Unit,
   onSetFingerMode: (FingerTouchMode) -> Unit,
   onSetEraserMode: (EraserMode) -> Unit,
@@ -907,335 +916,336 @@ fun EditorMoreMenuSheet(
   var tagsEdit by remember(uiState.meta?.tags) { mutableStateOf(uiState.meta?.tags?.joinToString(", ").orEmpty()) }
   var applyTemplateCurrentOnly by remember { mutableStateOf(true) }
 
-  ModalBottomSheet(onDismissRequest = onDismiss) {
+  var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+  ActionDialog(onDismiss) {
+    if (section.isEmpty()) {
+      val actions = buildList {
+        fun tool(group: String, label: String, featured: Boolean = false, keywords: String = "", run: () -> Unit) {
+          add(PanelAction(group, label, keywords = keywords, featured = featured) { onDismiss(); run() })
+        }
+        fun setting(label: String, keywords: String, featured: Boolean = false) {
+          add(PanelAction("設定", label, keywords = keywords, featured = featured) { section = label })
+        }
+        tool("表示・移動", "ノート内検索・置換", true, run = onOpenSearch)
+        tool("表示・移動", "集中モード", true, "フォーカス 全画面", onToggleFocusMode)
+        addAll(extraActions)
+        setting("タイトル・タグ・用紙", "ノート名 変更 テンプレート 背景 スタンプ クリップボード スキン", true)
+        setting("ペン・指・ページ表示", "消しゴム 文字変換 スクロール レイアウト")
+        setting("ツールバー・操作設定", "位置 スタイラス 左利き 片手 ボタン 操作 HUD 環境音 アイケア", true)
+        tool("表示・移動", "注釈一覧", run = onOpenAnnotationsSidebar)
+        tool("表示・移動", "2ノート分割表示", keywords = "比較", run = onOpenSplitNotePicker)
+        tool("表示・移動", "クイックアクセス", run = onOpenQuickAccessDrawer)
+        tool("表示・移動", "拡大鏡", run = onToggleZoomBox)
+        tool("表示・移動", "90°回転", run = onRotatePage)
+        tool("編集・挿入", "画像・SVG挿入", run = onInsertImage)
+        tool("編集・挿入", "書類スキャン", run = onInsertScan)
+        tool("編集・挿入", "整列・均等配置", run = onOpenAlignSheet)
+        tool("編集・挿入", if (uiState.isRulerVisible) "定規を隠す" else "定規を表示", run = onToggleRuler)
+        tool("編集・挿入", "多角形を挿入", run = onAddPolygonTriangle)
+        tool("編集・挿入", "PDFページ抽出", run = onExtractPdfPages)
+        tool("学習・録音", "電卓", run = onOpenCalculator)
+        tool("学習・録音", "Google検索・ミニブラウザ", run = onOpenWebSearch)
+        tool("学習・録音", "音声を取り込む", keywords = "MP3", run = onImportAudio)
+        tool("学習・録音", "テープ一括開閉", run = onToggleAllTapes)
+        tool("ノート・用紙", "表紙を編集", run = onOpenCoverPage)
+        tool("共有・連携", "タイムラプス", run = onOpenTimelapse)
+        tool("共有・連携", if (isPresentationActive) "発表ミラー終了" else "外部発表ミラー", run = onTogglePresentationMirror)
+        tool("AI", "Gemini AIスタジオ", run = onOpenGeminiStudio)
+        tool("AI", "AIサイドパネル", keywords = "AI操作アシスタント", run = onOpenAiWorkspace)
+        fun hub(group: String, label: String, id: String) = tool(group, label) { onOpenV35ProHub(id) }
+        hub("学習・録音", "関数グラフ", "graph")
+        hub("編集・挿入", "PDFフォーム・署名", "form_sig")
+        hub("ノート・用紙", "バージョン履歴", "snapshots")
+        hub("学習・録音", "全ノート検索・LaTeX", "ask_latex")
+        hub("編集・挿入", "内部リンク", "links")
+        hub("学習・録音", "動画講義学習", "video")
+        hub("学習・録音", if (uiState.inkReplayActive) "インク再生停止" else "筆順インク再生", "ink_replay")
+        hub("共有・連携", "カレンダー連携", "calendar")
+        hub("AI", "AIスタジオ・プロ書出し", "pro_studio")
+        hub("編集・挿入", "カスタムブラシ", "brush_studio")
+        hub("編集・挿入", "CAD実寸縮尺", "cad_scale")
+        hub("学習・録音", "STEM数式・化学・単位", "stem_solver")
+        hub("編集・挿入", "図解清書・PPTX図形", "diagram_pptx")
+        hub("共有・連携", "A4タイルPDF・Anki(.apkg)", "tile_anki")
+        hub("共有・連携", "共同編集・ミラー・PC連携", "collab_mirror")
+        hub("学習・録音", "Wikipedia事典", "wikipedia")
+        hub("表示・移動", if (uiState.settings.einkModeEnabled) "E-Inkモード解除" else "E-Ink高コントラスト", "eink_toggle")
+      }
+      ActionPanel("機能と設定", "録音、定規、PDFなど", actions, onDismiss)
+      return@ActionDialog
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+      IconButton(onClick = { section = "" }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "機能一覧へ") }
+      Text(section, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+      TextButton(onClick = onDismiss) { Text("閉じる") }
+    }
     Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .verticalScroll(rememberScrollState())
-        .padding(horizontal = 20.dp, vertical = 8.dp),
+      modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Text("詳細機能・カスタマイズ", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      if (section == "ペン・指・ページ表示") {
 
-      // Quick Actions Row
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalButton(onClick = { onDismiss(); onOpenGeminiStudio() }) { Text("Gemini AIスタジオ") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenAiWorkspace() }) { Text("4タブAIサイドパネル") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenAnnotationsSidebar() }) { Text("注釈一覧") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenCalculator() }) { Text("フローティング電卓") }
-        FilledTonalButton(onClick = { onDismiss(); onToggleFocusMode() }) { Text(if (uiState.isFocusMode) "フォーカス解除" else "集中フォーカス") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenQuickAccessDrawer() }) { Text("Quick Access") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenAlignSheet() }) { Text("整列・均等配置") }
-        FilledTonalButton(onClick = { onDismiss(); onExtractPdfPages() }) { Text("PDFページ抽出") }
-        FilledTonalButton(onClick = { onDismiss(); onInsertImage() }) { Text("画像・SVG挿入") }
-        FilledTonalButton(onClick = { onDismiss(); onInsertScan() }) { Text("書類スキャン") }
-        FilledTonalButton(onClick = { onDismiss(); onImportAudio() }) { Text("外部音声(MP3)読込") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenSearch() }) { Text("検索＆置換") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenWebSearch() }) { Text("Google検索") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenSplitNotePicker() }) { Text("2ノート分割表示") }
-        FilledTonalButton(onClick = { onDismiss(); onToggleZoomBox() }) { Text("拡大鏡ウィンドウ") }
-        FilledTonalButton(onClick = { onDismiss(); onToggleRuler() }) { Text(if (uiState.isRulerVisible) "定規を隠す" else "定規を表示") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenTimelapse() }) { Text("タイムラプス") }
-        FilledTonalButton(onClick = { onDismiss(); onRotatePage() }) { Text("90°回転") }
-        FilledTonalButton(onClick = { onDismiss(); onToggleAllTapes() }) { Text("テープ一括開閉") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenCoverPage() }) { Text("0P表紙デコ") }
-        FilledTonalButton(onClick = { onDismiss(); onTogglePresentationMirror() }) {
-          Text(if (isPresentationActive) "発表ミラー終了" else "外部発表ミラー")
-        }
-        OutlinedButton(onClick = { onDismiss(); onAddPolygonTriangle() }) { Text("自由多角形挿入") }
-      }
-
-      HorizontalDivider()
-      Text("v3.5 Pro ツール＆連携", style = MaterialTheme.typography.labelLarge)
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("graph") }) { Text("関数グラフ") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("form_sig") }) { Text("PDFフォーム・署名") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("snapshots") }) { Text("バージョン履歴") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("ask_latex") }) { Text("全ノート検索・LaTeX") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("links") }) { Text("内部リンク") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("video") }) { Text("動画講義学習") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("ink_replay") }) {
-          Text(if (uiState.inkReplayActive) "インク再生停止" else "筆順インク再生")
-        }
-        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("calendar") }) { Text("カレンダー連携") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("pro_studio") }) { Text("AIスタジオ・プロ書出し") }
-      }
-
-      HorizontalDivider()
-      Text("v4.0 次世代プロツール", style = MaterialTheme.typography.labelLarge)
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("brush_studio") }) { Text("カスタムブラシスタジオ") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("cad_scale") }) { Text("CAD実寸縮尺") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("stem_solver") }) { Text("STEM数式・化学・単位") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("diagram_pptx") }) { Text("図解清書＆PPTX図形") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("tile_anki") }) { Text("A4タイルPDF・Anki(.apkg)") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("collab_mirror") }) { Text("共同編集・ミラー・PC連携") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("wikipedia") }) { Text("Wikipedia 事典") }
-        FilledTonalButton(onClick = { onDismiss(); onOpenV35ProHub("eink_toggle") }) {
-          Text(if (uiState.settings.einkModeEnabled) "E-Inkモード解除" else "E-Ink高コントラスト")
-        }
-      }
-
-      HorizontalDivider()
-
-      // Stylus / Finger Touch Mode & Dedicated Text-Conversion Pen & Eraser Mode
-      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("文字変換ペン（書いて1秒で活字化）", modifier = Modifier.weight(1f))
-        Switch(checked = uiState.isConvertToTextPenActive, onCheckedChange = { onToggleConvertPen() })
-      }
-
-      Text("指タッチの動作（スタイラスと分離）", style = MaterialTheme.typography.labelLarge)
-      Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        FingerTouchMode.entries.forEach { m ->
-          FilterChip(
-            selected = uiState.settings.fingerTouchMode == m,
-            onClick = { onSetFingerMode(m) },
-            label = { Text(m.displayName) },
-          )
-        }
-      }
-
-      Text("消しゴムモード", style = MaterialTheme.typography.labelLarge)
-      Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        EraserMode.entries.forEach { em ->
-          FilterChip(
-            selected = uiState.eraserMode == em,
-            onClick = { onSetEraserMode(em) },
-            label = { Text(em.displayName) },
-          )
-        }
-      }
-
-      Text("スクロール＆ページ表示レイアウト", style = MaterialTheme.typography.labelLarge)
-      Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        PageLayoutMode.entries.forEach { lm ->
-          FilterChip(
-            selected = uiState.pageLayoutMode == lm,
-            onClick = { onSetPageLayout(lm) },
-            label = { Text(lm.displayName) },
-          )
-        }
-      }
-
-      HorizontalDivider()
-
-      // Toolbar Customization
-      Text("ツールバー設定", style = MaterialTheme.typography.labelLarge)
-      Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        ToolbarPosition.entries.forEach { pos ->
-          FilterChip(
-            selected = uiState.settings.toolbarPosition == pos,
-            onClick = { onSetToolbarPosition(pos) },
-            label = { Text(pos.displayName) },
-          )
-        }
-      }
-      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("ツール名ラベルを表示", modifier = Modifier.weight(1f))
-        Switch(checked = uiState.settings.showToolLabels, onCheckedChange = { onToggleToolLabels() })
-      }
-      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("片手用フローティングミニバー", modifier = Modifier.weight(1f))
-        Switch(checked = uiState.settings.oneHandedFloatingBar, onCheckedChange = { onToggleOneHandedBar() })
-      }
-      if (uiState.settings.oneHandedFloatingBar) {
+        // Stylus / Finger Touch Mode & Dedicated Text-Conversion Pen & Eraser Mode
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-          Text("片手ミニバーを右側に配置", modifier = Modifier.weight(1f))
-          Switch(checked = uiState.settings.oneHandedBarOnRight, onCheckedChange = { onToggleOneHandedBarOnRight() })
+          Text("文字変換ペン（書いて1秒で活字化）", modifier = Modifier.weight(1f))
+          Switch(checked = uiState.isConvertToTextPenActive, onCheckedChange = { onToggleConvertPen() })
         }
-      }
-      Text(
-        "現在の向き (${if (isLandscape) "横向き" else "縦向き"}) 専用ツールバー位置記憶",
-        style = MaterialTheme.typography.labelLarge,
-      )
-      val orientationPos = if (isLandscape) uiState.settings.landscapeToolbarPosition else uiState.settings.portraitToolbarPosition
-      Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        ToolbarPosition.entries.forEach { pos ->
-          FilterChip(
-            selected = orientationPos == pos,
-            onClick = { onSetOrientationToolbarPosition(pos) },
-            label = { Text(pos.displayName) },
-          )
+
+        Text("指タッチの動作（スタイラスと分離）", style = MaterialTheme.typography.labelLarge)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          FingerTouchMode.entries.forEach { m ->
+            FilterChip(
+              selected = uiState.settings.fingerTouchMode == m,
+              onClick = { onSetFingerMode(m) },
+              label = { Text(m.displayName) },
+            )
+          }
         }
-      }
 
-      HorizontalDivider()
-
-      // Stylus / Scribble / Canvas Accessibility & Display (C-11, C-12, C-16, C-17, C-21, C-22, R2-06, N-05)
-      Text("スタイラス・操作・HUD カスタマイズ", style = MaterialTheme.typography.labelLarge)
-      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("左利きモード（左端拡大オフセット保護）", modifier = Modifier.weight(1f))
-        Switch(checked = uiState.settings.leftHandedMode, onCheckedChange = { onToggleLeftHandedMode() })
-      }
-      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("ダークUIでも白紙キャンバスを維持", modifier = Modifier.weight(1f))
-        Switch(checked = uiState.settings.keepPaperWhiteInDarkMode, onCheckedChange = { onToggleKeepPaperWhiteInDarkMode() })
-      }
-      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("ページ番号 HUD を表示", modifier = Modifier.weight(1f))
-        Switch(checked = uiState.settings.showPageNumberHud, onCheckedChange = { onToggleShowPageNumberHud() })
-      }
-      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("ズーム/操作クイック HUD を表示", modifier = Modifier.weight(1f))
-        Switch(checked = uiState.settings.showQuickHud, onCheckedChange = { onToggleShowQuickHud() })
-      }
-      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("画面端「前へ/次へ」ページ送りボタンを表示", modifier = Modifier.weight(1f))
-        Switch(checked = uiState.settings.showPersistentPageNavButtons, onCheckedChange = { onTogglePersistentPageNavButtons() })
-      }
-
-      Text("塗りつぶし消しゴム感度: ${(uiState.settings.scribbleEraseSensitivity * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
-      Slider(
-        value = uiState.settings.scribbleEraseSensitivity,
-        onValueChange = onSetScribbleSensitivity,
-        valueRange = 0.1f..1f,
-      )
-      Text("アイケア温色フィルタ強度: ${(uiState.settings.eyeCareStrength * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
-      Slider(
-        value = uiState.settings.eyeCareStrength,
-        onValueChange = onSetEyeCareStrength,
-        valueRange = 0.05f..0.55f,
-      )
-      Text("環境音ボリューム: ${(uiState.settings.ambientSoundVolume * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
-      Slider(
-        value = uiState.settings.ambientSoundVolume,
-        onValueChange = onSetAmbientVolume,
-        valueRange = 0.05f..1f,
-      )
-
-      Text("スタイラス第1ボタン割当", style = MaterialTheme.typography.labelMedium)
-      Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        StylusButtonAction.entries.forEach { act ->
-          FilterChip(
-            selected = uiState.settings.stylusPrimaryButtonAction == act,
-            onClick = { onSetStylusPrimaryAction(act) },
-            label = { Text(act.displayName) },
-          )
+        Text("消しゴムモード", style = MaterialTheme.typography.labelLarge)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          EraserMode.entries.forEach { em ->
+            FilterChip(
+              selected = uiState.eraserMode == em,
+              onClick = { onSetEraserMode(em) },
+              label = { Text(em.displayName) },
+            )
+          }
         }
-      }
-      Text("スタイラス第2ボタン割当", style = MaterialTheme.typography.labelMedium)
-      Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        StylusButtonAction.entries.forEach { act ->
-          FilterChip(
-            selected = uiState.settings.stylusSecondaryButtonAction == act,
-            onClick = { onSetStylusSecondaryAction(act) },
-            label = { Text(act.displayName) },
-          )
-        }
-      }
-      Text("「ペン」ボタンを2回タップしたとき", style = MaterialTheme.typography.labelMedium)
-      Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        StylusButtonAction.entries.forEach { act ->
-          FilterChip(
-            selected = uiState.settings.stylusDoubleTapAction == act,
-            onClick = { onSetStylusDoubleTapAction(act) },
-            label = { Text(act.displayName) },
-          )
-        }
-      }
 
-      HorizontalDivider()
-
-      // Title, Tags & Paper Template/Style
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(value = titleEdit, onValueChange = { titleEdit = it }, label = { Text("ノートタイトル") }, singleLine = true, modifier = Modifier.weight(1f))
-        TextButton(onClick = { onEditTitle(titleEdit) }) { Text("変更") }
-      }
-      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(value = tagsEdit, onValueChange = { tagsEdit = it }, label = { Text("タグ（カンマ区切り）") }, singleLine = true, modifier = Modifier.weight(1f))
-        TextButton(onClick = { onEditTags(tagsEdit) }) { Text("反映") }
-      }
-
-      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-          text = if (applyTemplateCurrentOnly) "テンプレート変更対象：このページのみ" else "テンプレート変更対象：ノートの標準",
-          style = MaterialTheme.typography.labelLarge,
-          modifier = Modifier.weight(1f),
-        )
-        Switch(checked = applyTemplateCurrentOnly, onCheckedChange = { applyTemplateCurrentOnly = it })
-      }
-      Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        PaperTemplate.entries.forEach { t ->
-          val currentT = uiState.currentPage?.templateOverride ?: uiState.meta?.template
-          FilterChip(
-            selected = currentT == t,
-            onClick = {
-              if (applyTemplateCurrentOnly) onSetTemplateCurrentOnly(t) else onSetTemplateDefault(t)
-            },
-            label = { Text(t.displayName) },
-          )
+        Text("スクロール＆ページ表示レイアウト", style = MaterialTheme.typography.labelLarge)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          PageLayoutMode.entries.forEach { lm ->
+            FilterChip(
+              selected = uiState.pageLayoutMode == lm,
+              onClick = { onSetPageLayout(lm) },
+              label = { Text(lm.displayName) },
+            )
+          }
         }
-      }
-      Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        val currentBg = uiState.currentPage?.backgroundColorHex ?: uiState.meta?.paperBackgroundColorHex ?: PAPER_BG_COLOR_PRESETS.first()
-        PaperTexture.entries.forEach { tex ->
-          FilterChip(
-            selected = (uiState.currentPage?.paperTexture ?: uiState.meta?.paperTexture) == tex,
-            onClick = { onSetPaperStyle(tex, currentBg) },
-            label = { Text(tex.displayName) },
-          )
-        }
-      }
 
-      Text("ツールバースキン", style = MaterialTheme.typography.labelLarge)
-      Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        ToolbarSkin.entries.forEach { skin ->
-          FilterChip(
-            selected = uiState.settings.toolbarSkin == skin,
-            onClick = { onSetToolbarSkin(skin) },
-            label = { Text(skin.displayName) },
-          )
-        }
-      }
-
-      if (uiState.customStamps.isNotEmpty()) {
         HorizontalDivider()
-        val recentStamps = uiState.customStamps.filter { it.lastUsedAtMs > 0L }.sortedByDescending { it.lastUsedAtMs }
-        if (recentStamps.isNotEmpty()) {
-          Text("最近使ったスタンプ (${recentStamps.size})", style = MaterialTheme.typography.labelLarge)
+
+      } else if (section == "ツールバー・操作設定") {
+        // Toolbar Customization
+        Text("ツールバー設定", style = MaterialTheme.typography.labelLarge)
+        Row(
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          ToolbarPosition.entries.forEach { pos ->
+            FilterChip(
+              selected = uiState.settings.toolbarPosition == pos,
+              onClick = { onSetToolbarPosition(pos) },
+              label = { Text(pos.displayName) },
+            )
+          }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          Text("ツール名ラベルを表示", modifier = Modifier.weight(1f))
+          Switch(checked = uiState.settings.showToolLabels, onCheckedChange = { onToggleToolLabels() })
+        }
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          Text("片手用フローティングミニバー", modifier = Modifier.weight(1f))
+          Switch(checked = uiState.settings.oneHandedFloatingBar, onCheckedChange = { onToggleOneHandedBar() })
+        }
+        if (uiState.settings.oneHandedFloatingBar) {
+          Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("片手ミニバーを右側に配置", modifier = Modifier.weight(1f))
+            Switch(checked = uiState.settings.oneHandedBarOnRight, onCheckedChange = { onToggleOneHandedBarOnRight() })
+          }
+        }
+        Text(
+          "現在の向き (${if (isLandscape) "横向き" else "縦向き"}) 専用ツールバー位置記憶",
+          style = MaterialTheme.typography.labelLarge,
+        )
+        val orientationPos = if (isLandscape) uiState.settings.landscapeToolbarPosition else uiState.settings.portraitToolbarPosition
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          ToolbarPosition.entries.forEach { pos ->
+            FilterChip(
+              selected = orientationPos == pos,
+              onClick = { onSetOrientationToolbarPosition(pos) },
+              label = { Text(pos.displayName) },
+            )
+          }
+        }
+
+        HorizontalDivider()
+
+        // Stylus / Scribble / Canvas Accessibility & Display (C-11, C-12, C-16, C-17, C-21, C-22, R2-06, N-05)
+        Text("スタイラス・操作・HUD カスタマイズ", style = MaterialTheme.typography.labelLarge)
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          Text("左利きモード（左端拡大オフセット保護）", modifier = Modifier.weight(1f))
+          Switch(checked = uiState.settings.leftHandedMode, onCheckedChange = { onToggleLeftHandedMode() })
+        }
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          Text("ダークUIでも白紙キャンバスを維持", modifier = Modifier.weight(1f))
+          Switch(checked = uiState.settings.keepPaperWhiteInDarkMode, onCheckedChange = { onToggleKeepPaperWhiteInDarkMode() })
+        }
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          Text("ページ番号 HUD を表示", modifier = Modifier.weight(1f))
+          Switch(checked = uiState.settings.showPageNumberHud, onCheckedChange = { onToggleShowPageNumberHud() })
+        }
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          Text("ズーム/操作クイック HUD を表示", modifier = Modifier.weight(1f))
+          Switch(checked = uiState.settings.showQuickHud, onCheckedChange = { onToggleShowQuickHud() })
+        }
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          Text("画面端「前へ/次へ」ページ送りボタンを表示", modifier = Modifier.weight(1f))
+          Switch(checked = uiState.settings.showPersistentPageNavButtons, onCheckedChange = { onTogglePersistentPageNavButtons() })
+        }
+
+        Text("塗りつぶし消しゴム感度: ${(uiState.settings.scribbleEraseSensitivity * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
+        Slider(
+          value = uiState.settings.scribbleEraseSensitivity,
+          onValueChange = onSetScribbleSensitivity,
+          valueRange = 0.1f..1f,
+        )
+        Text("アイケア温色フィルタ強度: ${(uiState.settings.eyeCareStrength * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
+        Slider(
+          value = uiState.settings.eyeCareStrength,
+          onValueChange = onSetEyeCareStrength,
+          valueRange = 0.05f..0.55f,
+        )
+        Text("環境音ボリューム: ${(uiState.settings.ambientSoundVolume * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)
+        Slider(
+          value = uiState.settings.ambientSoundVolume,
+          onValueChange = onSetAmbientVolume,
+          valueRange = 0.05f..1f,
+        )
+
+        Text("スタイラス第1ボタン割当", style = MaterialTheme.typography.labelMedium)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          StylusButtonAction.entries.forEach { act ->
+            FilterChip(
+              selected = uiState.settings.stylusPrimaryButtonAction == act,
+              onClick = { onSetStylusPrimaryAction(act) },
+              label = { Text(act.displayName) },
+            )
+          }
+        }
+        Text("スタイラス第2ボタン割当", style = MaterialTheme.typography.labelMedium)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          StylusButtonAction.entries.forEach { act ->
+            FilterChip(
+              selected = uiState.settings.stylusSecondaryButtonAction == act,
+              onClick = { onSetStylusSecondaryAction(act) },
+              label = { Text(act.displayName) },
+            )
+          }
+        }
+        Text("「ペン」ボタンを2回タップしたとき", style = MaterialTheme.typography.labelMedium)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          StylusButtonAction.entries.forEach { act ->
+            FilterChip(
+              selected = uiState.settings.stylusDoubleTapAction == act,
+              onClick = { onSetStylusDoubleTapAction(act) },
+              label = { Text(act.displayName) },
+            )
+          }
+        }
+
+        HorizontalDivider()
+
+      } else {
+        // Title, Tags & Paper Template/Style
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(value = titleEdit, onValueChange = { titleEdit = it }, label = { Text("ノートタイトル") }, singleLine = true, modifier = Modifier.weight(1f))
+          TextButton(onClick = { onEditTitle(titleEdit) }) { Text("変更") }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(value = tagsEdit, onValueChange = { tagsEdit = it }, label = { Text("タグ（カンマ区切り）") }, singleLine = true, modifier = Modifier.weight(1f))
+          TextButton(onClick = { onEditTags(tagsEdit) }) { Text("反映") }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          Text(
+            text = if (applyTemplateCurrentOnly) "テンプレート変更対象：このページのみ" else "テンプレート変更対象：ノートの標準",
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.weight(1f),
+          )
+          Switch(checked = applyTemplateCurrentOnly, onCheckedChange = { applyTemplateCurrentOnly = it })
+        }
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          PaperTemplate.entries.forEach { t ->
+            val currentT = uiState.currentPage?.templateOverride ?: uiState.meta?.template
+            FilterChip(
+              selected = currentT == t,
+              onClick = {
+                if (applyTemplateCurrentOnly) onSetTemplateCurrentOnly(t) else onSetTemplateDefault(t)
+              },
+              label = { Text(t.displayName) },
+            )
+          }
+        }
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          val currentBg = uiState.currentPage?.backgroundColorHex ?: uiState.meta?.paperBackgroundColorHex ?: PAPER_BG_COLOR_PRESETS.first()
+          PaperTexture.entries.forEach { tex ->
+            FilterChip(
+              selected = (uiState.currentPage?.paperTexture ?: uiState.meta?.paperTexture) == tex,
+              onClick = { onSetPaperStyle(tex, currentBg) },
+              label = { Text(tex.displayName) },
+            )
+          }
+        }
+
+        Text("ツールバースキン", style = MaterialTheme.typography.labelLarge)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          ToolbarSkin.entries.forEach { skin ->
+            FilterChip(
+              selected = uiState.settings.toolbarSkin == skin,
+              onClick = { onSetToolbarSkin(skin) },
+              label = { Text(skin.displayName) },
+            )
+          }
+        }
+
+        if (uiState.customStamps.isNotEmpty()) {
+          HorizontalDivider()
+          val recentStamps = uiState.customStamps.filter { it.lastUsedAtMs > 0L }.sortedByDescending { it.lastUsedAtMs }
+          if (recentStamps.isNotEmpty()) {
+            Text("最近使ったスタンプ (${recentStamps.size})", style = MaterialTheme.typography.labelLarge)
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+              recentStamps.take(8).forEach { st ->
+                FilledTonalButton(onClick = { onDismiss(); onInsertStamp(st) }) {
+                  Text(if (st.vectorStrokes.isNotEmpty()) "${st.name} [編集可]" else st.name)
+                }
+              }
+            }
+          }
+          Text("マイ図形スタンプ (${uiState.customStamps.size})", style = MaterialTheme.typography.labelLarge)
           Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            recentStamps.take(8).forEach { st ->
+            uiState.customStamps.forEach { st ->
               FilledTonalButton(onClick = { onDismiss(); onInsertStamp(st) }) {
                 Text(if (st.vectorStrokes.isNotEmpty()) "${st.name} [編集可]" else st.name)
               }
             }
           }
         }
-        Text("マイ図形スタンプ (${uiState.customStamps.size})", style = MaterialTheme.typography.labelLarge)
-        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          uiState.customStamps.forEach { st ->
-            FilledTonalButton(onClick = { onDismiss(); onInsertStamp(st) }) {
-              Text(if (st.vectorStrokes.isNotEmpty()) "${st.name} [編集可]" else st.name)
+
+        if (uiState.customTemplates.isNotEmpty()) {
+          Text("保存済みAI用紙テンプレート", style = MaterialTheme.typography.labelLarge)
+          Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            uiState.customTemplates.forEach { tmpl ->
+              OutlinedButton(onClick = { onDismiss(); onApplyCustomTemplate(tmpl) }) { Text(tmpl.name) }
             }
           }
         }
-      }
 
-      if (uiState.customTemplates.isNotEmpty()) {
-        Text("保存済みAI用紙テンプレート", style = MaterialTheme.typography.labelLarge)
-        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          uiState.customTemplates.forEach { tmpl ->
-            OutlinedButton(onClick = { onDismiss(); onApplyCustomTemplate(tmpl) }) { Text(tmpl.name) }
-          }
-        }
-      }
-
-      if (uiState.clipboardHistory.isNotEmpty()) {
-        HorizontalDivider()
-        Text("クリップボード履歴（タップで貼付）", style = MaterialTheme.typography.labelLarge)
-        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          uiState.clipboardHistory.take(8).forEach { entry ->
-            OutlinedButton(onClick = { onDismiss(); onPasteClipboard(entry) }) {
-              Text(entry.text.take(18), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (uiState.clipboardHistory.isNotEmpty()) {
+          HorizontalDivider()
+          Text("クリップボード履歴（タップで貼付）", style = MaterialTheme.typography.labelLarge)
+          Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            uiState.clipboardHistory.take(8).forEach { entry ->
+              OutlinedButton(onClick = { onDismiss(); onPasteClipboard(entry) }) {
+                Text(entry.text.take(18), maxLines = 1, overflow = TextOverflow.Ellipsis)
+              }
             }
           }
         }
-      }
 
+      }
       Spacer(Modifier.height(16.dp))
     }
   }

@@ -155,6 +155,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
@@ -269,6 +270,8 @@ data class EditorUiState(
   val clipboardHistory: List<ClipboardEntry> = emptyList(),
   val availableFonts: List<String> = emptyList(),
   val searchResults: List<InNoteSearchHit> = emptyList(),
+  val noteSearchPending: Boolean = false,
+  val noteSearchFailed: Boolean = false,
   val webSearchInitialQuery: String? = null,
   val aiBusy: Boolean = false,
   val aiResponseText: String? = null,
@@ -5228,45 +5231,48 @@ class EditorViewModel(
 
   // --- In-Note Search & Replace (Spec Item 13) ---
 
+  private var noteSearchJob: Job? = null
+
   fun searchInNotebook(query: String) {
+    noteSearchJob?.cancel()
     val clean = query.trim()
-    if (clean.isEmpty()) {
-      _uiState.update { it.copy(searchResults = emptyList()) }
-      return
-    }
-    val state = _uiState.value
-    viewModelScope.launch {
-      val hits = withContext(Dispatchers.IO) {
-        val out = mutableListOf<InNoteSearchHit>()
-        state.pages.forEachIndexed { idx, p ->
-          val objs = if (idx == state.currentPageIndex) state.pageObjects else repository.loadPageObjects(notebookId, p.id)
-          objs.textBoxes.forEach { tb ->
-            if (tb.text.contains(clean, ignoreCase = true)) {
-              out.add(InNoteSearchHit(idx, "テキスト", tb.text.take(60)))
+    _uiState.update { it.copy(searchResults = emptyList(), noteSearchPending = clean.isNotEmpty(), noteSearchFailed = false) }
+    if (clean.isEmpty()) return
+    noteSearchJob = viewModelScope.launch {
+      kotlinx.coroutines.delay(180)
+      val state = _uiState.value
+      try {
+        val hits = withContext(Dispatchers.IO) {
+          val out = mutableListOf<InNoteSearchHit>()
+          fun match(index: Int, source: String, text: String) {
+            val snippet = matchingExcerpt(text, clean) ?: return
+            out.add(InNoteSearchHit(index, source, snippet))
+          }
+          state.pages.forEachIndexed { idx, p ->
+            ensureActive()
+            val objs = if (idx == state.currentPageIndex) state.pageObjects
+              else state.stripPageObjects[p.id] ?: repository.loadPageObjects(notebookId, p.id)
+            objs.textBoxes.forEach { match(idx, "テキスト", it.text) }
+            objs.stickyNotes.forEach { match(idx, "付箋", it.title + " " + it.body) }
+            objs.tables.forEach { table ->
+              table.cells.firstOrNull { it.contains(clean, ignoreCase = true) }?.let { match(idx, "表", it) }
             }
+            objs.pdfHighlights.forEach { match(idx, "PDFのハイライト", it.extractedText) }
+            objs.comments.forEach { match(idx, "コメント", it.body) }
+            match(idx, "手書き", p.recognizedHandwritingText)
           }
-          objs.stickyNotes.forEach { sn ->
-            if (sn.title.contains(clean, ignoreCase = true) || sn.body.contains(clean, ignoreCase = true)) {
-              out.add(InNoteSearchHit(idx, "付箋: ${sn.title}", sn.body.ifBlank { sn.title }.take(60)))
-            }
+          if (state.pages.isNotEmpty()) state.audioClips.forEach { clip ->
+            match(clip.pageIndex.coerceIn(0, state.pages.lastIndex), "録音・${clip.title}", clip.transcript)
           }
-          objs.tables.forEach { tbl ->
-            tbl.cells.firstOrNull { it.contains(clean, ignoreCase = true) }?.let { match ->
-              out.add(InNoteSearchHit(idx, "表セル", match.take(60)))
-            }
-          }
-          if (p.recognizedHandwritingText.contains(clean, ignoreCase = true)) {
-            out.add(InNoteSearchHit(idx, "手書き認識インデックス", p.recognizedHandwritingText.take(60)))
-          }
+          out
         }
-        state.audioClips.forEach { clip ->
-          if (clip.transcript.contains(clean, ignoreCase = true)) {
-            out.add(InNoteSearchHit(clip.pageIndex.coerceIn(0, state.pages.lastIndex), "音声文字起こし: ${clip.title}", clip.transcript.take(60)))
-          }
-        }
-        out
+        _uiState.update { it.copy(searchResults = hits, noteSearchPending = false) }
+      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        ensureActive()
+        _uiState.update { it.copy(noteSearchPending = false, noteSearchFailed = true) }
       }
-      _uiState.update { it.copy(searchResults = hits) }
     }
   }
 
@@ -5325,8 +5331,7 @@ class EditorViewModel(
       if (currentPageUpdated) {
         pushCurrentPageSnapshot()
       }
-      searchInNotebook(replaceText)
-      _uiState.update { it.copy(statusMessage = "${replacedCount}箇所を置換しました") }
+      _uiState.update { it.copy(statusMessage = if (replacedCount == 0) "置換できるテキストはありませんでした" else "${replacedCount}件のテキストを変更しました") }
     }
   }
 
@@ -8145,7 +8150,7 @@ class EditorViewModel(
       val next = !it.isFocusMode
       it.copy(
         isFocusMode = next,
-        statusMessage = if (next) "集中フォーカスモードON（4本指タップで復帰）" else "集中フォーカスモード解除",
+        statusMessage = if (next) "集中モードです。戻るボタンでも終了できます" else "集中モードを終了しました",
       )
     }
   }
@@ -9463,4 +9468,14 @@ class EditorViewModel(
     override fun <T : ViewModel> create(modelClass: Class<T>): T =
       EditorViewModel(application, repository, notebookId, initialPageIndex, isSystemDark) as T
   }
+}
+
+internal fun matchingExcerpt(text: String, query: String): String? {
+  if (query.isBlank()) return null
+  val offset = text.indexOf(query, ignoreCase = true)
+  if (offset < 0) return null
+  val from = (offset - 16).coerceAtLeast(0)
+  val to = (offset + query.length + 38).coerceAtMost(text.length)
+  return (if (from > 0) "…" else "") + text.substring(from, to).replace('\n', ' ') +
+    (if (to < text.length) "…" else "")
 }
