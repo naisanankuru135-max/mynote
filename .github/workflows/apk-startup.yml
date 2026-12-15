@@ -36,10 +36,20 @@ jobs:
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           image="system-images;android-$API;google_apis;x86_64"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" "platform-tools" "$image"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n startup -k "$image" --force
+          if [[ ! -f "$ANDROID_AVD_HOME/startup.ini" ]]; then
+            avd_ini=$(find "$HOME" -name startup.ini -print -quit)
+            test -n "$avd_ini"
+            export ANDROID_AVD_HOME="$(dirname "$avd_ini")"
+          fi
+          "$ANDROID_HOME/emulator/emulator" -list-avds
           "$ANDROID_HOME/emulator/emulator" -avd startup -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader_indirect -memory 3072 > emulator.log 2>&1 &
-          for i in {1..120}; do
-            if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then exit 0; fi
+          pid=$!
+          for i in {1..100}; do
+            kill -0 "$pid" || break
+            if [[ "$(timeout 6 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then exit 0; fi
             sleep 3
           done
           tail -50 emulator.log
@@ -63,4 +73,4 @@ jobs:
         if: failure()
         run: |
           tail -20 emulator.log || true
-          adb logcat -d -t 5000 | grep -E 'AndroidRuntime|FATAL|com.mynote.app|Fatal signal' | tail -90 || true
+          timeout 10 adb logcat -d -t 5000 | grep -E 'AndroidRuntime|FATAL|com.mynote.app|Fatal signal' | tail -90 || true
