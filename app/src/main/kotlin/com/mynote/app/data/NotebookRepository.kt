@@ -237,6 +237,7 @@ interface NotebookRepository {
   suspend fun mergeBackupOrBundleZip(inputStream: InputStream): BackupMergeReport = BackupMergeReport()
   suspend fun hasSyncableContent(): Boolean = false
   suspend fun toggleFolderLock(folderId: String) {}
+  suspend fun reorderFolders(ids: List<String>) {}
   suspend fun moveFolderOrder(folderId: String, moveUp: Boolean) {}
   suspend fun markNotebookDriveSynced(notebookId: String, syncedAtMs: Long = System.currentTimeMillis()) {}
   suspend fun saveWebDavPassword(password: String) {}
@@ -2460,6 +2461,21 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       }
     }
     _folders.value = updated
+  }
+
+  override suspend fun reorderFolders(ids: List<String>) = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      ensureRoot()
+      val all = readFoldersLocked().sortedBy { it.sortOrder }
+      val lookup = all.associateBy { it.id }
+      val requested = ids.distinct().mapNotNull { lookup[it] }
+      if (requested.map { it.parentId }.distinct().size > 1) return@withLock
+      val changed = requested.mapTo(hashSetOf()) { it.id }
+      val order = requested.iterator()
+      val next = all.mapIndexed { i, f -> (if (f.id in changed) order.next() else f).copy(sortOrder = i) }
+      writeFoldersLocked(next)
+      _folders.value = next
+    }
   }
 
   override suspend fun moveFolderOrder(folderId: String, moveUp: Boolean) {

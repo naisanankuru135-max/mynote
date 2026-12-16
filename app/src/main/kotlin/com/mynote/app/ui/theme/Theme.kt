@@ -3,6 +3,9 @@ package com.mynote.app.ui.theme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -12,6 +15,10 @@ import com.mynote.app.data.AppThemePreset
 private fun lightSchemeFor(preset: AppThemePreset): ColorScheme = when (preset) {
   AppThemePreset.TEAL -> lightColorScheme(
     primary = Color(0xFF0F766E),
+    background = Color(0xFFF5F8F7), surface = Color(0xFFFCFEFD),
+    onBackground = Color(0xFF182C30), onSurface = Color(0xFF182C30),
+    surfaceContainerLow = Color(0xFFF1F6F5), surfaceContainer = Color(0xFFECF2F1),
+    surfaceContainerHigh = Color(0xFFE4EEEB), outlineVariant = Color(0xFFCBDAD7),
     primaryContainer = Color(0xFFCCFBF1),
     onPrimaryContainer = Color(0xFF134E4A),
     secondary = Color(0xFF475569),
@@ -73,7 +80,12 @@ private fun lightSchemeFor(preset: AppThemePreset): ColorScheme = when (preset) 
 
 private fun darkSchemeFor(preset: AppThemePreset): ColorScheme = when (preset) {
   AppThemePreset.TEAL -> darkColorScheme(
-    primary = Color(0xFF5EEAD4),
+    primary = Color(0xFF5EEAD4), onPrimary = Color(0xFF012D2A),
+    onPrimaryContainer = Color(0xFFC3FFF4),
+    background = Color(0xFF101A1E), surface = Color(0xFF142126),
+    onSurface = Color(0xFFE3EFEE), onBackground = Color(0xFFE3EFEE),
+    surfaceContainerLow = Color(0xFF19272C), surfaceContainer = Color(0xFF213137),
+    surfaceContainerHigh = Color(0xFF2A3E43), outlineVariant = Color(0xFF40555A),
     primaryContainer = Color(0xFF115E59),
     secondary = Color(0xFF94A3B8),
     tertiary = Color(0xFFFBBF24),
@@ -129,6 +141,7 @@ fun MyNoteTheme(
   val colorScheme = if (effectiveDark) darkSchemeFor(themePreset) else lightSchemeFor(themePreset)
   MaterialTheme(
     colorScheme = colorScheme,
+    shapes = Shapes(small = RoundedCornerShape(12.dp), medium = RoundedCornerShape(16.dp), large = RoundedCornerShape(20.dp)),
     typography = Typography,
     content = content,
   )

@@ -1,0 +1,58 @@
+name: Native editor
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  pen-and-pdf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 26
+    env:
+      API: '33'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build Android instrumented tests
+        run: bash gradlew :app:assembleDebug :app:assembleDebugAndroidTest --max-workers=2
+      - name: Prepare clean emulator
+        run: |
+          sudo chmod 666 /dev/kvm
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          image="system-images;android-$API;default;x86_64"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" "platform-tools" "$image"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb start-server
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -d pixel_5 -n startup -k "$image" --force
+          if [[ ! -f "$ANDROID_AVD_HOME/startup.ini" ]]; then
+            avd_ini=$(find "$HOME" -name startup.ini -print -quit)
+            test -n "$avd_ini"
+            export ANDROID_AVD_HOME="$(dirname "$avd_ini")"
+          fi
+          "$ANDROID_HOME/emulator/emulator" -list-avds
+          "$ANDROID_HOME/emulator/emulator" -avd startup -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader_indirect -memory 3072 > emulator.log 2>&1 &
+          pid=$!
+          for i in {1..100}; do
+            kill -0 "$pid" || break
+            if timeout 6 adb shell getprop sys.boot_completed | grep -q "^1"; then exit 0; fi
+            sleep 3
+          done
+          tail -50 emulator.log
+          exit 1
+      - name: Write through the spine, reopen and export
+        run: |
+          adb shell input keyevent 82
+          for setting in window_animation_scale transition_animation_scale animator_duration_scale; do
+            adb shell settings put global "$setting" 0
+          done
+          adb install -t app/build/outputs/apk/debug/app-debug.apk
+          adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          adb shell am instrument -w -e class com.mynote.app.BookInkTest,com.mynote.app.NativeEditorStartupTest,com.mynote.app.PdfRegionRenderTest com.mynote.app.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt
+          grep -Eq 'OK \([1-9][0-9]* tests?\)' result.txt
+      - if: failure()
+        run: adb logcat -b crash -d

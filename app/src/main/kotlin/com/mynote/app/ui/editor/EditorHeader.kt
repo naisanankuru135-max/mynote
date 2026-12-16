@@ -88,6 +88,8 @@ internal fun EditorTopBar(
   onOpenMoreMenu: () -> Unit,
   onOpenTabs: (() -> Unit)? = null,
   simple: Boolean = false,
+  coverOnly: Boolean = false,
+  saving: Boolean = false,
   layout: PageLayoutMode = PageLayoutMode.VERTICAL_CONTINUOUS,
   onLayout: ((PageLayoutMode) -> Unit)? = null,
 ) {
@@ -96,6 +98,7 @@ internal fun EditorTopBar(
   if (choosingLayout && onLayout != null) LayoutChooser(layout, onLayout) { choosingLayout = false }
   Surface(shape = RoundedCornerShape(20.dp), tonalElevation = 3.dp, shadowElevation = 2.dp) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
+      val display = if (coverOnly) PageLayoutMode.SINGLE else layout
       val paged = mode == NotebookMode.PAGED
       val drawing = mode != NotebookMode.DOCUMENT
       val room = maxWidth - (if (isRecording) 48.dp else 0.dp)
@@ -109,7 +112,7 @@ internal fun EditorTopBar(
                 Text(" ▾")
               }
               TextButton(onClick = { pages = true }, contentPadding = PaddingValues(horizontal = 3.dp)) {
-                Text(if (showPageNumberHud) layout.pageLabel(pageIndex, pageCount) else "ページ ▾",
+                Text(if (showPageNumberHud) display.pageLabel(pageIndex, pageCount) else "ページ ▾",
                   maxLines = 1, style = MaterialTheme.typography.labelMedium)
               }
             }
@@ -119,7 +122,7 @@ internal fun EditorTopBar(
               verticalArrangement = Arrangement.Center) {
               Text(if (onOpenTabs != null) "$title ▾" else title, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-              if (paged) Text(if (showPageNumberHud) layout.pageLabel(pageIndex, pageCount) else "ページ ▾",
+              if (paged) Text(if (showPageNumberHud) display.pageLabel(pageIndex, pageCount) else "ページ ▾",
                 maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary)
             }
@@ -134,7 +137,7 @@ internal fun EditorTopBar(
             item("ページ一覧・並び替え", run = onOpenPageOverview)
             item("次にページを追加", run = onAddPage)
             item("前のページ", pageIndex > 0, onPrevPage)
-            item("次のページ", pageIndex + layout.pageStep < pageCount, onNextPage)
+            item("次のページ", pageIndex + display.pageStep < pageCount, onNextPage)
             HorizontalDivider()
             if (simple) {
               item("閲覧モード", run = onEnterReadingMode)
@@ -150,6 +153,7 @@ internal fun EditorTopBar(
             }
           }
         }
+        if (saving) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
         if (isRecording) {
           IconButton(onClick = onStopRecord) { Icon(Icons.Default.Stop, "録音を停止", tint = MaterialTheme.colorScheme.error) }
         }
@@ -195,8 +199,10 @@ internal fun ReadingPageBar(
   onContents: (() -> Unit)? = null, onNotes: (() -> Unit)? = null,
   layout: PageLayoutMode = PageLayoutMode.VERTICAL_CONTINUOUS,
   onLayout: ((PageLayoutMode) -> Unit)? = null,
+  coverOnly: Boolean = false, rtl: Boolean = false,
 ) {
   if (count < 2) return
+  val display = if (coverOnly) PageLayoutMode.SINGLE else layout
   var editing by remember { mutableStateOf(false) }
   var choosingLayout by remember { mutableStateOf(false) }
   if (choosingLayout && onLayout != null) LayoutChooser(layout, onLayout) { choosingLayout = false }
@@ -205,13 +211,17 @@ internal fun ReadingPageBar(
       if (onContents != null) IconButton(onClick = onContents) {
         Icon(Icons.Default.GridView, "目次とページ一覧")
       }
-      IconButton(enabled = index > 0, onClick = { jump((index - layout.pageStep).coerceAtLeast(0)) }) {
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "前のページ")
+      @Composable fun arrow(left: Boolean) {
+        val forward = left == rtl
+        val target = if (forward) index + display.pageStep else (index - display.pageStep).coerceAtLeast(0)
+        IconButton(enabled = target != index && target in 0 until count, onClick = { jump(target) }) {
+          Icon(if (left) Icons.AutoMirrored.Filled.KeyboardArrowLeft else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            if (forward) "次のページ" else "前のページ")
+        }
       }
-      TextButton(onClick = { editing = true }) { Text(layout.pageLabel(index, count)) }
-      IconButton(enabled = index + layout.pageStep < count, onClick = { jump(index + layout.pageStep) }) {
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "次のページ")
-      }
+      arrow(true)
+      TextButton(onClick = { editing = true }) { Text(display.pageLabel(index, count)) }
+      arrow(false)
       if (onLayout != null) IconButton(onClick = { choosingLayout = true }) {
         Icon(Icons.Default.ViewCarousel, "ページ表示　${layout.displayName}")
       }

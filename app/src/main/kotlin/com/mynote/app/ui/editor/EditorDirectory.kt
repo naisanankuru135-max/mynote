@@ -161,11 +161,21 @@ internal fun EditorDirectory(
   var pins by remember { mutableStateOf(prefs.getStringSet("pins", null)?.toSet()) }
   val focus = LocalFocusManager.current
   val groups = actions.groupBy { it.group }
+  val recentKeys = remember { prefs.getString("recent", "").orEmpty().split("\n").filter { it.isNotBlank() } }
+  val recent = recentKeys.mapNotNull { id -> actions.firstOrNull { featureKey(it.label) == id } }
+  fun use(action: PanelAction) {
+    focus.clearFocus()
+    val key = featureKey(action.label)
+    val keys = prefs.getString("recent", "").orEmpty().split("\n").filter { it.isNotBlank() }
+    prefs.edit().putString("recent", (listOf(key) + keys).distinct().take(4).joinToString("\n")).apply()
+    action.run()
+  }
   val searching = query.isNotBlank()
   val home = !searching && group.isEmpty()
   val visible = when {
     searching -> filterActions(actions.map { it.withGuide() }, query)
     home -> actions.filter { pins?.contains(featureKey(it.label)) ?: it.featured }
+    group == "最近使った機能" -> recent
     group == "すべて" -> actions
     else -> groups[group].orEmpty()
   }
@@ -213,6 +223,11 @@ internal fun EditorDirectory(
         TextButton(onClick = { navigate("すべて") }) { Text("すべて（${actions.size}）") }
       }
     }
+    if (home && recent.isNotEmpty()) item {
+      TextButton(onClick = { navigate("最近使った機能") }, modifier = Modifier.fillMaxWidth()) {
+        Text("最近使った機能　›　" + recent.first().label, maxLines = 1)
+      }
+    }
     if (visible.isEmpty()) item {
       Text(if (home) "☆ を押すとここに固定できます" else "該当する機能がありません。短い言葉でも検索できます。", Modifier.padding(16.dp))
       if (!home) TextButton(onClick = { search(""); navigate("すべて") }) { Text("すべての機能を見る") }
@@ -222,9 +237,9 @@ internal fun EditorDirectory(
       val pinned = pins?.contains(key) ?: action.featured
       val status = state.enabledFeature(key)
       ListItem(
-        modifier = Modifier.clickable { focus.clearFocus(); action.run() },
+        modifier = Modifier.clickable { use(action) },
         headlineContent = { Text(action.label) },
-        supportingContent = { Text(state.actionHint(key) ?: featureGuides[key]?.description ?: action.group) },
+        supportingContent = if (state.settings.guideMode) ({ Text(state.actionHint(key) ?: featureGuides[key]?.description ?: action.group) }) else null,
         overlineContent = if (status != null || searching || group == "すべて") {
           { Text(action.group + when (status) { true -> "　オン"; false -> "　オフ"; null -> "" }, color = MaterialTheme.colorScheme.primary) }
         } else null,
@@ -254,7 +269,7 @@ internal fun EditorDirectory(
 
 @Composable
 internal fun SettingSwitch(label: String, value: Boolean, change: () -> Unit) {
-  Row(Modifier.fillMaxWidth().toggleable(value, role = Role.Switch) { change() }, verticalAlignment = Alignment.CenterVertically) {
+  Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(value, role = Role.Switch) { change() }, verticalAlignment = Alignment.CenterVertically) {
     Text(label, Modifier.weight(1f))
     Switch(checked = value, onCheckedChange = null)
   }

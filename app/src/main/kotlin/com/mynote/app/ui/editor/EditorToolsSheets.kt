@@ -1382,7 +1382,9 @@ fun ExportSheet(
   onMirrorPdfToDriveNow: () -> Unit = {},
   onPrintNotebook: () -> Unit = {},
   layers: List<LayerMeta> = emptyList(),
+  canSpread: Boolean = false,
 ) {
+  var asSpread by remember { mutableStateOf(false) }
   var includeBg by remember { mutableStateOf(true) }
   var includeTemplateLines by remember { mutableStateOf(true) }
   var includeDecors by remember { mutableStateOf(true) }
@@ -1393,6 +1395,7 @@ fun ExportSheet(
   var quality by remember { mutableFloatStateOf(82f) }
 
   fun buildOptions() = PdfExportOptions(
+    asSpread = canSpread && asSpread,
     includeBackground = includeBg,
     includeTemplateLines = includeTemplateLines,
     includeBackgroundDecors = includeDecors,
@@ -1413,6 +1416,10 @@ fun ExportSheet(
     ) {
       Text("書き出し ＆ バックアップ", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
+      if (canSpread) {
+        SettingSwitch("通常PDFを見開きで書き出す", asSpread) { asSpread = !asSpread }
+        if (asSpread) Text("見開きの綴じ方向と表紙設定を使います。PDFの元の文字は画像になります。", style = MaterialTheme.typography.bodySmall)
+      }
       SettingSwitch("ページ背景・PDF元データを含める", includeBg) { includeBg = !includeBg }
       SettingSwitch("罫線・方眼テンプレを含める", includeTemplateLines) { includeTemplateLines = !includeTemplateLines }
       SettingSwitch("背景デコ・透かしを含める", includeDecors) { includeDecors = !includeDecors }

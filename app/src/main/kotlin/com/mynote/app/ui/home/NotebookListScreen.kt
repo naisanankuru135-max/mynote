@@ -216,6 +216,16 @@ fun NotebookListScreen(
   }
   val snackbarHostState = remember { SnackbarHostState() }
   var showHomeMenu by remember { mutableStateOf(false) }
+  val shelfPrefs = remember(context) { context.getSharedPreferences("library_layout", 0) }
+  var shelfOrder by remember { mutableStateOf(shelfOrder(shelfPrefs.getString("order", "").orEmpty())) }
+  var hiddenShelves by remember { mutableStateOf(shelfPrefs.getStringSet("off", null)?.toSet().orEmpty()) }
+  var arrange by remember { mutableStateOf(false) }
+  if (arrange) ShelfLayoutDialog(shelfOrder, hiddenShelves, uiState.visibleFolders, { order, hidden, ids ->
+    shelfOrder = order
+    hiddenShelves = hidden
+    shelfPrefs.edit().putString("order", order.joinToString("|")).putStringSet("off", hidden).apply()
+    if (ids != uiState.visibleFolders.map { it.id }) viewModel.reorderFolders(ids)
+  }, { arrange = false })
   var showFilters by remember { mutableStateOf(false) }
   var showTags by remember { mutableStateOf(false) }
 
@@ -519,6 +529,7 @@ fun NotebookListScreen(
                 )
               }
               if (uiState.filter != NotebookFilter.TRASH) {
+                action("ホームの表示・フォルダの順序", Icons.Default.GridView) { arrange = true }
                 action("並び替え", Icons.AutoMirrored.Filled.Sort) { showSortMenu = true }
                 action(
                   if (uiState.isListView || uiState.settings.compactHomeListMode) "グリッド表示" else "リスト表示",
@@ -657,6 +668,7 @@ fun NotebookListScreen(
             uiState.filter !in listOf(NotebookFilter.ALL, NotebookFilter.TRASH),
           onResetFilters = viewModel::resetShelfFilters,
           showRecent = uiState.isHierarchyMode && !uiState.isSelectionMode,
+          sections = shelfOrder.filterNot { it in hiddenShelves },
           notices = if (uiState.isHierarchyMode && !uiState.isSelectionMode &&
             (firstVisit || uiState.dueFsrsTapes.isNotEmpty() || (uiState.showBackupWarningBanner && !dismissBackupBanner))) {
             {
@@ -666,7 +678,7 @@ fun NotebookListScreen(
                     Text("最初の1ページ", style = MaterialTheme.typography.titleMedium)
                     Text("下の「すぐ書く」で方眼ノートを開くか、「PDF読込」で資料に書き込めます。",
                       style = MaterialTheme.typography.bodyMedium)
-                    if (uiState.settings.stylusOnlyDrawing) Text("指で書くときは、編集画面の「道具」から「指で描く」を選びます。",
+                    if (uiState.settings.stylusOnlyDrawing) Text("指で書くときは、編集画面の「＋」または「道具」から「指で描く」を選びます。",
                       style = MaterialTheme.typography.bodySmall)
                   }
                 }
@@ -1481,6 +1493,7 @@ internal fun DriveHomeShelfContent(
   searching: Boolean = false,
   filtered: Boolean = false,
   showRecent: Boolean = false,
+  sections: List<String> = shelfSections,
   notices: (@Composable () -> Unit)? = null,
   onResetFilters: () -> Unit = {},
   isSelectionMode: Boolean = false,
@@ -1575,14 +1588,32 @@ internal fun DriveHomeShelfContent(
             .fillMaxSize()
             .testTag("drive_shelf_grid"),
         ) {
-          if (recent.isNotEmpty() && !isTrash && !filtered && !isSelectionMode) {
-            item(key = "recent", span = { GridItemSpan(maxLineSpan) }) {
-              RecentShelf(recent, onOpenNotebookClick)
-            }
-          }
-          if (notices != null) {
-            item(key = "notices", span = { GridItemSpan(maxLineSpan) }) {
-              Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { notices() }
+          for (section in sections) {
+            when (section) {
+              "続きから" -> if (recent.isNotEmpty() && !isTrash && !filtered && !isSelectionMode) {
+                item(key = "recent", span = { GridItemSpan(maxLineSpan) }) {
+                  RecentShelf(recent, onOpenNotebookClick, onLoadFirstPagePreview)
+                }
+              }
+              "ピン留め" -> if (showRecent && !isTrash && !filtered && !isSelectionMode && notebooks.any { it.isPinned && !it.isLocked }) {
+                item(key = "pinned", span = { GridItemSpan(maxLineSpan) }) {
+                  Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("固定", style = MaterialTheme.typography.labelMedium)
+                    notebooks.asSequence().filter { it.isPinned && !it.isLocked }.take(8).forEach { n ->
+                      OutlinedButton(onClick = { onOpenNotebookClick(n) }) {
+                        Box(Modifier.size(10.dp).background(Color(n.coverColorHex), RoundedCornerShape(3.dp)))
+                        Text(n.title, Modifier.padding(start = 6.dp).widthIn(max = 150.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                      }
+                    }
+                  }
+                }
+              }
+              "お知らせ" -> if (notices != null) {
+                item(key = "notices", span = { GridItemSpan(maxLineSpan) }) {
+                  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { notices() }
+                }
+              }
             }
           }
           if (visibleFolders.isNotEmpty()) {
@@ -3998,9 +4029,9 @@ internal fun OptionSection(
   if (open) content()
 }
 @Composable
-private fun RecentShelf(notes: List<NotebookMeta>, open: (NotebookMeta) -> Unit) {
+private fun RecentShelf(notes: List<NotebookMeta>, open: (NotebookMeta) -> Unit, preview: suspend (NotebookMeta) -> android.graphics.Bitmap?) {
   Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-    Text("最近更新したノート", style = MaterialTheme.typography.titleSmall)
+    Text("続きから", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
     // At most four cards. Keep the first slot stable while an editor opens and the list reorders.
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
       val cardWidth = maxWidth * (if (notes.size == 1) 1f else 0.88f)
@@ -4017,19 +4048,32 @@ private fun RecentShelf(notes: List<NotebookMeta>, open: (NotebookMeta) -> Unit)
             ) {
               Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.size(44.dp, 56.dp).clip(RoundedCornerShape(4.dp, 9.dp, 9.dp, 4.dp))
+                val sample by produceState<ImageBitmap?>(null, note.id, note.updatedAtMs) {
+                  value = null
+                  if (i == 0 && !note.isLocked && note.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) {
+                    kotlinx.coroutines.delay(350)
+                    value = preview(note)?.asImageBitmap()
+                  }
+                }
+                Box(Modifier.size(54.dp, 72.dp).clip(RoundedCornerShape(4.dp, 9.dp, 9.dp, 4.dp))
                   .background(Color(note.coverColorHex))) {
                   Box(Modifier.width(6.dp).fillMaxHeight().background(Color.Black.copy(alpha = 0.2f)))
-                  Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp).size(22.dp, 10.dp)
+                  Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp).size(28.dp, 12.dp)
                     .background(Color.White.copy(alpha = 0.9f), RoundedCornerShape(2.dp)))
+                  Box(Modifier.align(Alignment.CenterEnd).padding(end = 6.dp).width(3.dp).fillMaxHeight()
+                    .background(Color.Black.copy(alpha = 0.15f)))
+                  sample?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                   Text(note.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                   Text(if (note.mode == NotebookMode.PAGED && count > 0)
                     "${(note.lastViewedPageIndex + 1).coerceIn(1, count)} / $count ページ" else note.mode.displayName,
                     style = MaterialTheme.typography.bodySmall)
+                  if (count > 1 && note.mode == NotebookMode.PAGED) LinearProgressIndicator(
+                    progress = { ((note.lastViewedPageIndex + 1f) / count).coerceIn(0f,1f) },
+                    modifier = Modifier.fillMaxWidth().height(4.dp))
                 }
-                Text("続ける", style = MaterialTheme.typography.labelLarge)
+                Text("続ける ›", style = MaterialTheme.typography.labelLarge)
               }
             }
           }

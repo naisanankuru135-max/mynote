@@ -151,6 +151,7 @@ fun DrawingSurface(
   strokeRenderGeneration: Long = 0L,
   onPdfTextTap: (worldPos: Offset) -> Unit = {},
   onWritingStart: () -> Unit = {},
+  onRailProximity: (Boolean) -> Unit = {},
   onPointerDownOnCanvas: () -> Unit = {},
   hideAllAnnotations: Boolean = false,
   customEraserDiameter: Float = 0f,
@@ -246,6 +247,7 @@ fun DrawingSurface(
   val currentPenHapticEnabled by rememberUpdatedState(penHapticEnabled)
   val currentFeedbackManager by rememberUpdatedState(penFeedbackManager)
   val currentOnPdfTextTap by rememberUpdatedState(onPdfTextTap)
+  val railProximity by rememberUpdatedState(onRailProximity)
   val currentOnWritingStart by rememberUpdatedState(onWritingStart)
   val currentOnPointerDownOnCanvas by rememberUpdatedState(onPointerDownOnCanvas)
   val currentActiveToolState by rememberUpdatedState(activeTool)
@@ -846,6 +848,7 @@ fun DrawingSurface(
               val pressedCount = pressedChanges.size
 
               if (pressedCount == 0) {
+                if (writingStarted) railProximity(false)
                 lastStylusPos = null
                 if (gestureActive) {
                   if (erasingWithStylus) {
@@ -954,6 +957,8 @@ fun DrawingSurface(
                   currentOnWritingStart()
                 }
               }
+
+              if (writingStarted) railProximity(pressedChanges.any { it.position.y > size.height - 92f * currentDensity })
 
               // 1. Generic Android Stylus tail eraser & barrel button actions (C-11)
               // Stylus events without pressed barrel buttons are NEVER consumed so InProgressStrokes receives them directly.

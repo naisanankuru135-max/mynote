@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import kotlinx.coroutines.sync.withLock
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
@@ -759,8 +760,9 @@ class NotebookListViewModel(
     }
   }
 
+  private val thumbnailMutex = kotlinx.coroutines.sync.Mutex()
   suspend fun loadFirstPagePreviewBitmap(meta: NotebookMeta): Bitmap? = try {
-    readPreview(meta)
+    if (meta.isLocked) null else thumbnailMutex.withLock { readPreview(meta) }
   } catch (cancelled: kotlinx.coroutines.CancellationException) {
     throw cancelled
   } catch (_: Exception) {
@@ -770,6 +772,11 @@ class NotebookListViewModel(
   private suspend fun readPreview(meta: NotebookMeta): Bitmap? = withContext(Dispatchers.IO) {
     val doc = repository.loadNotebookDocument(meta.id) ?: return@withContext null
     val firstPage = doc.pages.firstOrNull() ?: return@withContext null
+    if (meta.mode == NotebookMode.PAGED && firstPage.pdfPageIndex == null &&
+        firstPage.totalWidthDp in 100f..3000f && firstPage.totalHeightDp in 100f..3000f) {
+      val scale = 360f / maxOf(firstPage.totalWidthDp, firstPage.totalHeightDp)
+      return@withContext PdfHelper.renderPageToBitmap(repository, meta.id, meta, firstPage, scale)
+    }
     val pdfIdx = firstPage.pdfPageIndex
     if (pdfIdx != null) {
       val pdfFile = if (!firstPage.pdfSourceFileName.isNullOrBlank()) {
@@ -1680,6 +1687,13 @@ class NotebookListViewModel(
     viewModelScope.launch {
       repository.toggleFolderLock(folderId)
       reportStatus("フォルダのロック状態を変更しました")
+    }
+  }
+
+  fun reorderFolders(ids: List<String>) {
+    viewModelScope.launch {
+      try { repository.reorderFolders(ids) }
+      catch (e: java.io.IOException) { reportStatus("順序を保存できませんでした。空き容量を確認してください") }
     }
   }
 

@@ -567,6 +567,7 @@ data class PdfExportOptions(
   val excludedLayerIds: Set<String> = emptySet(),
   val autoInvertWhiteInkOnLightPaper: Boolean = false,
   val jpegQuality: Int = 82,
+  val asSpread: Boolean = false,
 )
 
 /**
@@ -948,6 +949,14 @@ data class NotebookMeta(
   val defaultHandwritingFontFileName: String? = null,
   val lastViewedPageIndex: Int = 0,
   val lastScrollYDp: Float = 0f,
+  val lastCenterX: Float? = null,
+  val lastCenterY: Float? = null,
+  val lastZoom: Float? = null,
+  val linkedSpread: Boolean = true,
+  val coverAlone: Boolean = false,
+  val rightBinding: Boolean = false,
+  val hideSpine: Boolean = true,
+  val favoritePenIds: List<String> = emptyList(),
   val lastPageLayout: PageLayoutMode = PageLayoutMode.VERTICAL_CONTINUOUS,
   val driveSyncedAtMs: Long = 0L,
 )
@@ -1128,6 +1137,10 @@ data class AppSettings(
   val defaultHandwritingFontFileName: String? = null,
   val simpleToolbar: Boolean = true,
   val hideToolsWhileWriting: Boolean = true,
+  val keepPenBar: Boolean = true,
+  val focusDelayMs: Int = 0,
+  val returnAfterErase: Boolean = false,
+  val guideMode: Boolean = true,
   val portraitToolbarPosition: ToolbarPosition = ToolbarPosition.BOTTOM,
   val landscapeToolbarPosition: ToolbarPosition = ToolbarPosition.BOTTOM,
   val showPageNumberHud: Boolean = true,

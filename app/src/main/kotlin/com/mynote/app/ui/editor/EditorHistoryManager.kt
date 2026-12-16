@@ -21,6 +21,7 @@ data class PageUndoSnapshot(
   val pageMargin: PageMargin,
   val pageMeta: PageMeta? = null,
   val documentBlocks: List<DocumentBlock>? = null,
+  val companionInk: Pair<String, Map<String, List<TimedStroke>>>? = null,
 )
 
 data class DeletedLayerBackup(
@@ -43,6 +44,11 @@ class EditorHistoryManager(private val maxHistorySize: Int = 50) {
   val canRestoreLayer: Boolean get() = lastDeletedLayer != null
 
   fun current(): PageUndoSnapshot? = history.getOrNull(historyIndex)
+
+  fun attachCompanion(pageId: String, strokes: Map<String, List<TimedStroke>>) {
+    val current = current() ?: return
+    history[historyIndex] = current.copy(companionInk = pageId to strokes)
+  }
 
   fun reset(snapshot: PageUndoSnapshot) {
     history.clear()

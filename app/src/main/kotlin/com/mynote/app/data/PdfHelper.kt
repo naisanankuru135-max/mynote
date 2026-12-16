@@ -391,6 +391,36 @@ object PdfHelper {
     options: PdfExportOptions,
     context: Context? = null,
   ) = withContext(Dispatchers.IO) {
+    if (options.asSpread && document.meta.mode == NotebookMode.PAGED) {
+      val meta = document.meta
+      val doc = PdfDocument()
+      try {
+        // Android page dimensions use 96 units/inch. PDF dimensions use 72 points/inch.
+        val scale = 72f / 96f
+        bookOrder(document.pages.size, meta.coverAlone, meta.rightBinding).forEachIndexed { i, indices ->
+          val pair = indices.map { document.pages[it] }
+          val width = pair.sumOf { it.totalWidthDp.toDouble() }.toFloat() * scale
+          val height = pair.maxOf { it.totalHeightDp } * scale
+          val sheet = doc.startPage(PdfDocument.PageInfo.Builder(width.roundToInt().coerceAtLeast(1),
+            height.roundToInt().coerceAtLeast(1), i + 1).create())
+          try {
+            var x = 0f
+            for (leaf in pair) {
+              val canvas = sheet.canvas
+              val checkpoint = canvas.save()
+              try {
+                canvas.translate(x, 0f)
+                canvas.clipRect(0f, 0f, leaf.totalWidthDp * scale, leaf.totalHeightDp * scale)
+                drawPageOntoCanvas(canvas, repository, meta.id, meta, leaf, scale, options, context = context)
+              } finally { canvas.restoreToCount(checkpoint) }
+              x += leaf.totalWidthDp * scale
+            }
+          } finally { doc.finishPage(sheet) }
+        }
+        doc.writeTo(outputStream)
+      } finally { doc.close() }
+      return@withContext
+    }
     val pageObjectsMap = document.pages.associate { p ->
       p.id to repository.loadPageObjects(document.meta.id, p.id)
     }

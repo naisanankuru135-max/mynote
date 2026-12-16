@@ -7,9 +7,14 @@ on:
         required: true
         type: string
       upgrade:
-        description: Install and launch 5.5.0 before applying the update
+        description: Install and launch the base version before applying the update
         type: boolean
         default: false
+      previous:
+        description: Base release to update
+        type: choice
+        options: ['5.5.3', '5.5.0']
+        default: '5.5.3'
       api:
         description: Android API level
         type: choice
@@ -26,6 +31,7 @@ jobs:
     env:
       API: ${{ inputs.api }}
       VERSION: ${{ inputs.version }}
+      PREVIOUS: ${{ inputs.previous }}
     steps:
       - name: Download the packaged release
         env:
@@ -37,7 +43,7 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" dex code --class androidx.work.impl.WorkDatabase_Impl app.apk > work-db.txt
           grep -E '^\.method public .*<init>\(\)V' work-db.txt
           if [[ "${{ inputs.upgrade }}" == true ]]; then
-            gh release download v5.5.0 --repo "$GITHUB_REPOSITORY" -p MyNote-v5.5.0-release.apk -O previous.apk
+            gh release download "v$PREVIOUS" --repo "$GITHUB_REPOSITORY" -p "MyNote-v$PREVIOUS-release.apk" -O previous.apk
           fi
       - name: Prepare clean emulator
         run: |

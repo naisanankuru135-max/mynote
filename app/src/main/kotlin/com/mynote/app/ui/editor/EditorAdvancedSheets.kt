@@ -744,6 +744,8 @@ internal fun EditorMoreMenuSheet(
   isLandscape: Boolean = false,
   onSetOrientationToolbarPosition: (Boolean, ToolbarPosition) -> Unit,
   onToggleShowPageNumberHud: () -> Unit = {},
+  onWritingOptions: ((com.mynote.app.data.AppSettings) -> com.mynote.app.data.AppSettings) -> Unit = {},
+  onBookOptions: (Boolean, Boolean, Boolean, Boolean) -> Unit = { _,_,_,_ -> },
   onToggleSimpleToolbar: () -> Unit = {},
   onToggleWritingFocus: () -> Unit = {},
   onToggleShowQuickHud: () -> Unit = {},
@@ -804,8 +806,8 @@ internal fun EditorMoreMenuSheet(
         setting("タイトル・タグ", "ノート名 名前 変更", true)
         setting("用紙・質感", "テンプレート 背景")
         setting("スタンプ・貼り付け", "図形 クリップボード 履歴")
-        setting("ペン・指・ページ表示", "消しゴム 文字変換 スクロール レイアウト")
-        setting("ツールバー・操作設定", "位置 片手 ミニバー 向き ラベル スキン", true)
+        setting("ペン・指・ページ表示", "消しゴム 自動 復帰 ペンに戻る 文字変換 スクロール レイアウト 右開き 表紙 見開き 中央 綴じ A3")
+        setting("ツールバー・操作設定", "位置 片手 ミニバー 向き ラベル スキン 筆記 隠す 時間 自動 ガイド 初心者 上級者", true)
         setting("利き手・画面表示", "左利き HUD 白紙 ページ番号 ダーク ズーム")
         setting("感度・温色・音量", "消しゴム 環境音 アイケア ボリューム")
         setting("ペンのボタン割り当て", "スタイラス ダブルタップ ショートカット")
@@ -876,6 +878,9 @@ internal fun EditorMoreMenuSheet(
           }
         }
 
+        SettingSwitch("消したらペンに戻る", uiState.settings.returnAfterErase) {
+          onWritingOptions { it.copy(returnAfterErase = !it.returnAfterErase) }
+        }
         Text("消しゴムモード", style = MaterialTheme.typography.labelLarge)
         Text("細かい修正には「部分消し」。線を切り分けるだけなら「0幅スライス」を選びます。", style = MaterialTheme.typography.bodySmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -900,12 +905,51 @@ internal fun EditorMoreMenuSheet(
           }
         }
 
+        uiState.meta?.takeIf { it.mode == com.mynote.app.data.NotebookMode.PAGED }?.let { book ->
+          Text("このノートの見開き", style = MaterialTheme.typography.titleMedium)
+          fun change(link: Boolean = book.linkedSpread, rtl: Boolean = book.rightBinding,
+            cover: Boolean = book.coverAlone, hide: Boolean = book.hideSpine) = onBookOptions(link, rtl, cover, hide)
+          SettingSwitch("左右を一緒に拡大・移動", book.linkedSpread) { change(link = !book.linkedSpread) }
+          if (book.linkedSpread) {
+            SettingSwitch("中央の余白をなくして両ページに書く", book.hideSpine) { change(hide = !book.hideSpine) }
+            SettingSwitch("表紙を1枚で表示", book.coverAlone) { change(cover = !book.coverAlone) }
+            SettingSwitch("右開き", book.rightBinding) { change(rtl = !book.rightBinding) }
+            val pair = if (book.coverAlone) listOf(2,3) else listOf(1,2)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+              (if (book.rightBinding) pair.reversed() else pair).forEach { number ->
+                Surface(Modifier.padding(horizontal = if (book.hideSpine) 0.dp else 4.dp).size(64.dp,80.dp),
+                  color = MaterialTheme.colorScheme.primaryContainer) {
+                  Box(contentAlignment = Alignment.Center) { Text("P.$number") }
+                }
+              }
+            }
+          }
+          TextButton(onClick = { change(true,false,false,true) }) { Text("見開きの初期設定に戻す") }
+        }
         HorizontalDivider()
 
       } else if (section == "ツールバー・操作設定") {
         SettingSwitch("上下2本にまとめる", uiState.settings.simpleToolbar, onToggleSimpleToolbar)
         SettingSwitch("書き始めたら道具を隠す", uiState.settings.hideToolsWhileWriting, onToggleWritingFocus)
-        Text("「道具を表示」でいつでも戻せます。", style = MaterialTheme.typography.bodySmall)
+        if (uiState.settings.hideToolsWhileWriting) {
+          if (uiState.settings.simpleToolbar) SettingSwitch("筆記中もお気に入りペンを残す", uiState.settings.keepPenBar) {
+            onWritingOptions { it.copy(keepPenBar = !it.keepPenBar) }
+          }
+          Text("隠すまでの時間", style = MaterialTheme.typography.labelLarge)
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(0 to "すぐ", 700 to "0.7秒", 2000 to "2秒").forEach { (ms,label) ->
+              FilterChip(selected = uiState.settings.focusDelayMs == ms, onClick = {
+                onWritingOptions { it.copy(focusDelayMs = ms) }
+              }, label = { Text(label) })
+            }
+          }
+          Text("「道具を表示」か端末の戻る操作で再表示できます。", style = MaterialTheme.typography.bodySmall)
+        }
+        SettingSwitch("機能一覧に使い方の説明を表示", uiState.settings.guideMode) {
+          onWritingOptions { it.copy(guideMode = !it.guideMode) }
+        }
+        TextButton(onClick = { onWritingOptions { it.copy(simpleToolbar = true, hideToolsWhileWriting = true,
+          keepPenBar = true, focusDelayMs = 0, guideMode = true) } }) { Text("表示と自動非表示を初期設定に戻す") }
         Text("ツールバースキン", style = MaterialTheme.typography.labelLarge)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           ToolbarSkin.entries.forEach { skin ->
