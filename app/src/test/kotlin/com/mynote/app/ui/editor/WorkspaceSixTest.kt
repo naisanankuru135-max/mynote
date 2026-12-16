@@ -90,7 +90,9 @@ class WorkspaceSixUiTest {
       button.assertIsDisplayed().performTouchInput { click() }
       assertEquals(slot.id, picked)
     }
-    rule.onNodeWithText("蛍光").assertIsDisplayed().performClick()
+    rule.onNodeWithText("万年筆").assertDoesNotExist()
+    rule.onNodeWithText("蛍光").assertDoesNotExist()
+    rule.onNodeWithContentDescription("蛍光ペン", substring = true).assertIsDisplayed().performClick()
     assertEquals(slots.last().id, picked)
     rule.onNodeWithContentDescription(slots[2].label,substring=true).assertIsDisplayed().performClick()
     assertEquals(slots[2].id,picked)

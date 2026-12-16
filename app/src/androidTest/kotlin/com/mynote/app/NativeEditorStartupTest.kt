@@ -200,8 +200,10 @@ class NativeEditorStartupTest {
     val red = rule.onNodeWithContentDescription("万年筆 赤", substring = true)
     red.assertIsDisplayed().performTouchInput { click() }
     red.assertIsSelected()
-    rule.onNodeWithText("蛍光").assertIsDisplayed().performTouchInput { click() }
-    rule.onNodeWithText("蛍光").assertIsSelected()
+    rule.onNodeWithText("万年筆").assertDoesNotExist()
+    rule.onNodeWithText("蛍光").assertDoesNotExist()
+    rule.onNodeWithContentDescription("蛍光ペン", substring = true).assertIsDisplayed().performTouchInput { click() }
+    rule.onNodeWithContentDescription("蛍光ペン", substring = true).assertIsSelected()
     snapshot("pens")
     rule.onNodeWithText("1 / 4  ▾").performClick()
     rule.onNodeWithText("ページへ移動").assertIsDisplayed()

@@ -177,6 +177,8 @@ class WorkspaceAuditUiTest {
     val erase = rule.onNodeWithContentDescription("消去").fetchSemanticsNode().boundsInRoot
     val pen = rule.onNodeWithContentDescription("万年筆 黒", substring = true).fetchSemanticsNode().boundsInRoot
     assertTrue(erase.right <= pen.left)
-    rule.onNodeWithText("蛍光").assertIsDisplayed()
+    rule.onNodeWithText("万年筆").assertDoesNotExist()
+    rule.onNodeWithText("蛍光").assertDoesNotExist()
+    rule.onNodeWithContentDescription("蛍光ペン", substring = true).assertIsDisplayed()
   }
 }

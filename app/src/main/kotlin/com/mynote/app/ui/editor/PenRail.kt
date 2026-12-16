@@ -174,15 +174,13 @@ internal fun PenKey(slot: PenSlot, picked: Boolean, mono: Boolean, haptic: Boole
       use()
     }, onLongClickLabel = "色と太さを変更", onLongClick = edit).padding(vertical = 3.dp),
     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-    Box(Modifier.size(27.dp).background(if (color.luminance() > .48f) Color(0xff293642) else Color.White,
+    Box(Modifier.size(if (mono) 27.dp else 34.dp).background(if (color.luminance() > .48f) Color(0xff293642) else Color.White,
       RoundedCornerShape(7.dp)), contentAlignment = Alignment.Center) {
-      ToolGlyph(name, color, slot.sizeDp, Modifier.size(23.dp))
+      ToolGlyph(name, color, slot.sizeDp, Modifier.size(if (mono) 23.dp else 29.dp))
     }
-    val caption = name
-    Text(if (mono) "$caption\n${einkColorDisplayName(slot.colorHex)}" else caption,
-      style = MaterialTheme.typography.labelSmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-      color = if (picked) MaterialTheme.colorScheme.onPrimaryContainer else LocalContentColor.current,
-      maxLines = if (mono) 2 else 1)
+    if (mono) Text(einkColorDisplayName(slot.colorHex),
+      style = MaterialTheme.typography.labelSmall, maxLines = 1,
+      color = if (picked) MaterialTheme.colorScheme.onPrimaryContainer else LocalContentColor.current)
   }
 }
 

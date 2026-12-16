@@ -4408,13 +4408,13 @@ internal fun EditorToolBar(
             }
           } else if (simple) {
             val pen = activeTool == EditorTool.PEN
-            ToolChip(pen && !marker, Icons.Default.Edit, "ペン", showLabels) {
+            ToolChip(pen && !marker, Icons.Default.Edit, "ペン", showLabel = false) {
               if (pen && !marker) onBrushOptions() else if (marker) onMarker(false) else selectTool(EditorTool.PEN)
             }
-            ToolChip(pen && marker, Icons.Default.Colorize, "蛍光", showLabels) {
+            ToolChip(pen && marker, Icons.Default.Colorize, "蛍光", showLabel = false) {
               if (pen && marker) onBrushOptions() else onMarker(true)
             }
-          } else ToolChip(activeTool == EditorTool.PEN, Icons.Default.Edit, if (marker) "蛍光" else "ペン", showLabels) {
+          } else ToolChip(activeTool == EditorTool.PEN, Icons.Default.Edit, if (marker) "蛍光" else "ペン", showLabel = false) {
             val now = android.os.SystemClock.uptimeMillis()
             if (now - lastPen[0] in 1..timeout && activeTool == EditorTool.PEN) {
               lastPen[0] = -1000L
@@ -4802,8 +4802,7 @@ private fun BrushQuickSettingsCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
               ) {
-                PenKeyPreview(pSlot)
-                Text(penName(pSlot.toolType), style = MaterialTheme.typography.labelSmall)
+                Box(Modifier.semantics { contentDescription = pSlot.liveName() }) { PenKeyPreview(pSlot) }
                 Text("${idx + 1}", style = MaterialTheme.typography.labelSmall, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
               }
             }

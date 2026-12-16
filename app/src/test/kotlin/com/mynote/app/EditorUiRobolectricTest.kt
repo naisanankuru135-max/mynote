@@ -16,6 +16,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.SemanticsMatcher
@@ -457,7 +458,11 @@ class EditorUiRobolectricTest {
     )
 
     for ((label, tool) in expectedTools) {
-      composeTestRule.onNodeWithText(label).performScrollTo().performClick()
+      val button = if (tool == EditorTool.PEN) {
+        composeTestRule.onNodeWithText(label).assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription(label)
+      } else composeTestRule.onNodeWithText(label)
+      button.performScrollTo().performClick()
       composeTestRule.waitForIdle()
       assertEquals(tool, latestTool)
     }
