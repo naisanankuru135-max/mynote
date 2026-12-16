@@ -28,9 +28,9 @@ internal fun PageTurnFeedback(index: Int, next: Int, count: Int, rtl: Boolean, e
     sign = if ((index > previous) != rtl) 1f else -1f
     previous = index
     progress.snapTo(0f)
-    progress.animateTo(1f, tween(135))
+    progress.animateTo(1f, tween(com.mynote.app.ui.WORKSPACE_MOTION_MS))
     delay(440)
-    progress.animateTo(0f, tween(120))
+    progress.animateTo(0f, tween(com.mynote.app.ui.WORKSPACE_MOTION_MS))
   }
   if (!eink && progress.value > 0f) {
     Surface(modifier.graphicsLayer {

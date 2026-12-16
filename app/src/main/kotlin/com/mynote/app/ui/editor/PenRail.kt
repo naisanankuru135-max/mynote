@@ -63,6 +63,29 @@ internal fun ToolGlyph(label: String, ink: Color, width: Float = 3f, modifier: M
           drawCircle(ink,8f,Offset(11f,12f),style=outline)
           drawCircle(ink,3f,Offset(11f,12f),style=outline);line(11f,20f,23f,20f)
         }
+        "万年筆" -> {
+          drawPath(Path().apply {
+            moveTo(3f,23f);lineTo(6f,10f);lineTo(15f,6f);lineTo(20f,11f)
+            lineTo(16f,20f);close()
+          }, ink, style = outline)
+          line(15f,3f,23f,11f,3f)
+          line(4f,22f,11f,15f)
+          drawCircle(ink,2.4f,Offset(11f,15f))
+          line(17f,23f,24f,23f,width.coerceIn(1f,4f))
+        }
+        "破線", "点線" -> {
+          line(5f,17f,18f,4f,4f)
+          if (label == "破線") { line(3f,23f,10f,23f);line(16f,23f,23f,23f) }
+          else for (x in 4..22 step 6) drawCircle(ink,1.6f,Offset(x.toFloat(),23f))
+        }
+        "平筆", "水彩", "エア" -> {
+          line(12f,14f,21f,4f,5f)
+          drawPath(Path().apply {
+            moveTo(3f,22f);lineTo(6f,14f);lineTo(10f,12f);lineTo(15f,17f)
+            lineTo(12f,21f);close()
+          }, ink)
+          if (label == "エア") for (x in 2..8 step 3) drawCircle(ink,1f,Offset(x.toFloat(),12f-x))
+        }
         "蛍光" -> {
           // Upright, broad barrel, asymmetric chisel and a flat swatch.
           drawRoundRect(ink, Offset(7f,1f), androidx.compose.ui.geometry.Size(12f,12f),
@@ -139,7 +162,7 @@ internal fun visiblePens(pens: List<PenSlot>, limit: Int, active: String?): List
 internal fun PenKey(slot: PenSlot, picked: Boolean, mono: Boolean, haptic: Boolean, use: () -> Unit, edit: () -> Unit) {
   val feedback = LocalHapticFeedback.current
   val color = Color(slot.colorHex).copy(alpha = 1f)
-  val name = if (slot.toolType == PenToolType.HIGHLIGHTER) "蛍光" else "ペン"
+  val name = penName(slot.toolType)
   val label = "${slot.liveName()}　${slot.sizeDp} dp"
   val shape = RoundedCornerShape(12.dp)
   Column(Modifier.width(48.dp).heightIn(min = 48.dp).clip(shape)
@@ -155,7 +178,7 @@ internal fun PenKey(slot: PenSlot, picked: Boolean, mono: Boolean, haptic: Boole
       RoundedCornerShape(7.dp)), contentAlignment = Alignment.Center) {
       ToolGlyph(name, color, slot.sizeDp, Modifier.size(23.dp))
     }
-    val caption = penName(slot.toolType)
+    val caption = name
     Text(if (mono) "$caption\n${einkColorDisplayName(slot.colorHex)}" else caption,
       style = MaterialTheme.typography.labelSmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
       color = if (picked) MaterialTheme.colorScheme.onPrimaryContainer else LocalContentColor.current,
@@ -215,6 +238,6 @@ internal fun PenKeyPreview(slot: PenSlot) {
   val ink = Color(slot.colorHex).copy(alpha = 1f)
   Box(Modifier.size(36.dp).background(if (ink.luminance() > .48f) Color.DarkGray else Color.White, RoundedCornerShape(10.dp)),
     contentAlignment = Alignment.Center) {
-    ToolGlyph(if (slot.toolType == PenToolType.HIGHLIGHTER) "蛍光" else "ペン", ink, slot.sizeDp)
+    ToolGlyph(penName(slot.toolType), ink, slot.sizeDp)
   }
 }

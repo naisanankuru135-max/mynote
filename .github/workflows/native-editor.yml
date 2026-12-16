@@ -57,7 +57,7 @@ jobs:
       - name: Capture sample notebook screens
         if: always()
         run: |
-          for name in home pens; do
+          for name in home pens compact; do
             adb exec-out run-as com.mynote.app cat "cache/$name.png" > "$name.png" || true
           done
       - uses: actions/upload-artifact@v4

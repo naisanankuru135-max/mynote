@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.mynote.app.ui.PanelAction
+import com.mynote.app.ui.workspaceEntrance
 import com.mynote.app.ui.filterActions
 import kotlin.math.roundToInt
 
@@ -223,7 +224,7 @@ internal fun EditorDirectory(
     },
     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
     keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { focus.clearFocus() }))
-  LazyColumn(state = scroll, modifier = Modifier.fillMaxWidth().imePadding(), contentPadding = PaddingValues(vertical = 8.dp)) {
+  LazyColumn(state = scroll, modifier = Modifier.fillMaxWidth().imePadding().workspaceEntrance(group, state.settings.einkModeEnabled), contentPadding = PaddingValues(vertical = 8.dp)) {
     if (home) item {
       Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(state.settings.guideMode, { onGuide(true) }, label = { Text("はじめて・説明つき") })

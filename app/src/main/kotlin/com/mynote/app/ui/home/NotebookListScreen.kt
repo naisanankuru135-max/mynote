@@ -141,6 +141,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.mynote.app.ui.editor.UiBitmapCache
+import com.mynote.app.ui.workspaceEntrance
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -218,6 +219,8 @@ fun NotebookListScreen(
     onPauseOrDispose { viewModel.pauseShelfReads() }
   }
   val snackbarHostState = remember { SnackbarHostState() }
+  val favoriteScope = rememberCoroutineScope()
+  var favoriteUndo by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
   var showHomeMenu by remember { mutableStateOf(false) }
   val shelfPrefs = remember(context) { context.getSharedPreferences("library_layout", 0) }
   var shelfOrder by remember { mutableStateOf(shelfOrder(shelfPrefs.getString("order", "").orEmpty())) }
@@ -604,7 +607,8 @@ fun NotebookListScreen(
     Box(
       modifier = Modifier
         .fillMaxSize()
-        .padding(innerPadding),
+        .padding(innerPadding)
+        .workspaceEntrance(tab, uiState.settings.einkModeEnabled),
     ) {
       if (tab == ShelfTab.STUDY) {
         StudyDashboardSheet(stats = uiState.studyStats, notebookCount = uiState.allActiveNotebooks.size,
@@ -811,7 +815,18 @@ fun NotebookListScreen(
               viewModel.startSelectionWith(meta.id)
             }
           },
-          onTogglePin = { meta -> viewModel.togglePin(meta.id) },
+          onTogglePin = { meta ->
+            favoriteUndo?.cancel()
+            viewModel.togglePin(meta.id)
+            if (meta.isPinned) favoriteUndo = favoriteScope.launch {
+              val result = snackbarHostState.showSnackbar("お気に入りから外しました", actionLabel = "元に戻す",
+                duration = androidx.compose.material3.SnackbarDuration.Short)
+              if (result == androidx.compose.material3.SnackbarResult.ActionPerformed &&
+                viewModel.uiState.value.allActiveNotebooks.any { it.id == meta.id && !it.isPinned }) {
+                viewModel.togglePin(meta.id)
+              }
+            }
+          },
           onToggleLock = { meta ->
             when {
               meta.isLocked && uiState.settings.pinHashSha256 != null -> {

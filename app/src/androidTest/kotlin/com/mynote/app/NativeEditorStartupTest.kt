@@ -1,6 +1,10 @@
 package com.mynote.app
 
 import android.content.Context
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -74,6 +78,37 @@ class NativeEditorStartupTest {
         shot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
       }
     } finally { shot.recycle() }
+  }
+
+  @Test fun narrowWritingBarKeepsAllFourPensInDarkMode() {
+    val slots = com.mynote.app.ui.editor.penRail(com.mynote.app.data.defaultPenBox(), emptyList())
+    val picked = mutableStateOf(slots.first().id)
+    rule.setContent {
+      MyNoteTheme(darkTheme = true) {
+        androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
+          androidx.compose.foundation.layout.Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+            androidx.compose.runtime.CompositionLocalProvider(
+              androidx.compose.ui.platform.LocalConfiguration provides android.content.res.Configuration(
+                androidx.compose.ui.platform.LocalConfiguration.current
+              ).apply { screenWidthDp = 360 }
+            ) {
+              androidx.compose.foundation.layout.Box(Modifier.width(348.dp)) {
+                com.mynote.app.ui.editor.EditorToolBar(com.mynote.app.ui.editor.EditorTool.PEN,
+                  false, false, false, simple = true, mini = true, pens = slots, pickedId = picked.value,
+                  onPick = { slot, _ -> picked.value = slot.id }, onSelectTool = {})
+              }
+            }
+          }
+        }
+      }
+    }
+    for ((i, name) in listOf("万年筆 黒", "万年筆 青", "万年筆 赤", "蛍光ペン 黄").withIndex()) {
+      val pen = rule.onNodeWithContentDescription(name, substring = true)
+      pen.assertIsDisplayed().performTouchInput { click() }
+      pen.assertIsSelected()
+      org.junit.Assert.assertEquals(slots[i].id, picked.value)
+    }
+    snapshot("compact")
   }
 
   @Test fun homeTabsAndFavorites() {

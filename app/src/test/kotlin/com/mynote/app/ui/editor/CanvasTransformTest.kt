@@ -6,6 +6,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CanvasTransformTest {
+  @Test fun inkInputLandsWithinHalfAPixelOfThePointerAtScreenEdges() {
+    for (density in listOf(1f, 1.5f, 2.625f, 3.5f)) {
+      for (zoom in listOf(.05f, .33f, 1f, 2.75f, 8f)) {
+        val camera = CanvasCamera(zoom, -16431.75f, 5026.25f)
+        val matrix = camera.screenToWorldComposeMatrix(density)
+        for (pos in listOf(Offset(.5f,.5f), Offset(512.25f,900.5f), Offset(1439.5f,2559.5f))) {
+          val rendered = camera.worldToScreenPoint(matrix.map(pos), density)
+          assertTrue((rendered - pos).getDistance() < .5f)
+        }
+      }
+    }
+  }
+
 
   @Test
   fun screenToWorldAndBack_isConsistentAcrossZoomAndPan() {

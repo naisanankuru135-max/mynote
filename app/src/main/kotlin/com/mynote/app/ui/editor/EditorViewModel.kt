@@ -824,6 +824,7 @@ class EditorViewModel(
           if (p.id !in snapshot.stripLayerStrokes) {
             addedStrokes[p.id] = loadPageStrokes(p)
           }
+          kotlinx.coroutines.currentCoroutineContext().ensureActive()
           val objs = snapshot.stripPageObjects[p.id] ?: repository.loadPageObjects(notebookId, p.id).also {
             addedObjects[p.id] = it
           }
@@ -835,7 +836,9 @@ class EditorViewModel(
             }
           }
           if ((meta.hasPdf || p.pdfSourceFileName != null) && p.pdfPageIndex != null && p.id !in snapshot.stripPdfBitmaps) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             loadPdfBitmapIfNeeded(meta, p, objs, range.last - range.first + 1)?.let { bmp ->
+              kotlinx.coroutines.currentCoroutineContext().ensureActive()
               addedBitmaps[p.id] = bmp
               if (idx == priority && range.first != range.last) {
                 _uiState.update { live ->
@@ -892,7 +895,15 @@ class EditorViewModel(
       state.selectedStrokeIndices.isEmpty()
 
     if (rangeChanged) {
-      _uiState.update { it.copy(visibleStripRange = newRange) }
+      // Drop offscreen PDF references before allocating the next previews.
+      // Retain the editing page until the new center is ready. Ink and objects
+      // stay under the existing save/history handoff.
+      val keep = newRange.mapNotNullTo(mutableSetOf()) { state.pages.getOrNull(it)?.id }
+      _uiState.update { live ->
+        if (live.pages !== state.pages || live.pageLayoutMode != state.pageLayoutMode) live
+        else live.copy(visibleStripRange = newRange,
+          stripPdfBitmaps = live.stripPdfBitmaps.filterKeys { it in keep || it == live.currentPage?.id })
+      }
       loadStripRangeAsync(meta, state.pages, newRange, centerIdx)
     }
     if (noInFlightGesture && centerIdx != state.currentPageIndex && state.pages.getOrNull(centerIdx)?.id in _uiState.value.stripLayerStrokes) {
