@@ -2374,7 +2374,7 @@ private fun SingleEditorPane(
                 .horizontalScroll(rememberScrollState()),
               horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-              if (simple) IconButton(onClick = { showTabs = false }) {
+              if (simple) HintButton("タブ一覧を閉じる", { showTabs = false }) {
                 Icon(Icons.Default.Close, contentDescription = "タブ一覧を閉じる")
               }
               uiState.openTabMetas.forEach { tabMeta ->
@@ -2523,7 +2523,7 @@ private fun SingleEditorPane(
           tonalElevation = 6.dp,
           shadowElevation = 4.dp,
         ) {
-          IconButton(onClick = viewModel::toggleReadingMode) {
+          HintButton("閲覧モードを終了", viewModel::toggleReadingMode) {
             Icon(Icons.Default.FullscreenExit, contentDescription = "閲覧モードを終了")
           }
         }
@@ -2543,10 +2543,10 @@ private fun SingleEditorPane(
             modifier = Modifier.verticalScroll(rememberScrollState()).padding(vertical = 6.dp, horizontal = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
           ) {
-            IconButton(onClick = viewModel::undo, enabled = uiState.canUndo) {
+            HintButton("元に戻す", viewModel::undo, enabled = uiState.canUndo) {
               Icon(Icons.AutoMirrored.Filled.Undo, "元に戻す")
             }
-            IconButton(onClick = viewModel::redo, enabled = uiState.canRedo) {
+            HintButton("やり直す", viewModel::redo, enabled = uiState.canRedo) {
               Icon(Icons.AutoMirrored.Filled.Redo, "やり直す")
             }
             val highlighter = uiState.currentSlot.toolType == PenToolType.HIGHLIGHTER
@@ -2562,7 +2562,7 @@ private fun SingleEditorPane(
             ToolChip(uiState.activeTool == EditorTool.ERASER, Icons.Default.AutoFixNormal, "消去", false) {
               viewModel.selectTool(EditorTool.ERASER)
             }
-            IconButton(onClick = { viewModel.selectTool(EditorTool.PAN) }) {
+            HintButton("移動", { viewModel.selectTool(EditorTool.PAN) }) {
               Icon(Icons.Default.PanTool, contentDescription = "移動", modifier = Modifier.size(18.dp))
             }
           }
@@ -4436,7 +4436,7 @@ internal fun EditorToolBar(
           )
         },
       )
-      IconButton(onClick = onCycleToolbarEdge, modifier = Modifier.size(48.dp)) {
+      HintButton("ツールバーの位置を変更", onCycleToolbarEdge) {
         Icon(
           Icons.Default.OpenWith,
           contentDescription = "配置切替 (${toolbarPosition.displayName})",
@@ -4591,6 +4591,7 @@ private fun BrushQuickSettingsCard(
   onUpdate: (tool: PenToolType?, sizeDp: Float?, alpha: Float?, stabilization: Float?, pressureGamma: Float?) -> Unit,
   onClose: () -> Unit,
 ) {
+  var deleteTarget by remember { mutableStateOf<PenCaseProfile?>(null) }
   var renameTarget by remember { mutableStateOf<PenCaseProfile?>(null) }
   var renameText by remember { mutableStateOf("") }
 
@@ -4726,19 +4727,13 @@ private fun BrushQuickSettingsCard(
               onClick = { onSelectPenCase(pc) },
               label = { Text(pc.name, style = MaterialTheme.typography.labelSmall) },
             )
-            IconButton(
-              onClick = {
-                renameTarget = pc
-                renameText = pc.name
-              },
-              modifier = Modifier.size(22.dp),
-            ) {
+            HintButton("ケース名を変更", {
+              renameTarget = pc
+              renameText = pc.name
+            }) {
               Icon(Icons.Default.Edit, contentDescription = "名前変更", modifier = Modifier.size(13.dp))
             }
-            IconButton(
-              onClick = { onDeletePenCase(pc.id) },
-              modifier = Modifier.size(22.dp),
-            ) {
+            HintButton("ケース削除", { deleteTarget = pc }) {
               Icon(Icons.Default.Delete, contentDescription = "ケース削除", modifier = Modifier.size(13.dp))
             }
           }
@@ -4746,6 +4741,17 @@ private fun BrushQuickSettingsCard(
         TextButton(onClick = { onSaveNewPenCase("セット${penCases.size + 1}") }) {
           Text("+ケース保存", style = MaterialTheme.typography.labelSmall)
         }
+      }
+      deleteTarget?.let { target ->
+        AlertDialog(
+          onDismissRequest = { deleteTarget = null },
+          title = { Text("ペンケースを削除しますか？") },
+          text = { Text("「${target.name}」を削除します。ノートに書いた線はそのまま残ります。") },
+          confirmButton = { TextButton({ onDeletePenCase(target.id); deleteTarget = null }) {
+            Text("削除", color = MaterialTheme.colorScheme.error)
+          } },
+          dismissButton = { TextButton({ deleteTarget = null }) { Text("キャンセル") } },
+        )
       }
       renameTarget?.let { target ->
         AlertDialog(
@@ -4834,13 +4840,13 @@ private fun ZoomHudPill(
     ) {
       if (activeLayerName.isNotEmpty()) {
         Text(
-          text = if (activeLayerLocked) "$activeLayerName (Lock)" else activeLayerName,
+          text = if (activeLayerLocked) "$activeLayerName（ロック中）" else activeLayerName,
           style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           modifier = Modifier.padding(end = 6.dp),
         )
       }
-      IconButton(onClick = onToggleCanvasLock, modifier = Modifier.size(48.dp)) {
+      HintButton(if (isCanvasLocked) "キャンバス固定解除" else "キャンバス完全固定", onToggleCanvasLock) {
         Icon(
           imageVector = Icons.Default.PanTool,
           contentDescription = if (isCanvasLocked) "キャンバス固定解除" else "キャンバス完全固定",
@@ -4848,7 +4854,7 @@ private fun ZoomHudPill(
           modifier = Modifier.size(16.dp),
         )
       }
-      IconButton(onClick = onToggleZoomLock, modifier = Modifier.size(48.dp)) {
+      HintButton(if (isZoomLocked) "ズームロック解除" else "ズーム倍率ロック", onToggleZoomLock) {
         Icon(
           imageVector = if (isZoomLocked) Icons.Default.Lock else Icons.Default.LockOpen,
           contentDescription = if (isZoomLocked) "ズームロック解除" else "ズーム倍率ロック",
@@ -4856,7 +4862,7 @@ private fun ZoomHudPill(
           modifier = Modifier.size(16.dp),
         )
       }
-      IconButton(onClick = onZoomOut, modifier = Modifier.size(48.dp)) {
+      HintButton("縮小", onZoomOut) {
         Icon(Icons.Default.ZoomOut, contentDescription = "縮小", modifier = Modifier.size(18.dp))
       }
       Text(
@@ -4865,10 +4871,10 @@ private fun ZoomHudPill(
         fontWeight = FontWeight.Medium,
         modifier = Modifier.padding(horizontal = 4.dp),
       )
-      IconButton(onClick = onZoomIn, modifier = Modifier.size(48.dp)) {
+      HintButton("拡大", onZoomIn) {
         Icon(Icons.Default.ZoomIn, contentDescription = "拡大", modifier = Modifier.size(18.dp))
       }
-      IconButton(onClick = onResetFit, modifier = Modifier.size(48.dp)) {
+      HintButton("全体表示", onResetFit) {
         Icon(Icons.Default.CenterFocusStrong, contentDescription = "全体表示", modifier = Modifier.size(18.dp))
       }
     }

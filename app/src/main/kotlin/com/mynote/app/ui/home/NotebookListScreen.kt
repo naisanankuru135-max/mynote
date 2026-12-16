@@ -11,9 +11,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.combinedClickable
@@ -116,6 +118,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -254,6 +257,7 @@ fun NotebookListScreen(
   var showSortMenu by remember { mutableStateOf(false) }
   var dismissBackupBanner by remember { mutableStateOf(false) }
   var editTagsTarget by remember { mutableStateOf<NotebookMeta?>(null) }
+  var coverTarget by remember { mutableStateOf<NotebookMeta?>(null) }
   var renameTarget by remember { mutableStateOf<NotebookMeta?>(null) }
   var renameFolderTarget by remember { mutableStateOf<NotebookFolder?>(null) }
   var deleteFolderTarget by remember { mutableStateOf<NotebookFolder?>(null) }
@@ -836,6 +840,7 @@ fun NotebookListScreen(
             }
           },
           onMoveToFolder = { singleMoveNotebookTarget = it },
+          onChangeCover = { coverTarget = it },
           onEditTags = { editTagsTarget = it },
           onShareToDrive = { meta -> viewModel.shareSingleNotebookToDrive(context, meta) },
           onRenameNotebook = { renameTarget = it },
@@ -1435,6 +1440,32 @@ fun NotebookListScreen(
     shelfPrefs.edit().putString("order", order.joinToString("|")).putStringSet("off", hidden).apply()
     if (ids != uiState.visibleFolders.map { it.id }) viewModel.reorderFolders(ids)
   }, { arrange = false })
+  coverTarget?.let { target ->
+    AlertDialog(
+      onDismissRequest = { coverTarget = null },
+      title = { Text("表紙を変更") },
+      text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+          Text(target.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          CoverStyle.entries.sortedBy { it != CoverStyle.FIRST_PAGE_THUMBNAIL }.forEach { style ->
+            if (style != CoverStyle.PHOTO || target.coverImageFileName != null) {
+              Row(Modifier.fillMaxWidth().selectable(style == target.coverStyle) {
+                viewModel.changeCover(target, style)
+                coverTarget = null
+              }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(style == target.coverStyle, null)
+                Spacer(Modifier.width(12.dp))
+                Text(style.displayName)
+              }
+            }
+          }
+          Text("プレビューは1ページ目を簡略表示します。ロック中や読み込めないときは表示しません。",
+            style = MaterialTheme.typography.bodySmall)
+        }
+      },
+      confirmButton = { TextButton({ coverTarget = null }) { Text("閉じる") } },
+    )
+  }
   renameTarget?.let { target ->
     RenameNotebookDialog(
       currentTitle = target.title,
@@ -1560,6 +1591,7 @@ internal fun DriveHomeShelfContent(
   onTogglePin: (NotebookMeta) -> Unit = {},
   onToggleLock: (NotebookMeta) -> Unit = {},
   onMoveToFolder: (NotebookMeta) -> Unit = {},
+  onChangeCover: (NotebookMeta) -> Unit = {},
   onEditTags: (NotebookMeta) -> Unit = {},
   onShareToDrive: (NotebookMeta) -> Unit = {},
   onRenameNotebook: (NotebookMeta) -> Unit = {},
@@ -1699,11 +1731,13 @@ internal fun DriveHomeShelfContent(
             items(notebooks, key = { "note_${it.id}" }) { meta ->
               val folderName = if (!isHierarchyMode) meta.folderId?.let { folderMap[it]?.name } else null
               val isSelected = meta.id in selectedNotebookIds
-              val coverFile = if (meta.isLocked) null else resolveCoverFile(meta)
+              val permitted = !isTrash && meta.canShowCover(folderMap)
+              val coverFile = if (permitted && meta.coverStyle == CoverStyle.PHOTO) resolveCoverFile(meta) else null
               if (useListLayout) {
                 DriveStyleNotebookListRow(
                   meta = meta,
                   folderName = folderName,
+                  showCover = permitted,
                   coverImageFile = coverFile,
                   onLoadFirstPagePreview = onLoadFirstPagePreview,
                   inTrash = isTrash,
@@ -1714,6 +1748,7 @@ internal fun DriveHomeShelfContent(
                   onTogglePin = { onTogglePin(meta) },
                   onToggleLock = { onToggleLock(meta) },
                   onMoveToFolder = { onMoveToFolder(meta) },
+                  onChangeCover = if (permitted) ({ onChangeCover(meta) }) else null,
                   onEditTags = { onEditTags(meta) },
                   onShareToDrive = { onShareToDrive(meta) },
                   onRename = { onRenameNotebook(meta) },
@@ -1727,6 +1762,7 @@ internal fun DriveHomeShelfContent(
                 NotebookCard(
                   meta = meta,
                   folderName = folderName,
+                  showCover = permitted,
                   coverImageFile = coverFile,
                   onLoadFirstPagePreview = onLoadFirstPagePreview,
                   inTrash = isTrash,
@@ -1738,6 +1774,7 @@ internal fun DriveHomeShelfContent(
                   onTogglePin = { onTogglePin(meta) },
                   onToggleLock = { onToggleLock(meta) },
                   onMoveToFolder = { onMoveToFolder(meta) },
+                  onChangeCover = if (permitted) ({ onChangeCover(meta) }) else null,
                   onEditTags = { onEditTags(meta) },
                   onShareToDrive = { onShareToDrive(meta) },
                   onRename = { onRenameNotebook(meta) },
@@ -1780,7 +1817,7 @@ private fun DriveBreadcrumbBar(
     ) {
       IconButton(
         onClick = { onSelectFolder(activeFolder.parentId) },
-        modifier = Modifier.size(36.dp),
+        modifier = Modifier.size(48.dp),
       ) {
         Icon(
           imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -2226,6 +2263,7 @@ private fun NotebookActionDropdownMenu(
   onDismiss: () -> Unit,
   onTogglePin: (() -> Unit)? = null,
   onMoveToFolder: () -> Unit,
+  onChangeCover: (() -> Unit)? = null,
   onEditTags: () -> Unit,
   onShareToDrive: () -> Unit,
   onRename: () -> Unit,
@@ -2263,6 +2301,11 @@ private fun NotebookActionDropdownMenu(
           onDismiss()
           onMoveToFolder()
         },
+      )
+      if (onChangeCover != null) DropdownMenuItem(
+        text = { Text("表紙を変更") },
+        leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
+        onClick = { onDismiss(); onChangeCover() },
       )
       DropdownMenuItem(
         text = { Text("タグを編集") },
@@ -2347,6 +2390,7 @@ private fun NotebookActionDropdownMenu(
 private fun DriveStyleNotebookListRow(
   meta: NotebookMeta,
   folderName: String?,
+  showCover: Boolean,
   coverImageFile: File?,
   onLoadFirstPagePreview: suspend (NotebookMeta) -> android.graphics.Bitmap? = { null },
   inTrash: Boolean,
@@ -2357,6 +2401,7 @@ private fun DriveStyleNotebookListRow(
   onTogglePin: () -> Unit,
   onToggleLock: () -> Unit,
   onMoveToFolder: () -> Unit,
+  onChangeCover: (() -> Unit)? = null,
   onEditTags: () -> Unit,
   onShareToDrive: () -> Unit,
   onRename: () -> Unit,
@@ -2371,16 +2416,18 @@ private fun DriveStyleNotebookListRow(
     SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()).format(Date(meta.updatedAtMs))
   }
   val coverBmp by produceState<ImageBitmap?>(
-    initialValue = coverImageFile?.let { f -> UiBitmapCache.getCached("file:${f.absolutePath}:${f.lastModified()}:640") },
+    initialValue = coverImageFile?.let { f -> UiBitmapCache.getCached("file:${f.absolutePath}:${f.lastModified()}:320") },
     coverImageFile?.absolutePath,
     coverImageFile?.lastModified(),
+    showCover,
     meta.isLocked,
     meta.id,
     meta.coverStyle,
     meta.updatedAtMs,
   ) {
-    value = coverImageFile?.let { UiBitmapCache.loadFileBitmap(it, 640) }
-      ?: if (!meta.isLocked && meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) onLoadFirstPagePreview(meta)?.asImageBitmap() else null
+    value = null
+    value = coverImageFile?.let { UiBitmapCache.loadFileBitmap(it, 320) }
+      ?: if (showCover && !meta.isLocked && meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) onLoadFirstPagePreview(meta)?.asImageBitmap() else null
   }
   val pageSummary = "${if (meta.hasPdf) "PDF" else meta.template.displayName}・${meta.pageIds.size.coerceAtLeast(1)}P・$dateLabel"
   val subtitleText = buildString {
@@ -2428,12 +2475,12 @@ private fun DriveStyleNotebookListRow(
           ),
         contentAlignment = Alignment.Center,
       ) {
-        val currentCoverBmp = if (meta.isLocked) null else coverBmp
+        val currentCoverBmp = if (meta.isLocked || !showCover) null else coverBmp
         if (currentCoverBmp != null) {
           Image(
             bitmap = currentCoverBmp,
             contentDescription = null,
-            contentScale = ContentScale.Crop,
+            contentScale = if (meta.coverStyle == CoverStyle.PHOTO) ContentScale.Crop else ContentScale.Fit,
             modifier = Modifier.fillMaxSize(),
           )
         } else {
@@ -2527,6 +2574,7 @@ private fun DriveStyleNotebookListRow(
             onDismiss = { menuExpanded = false },
             onTogglePin = onTogglePin,
             onMoveToFolder = onMoveToFolder,
+            onChangeCover = onChangeCover,
             onEditTags = onEditTags,
             onShareToDrive = onShareToDrive,
             onRename = onRename,
@@ -2547,6 +2595,7 @@ private fun DriveStyleNotebookListRow(
 private fun NotebookCard(
   meta: NotebookMeta,
   folderName: String?,
+  showCover: Boolean,
   coverImageFile: File?,
   onLoadFirstPagePreview: suspend (NotebookMeta) -> android.graphics.Bitmap? = { null },
   inTrash: Boolean,
@@ -2558,6 +2607,7 @@ private fun NotebookCard(
   onTogglePin: () -> Unit,
   onToggleLock: () -> Unit,
   onMoveToFolder: () -> Unit,
+  onChangeCover: (() -> Unit)? = null,
   onEditTags: () -> Unit,
   onShareToDrive: () -> Unit,
   onRename: () -> Unit,
@@ -2572,16 +2622,18 @@ private fun NotebookCard(
     SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()).format(Date(meta.updatedAtMs))
   }
   val coverBmp by produceState<ImageBitmap?>(
-    initialValue = coverImageFile?.let { f -> UiBitmapCache.getCached("file:${f.absolutePath}:${f.lastModified()}:640") },
+    initialValue = coverImageFile?.let { f -> UiBitmapCache.getCached("file:${f.absolutePath}:${f.lastModified()}:320") },
     coverImageFile?.absolutePath,
     coverImageFile?.lastModified(),
+    showCover,
     meta.isLocked,
     meta.id,
     meta.coverStyle,
     meta.updatedAtMs,
   ) {
-    value = coverImageFile?.let { UiBitmapCache.loadFileBitmap(it, 640) }
-      ?: if (!meta.isLocked && meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) onLoadFirstPagePreview(meta)?.asImageBitmap() else null
+    value = null
+    value = coverImageFile?.let { UiBitmapCache.loadFileBitmap(it, 320) }
+      ?: if (showCover && !meta.isLocked && meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) onLoadFirstPagePreview(meta)?.asImageBitmap() else null
   }
 
   ElevatedCard(
@@ -2615,12 +2667,12 @@ private fun NotebookCard(
             },
           ),
       ) {
-        val currentCoverBmp = if (meta.isLocked) null else coverBmp
+        val currentCoverBmp = if (meta.isLocked || !showCover) null else coverBmp
         if (currentCoverBmp != null) {
           Image(
             bitmap = currentCoverBmp,
             contentDescription = null,
-            contentScale = ContentScale.Crop,
+            contentScale = if (meta.coverStyle == CoverStyle.PHOTO) ContentScale.Crop else ContentScale.Fit,
             modifier = Modifier.fillMaxSize(),
           )
         } else if (meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) {
@@ -2737,6 +2789,7 @@ private fun NotebookCard(
                   inTrash = false,
                   onDismiss = { menuExpanded = false },
                   onMoveToFolder = onMoveToFolder,
+                  onChangeCover = onChangeCover,
                   onEditTags = onEditTags,
                   onShareToDrive = onShareToDrive,
                   onRename = onRename,
@@ -2764,6 +2817,7 @@ private fun NotebookCard(
                   inTrash = true,
                   onDismiss = { menuExpanded = false },
                   onMoveToFolder = onMoveToFolder,
+                  onChangeCover = onChangeCover,
                   onEditTags = onEditTags,
                   onShareToDrive = onShareToDrive,
                   onRename = onRename,
@@ -2898,19 +2952,7 @@ private fun FolderFormDialog(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             COVER_COLOR_PRESETS.forEach { hex ->
-              val selected = color == hex
-              Box(
-                modifier = Modifier
-                  .size(28.dp)
-                  .clip(CircleShape)
-                  .background(Color(hex))
-                  .border(
-                    width = if (selected) 3.dp else 1.dp,
-                    color = if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
-                    shape = CircleShape,
-                  )
-                  .clickable { color = hex },
-              )
+              com.mynote.app.ui.ColorChoice(hex, color == hex) { color = hex }
             }
           }
         }
@@ -2995,19 +3037,7 @@ private fun MoveToFolderDialog(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           COVER_COLOR_PRESETS.forEach { hex ->
-            val selected = newFolderColor == hex
-            Box(
-              modifier = Modifier
-                .size(26.dp)
-                .clip(CircleShape)
-                .background(Color(hex))
-                .border(
-                  width = if (selected) 3.dp else 1.dp,
-                  color = if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
-                  shape = CircleShape,
-                )
-                .clickable { newFolderColor = hex },
-            )
+            com.mynote.app.ui.ColorChoice(hex, newFolderColor == hex) { newFolderColor = hex }
           }
         }
         Button(
@@ -3279,7 +3309,7 @@ private fun CreateNotebookDialog(
   var orientation by remember { mutableStateOf(PaperOrientation.PORTRAIT) }
   var paperBgColor by remember { mutableLongStateOf(PAPER_BG_COLOR_PRESETS.first()) }
   var paperTexture by remember { mutableStateOf(PaperTexture.PLAIN) }
-  var coverStyle by remember { mutableStateOf(CoverStyle.SPINE_BAND) }
+  var coverStyle by remember { mutableStateOf(CoverStyle.FIRST_PAGE_THUMBNAIL) }
   var coverColor by remember { mutableLongStateOf(COVER_COLOR_PRESETS.first()) }
   var coverPhotoUri by remember { mutableStateOf<Uri?>(null) }
   var aiCoverBytes by remember { mutableStateOf<ByteArray?>(null) }
@@ -3385,25 +3415,21 @@ private fun CreateNotebookDialog(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
             PAPER_BG_COLOR_PRESETS.forEach { bg ->
-              val sel = paperBgColor == bg
-              Box(
-                modifier = Modifier
-                  .size(26.dp)
-                  .clip(CircleShape)
-                  .background(Color(bg))
-                  .border(if (sel) 2.5.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else Color.Gray, CircleShape)
-                  .clickable { paperBgColor = bg },
-              )
+              com.mynote.app.ui.ColorChoice(bg, paperBgColor == bg) { paperBgColor = bg }
             }
           }
         }
         OptionSection("表紙", coverStyle.displayName) {
-          Text("表紙デザイン＆カラー", style = MaterialTheme.typography.labelLarge)
+          Text(when (coverStyle) {
+            CoverStyle.FIRST_PAGE_THUMBNAIL -> "1ページ目を表紙にします。白紙やロック中は内容を表示しません。"
+            CoverStyle.PHOTO -> if (coverPhotoUri == null && aiCoverBytes == null) "「写真を表紙に」から写真を選んでください" else "写真を表紙にします"
+            else -> "表紙デザインと色"
+          }, style = MaterialTheme.typography.labelLarge)
           Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
           ) {
-            CoverStyle.entries.forEach { st ->
+            CoverStyle.entries.sortedBy { it != CoverStyle.FIRST_PAGE_THUMBNAIL }.forEach { st ->
               FilterChip(
                 selected = coverStyle == st,
                 onClick = { coverStyle = st },
@@ -3416,19 +3442,7 @@ private fun CreateNotebookDialog(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             COVER_COLOR_PRESETS.forEach { hex ->
-              val selected = coverColor == hex
-              Box(
-                modifier = Modifier
-                  .size(28.dp)
-                  .clip(CircleShape)
-                  .background(Color(hex))
-                  .border(
-                    width = if (selected) 3.dp else 1.dp,
-                    color = if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
-                    shape = CircleShape,
-                  )
-                  .clickable { coverColor = hex },
-              )
+              com.mynote.app.ui.ColorChoice(hex, coverColor == hex) { coverColor = hex }
             }
           }
 
@@ -3489,6 +3503,7 @@ private fun CreateNotebookDialog(
     confirmButton = {
       val parsedTags = tagsCsv.split(",", "、", " ").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
       TextButton(
+        enabled = coverStyle != CoverStyle.PHOTO || coverPhotoUri != null || aiCoverBytes != null,
         onClick = {
           onCreate(
             CreateNotebookRequest(
@@ -3502,8 +3517,8 @@ private fun CreateNotebookDialog(
               paperTexture = paperTexture,
               coverStyle = coverStyle,
               tags = parsedTags,
-              coverPhotoUri = coverPhotoUri,
-              aiGeneratedCoverBytes = aiCoverBytes,
+              coverPhotoUri = coverPhotoUri.takeIf { coverStyle == CoverStyle.PHOTO },
+              aiGeneratedCoverBytes = aiCoverBytes.takeIf { coverStyle == CoverStyle.PHOTO },
             ),
           )
         },

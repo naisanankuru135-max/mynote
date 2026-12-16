@@ -261,33 +261,13 @@ fun PenCustomizerSheet(
         ) {
           recentColors.forEach { hex ->
             val selected = (slot.colorHex and 0xFFFFFF) == (hex and 0xFFFFFF)
-            Box(contentAlignment = Alignment.TopEnd) {
-              Box(
-                modifier = Modifier
-                  .size(34.dp)
-                  .clip(CircleShape)
-                  .background(Color(hex))
-                  .border(
-                    width = if (selected) 3.dp else 1.dp,
-                    color = if (selected) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.4f),
-                    shape = CircleShape,
-                  )
-                  .clickable {
-                    onUpdate(null, hex, null, null, null)
-                    hexText = String.format("#%06X", (hex and 0xFFFFFF))
-                  },
-              )
-              if (recentColors.size > 1) {
-                Surface(
-                  shape = CircleShape,
-                  color = MaterialTheme.colorScheme.surface,
-                  shadowElevation = 2.dp,
-                  modifier = Modifier
-                    .size(16.dp)
-                    .clickable { onRemoveRecentColor(hex) },
-                ) {
-                  Icon(Icons.Default.Close, contentDescription = "スウォッチ削除", modifier = Modifier.size(12.dp))
-                }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+              com.mynote.app.ui.ColorChoice(hex, selected) {
+                onUpdate(null, hex, null, null, null)
+                hexText = String.format("#%06X", hex and 0xFFFFFF)
+              }
+              if (recentColors.size > 1) HintButton("最近使った色から削除", { onRemoveRecentColor(hex) }) {
+                Icon(Icons.Default.Close, "スウォッチ削除", modifier = Modifier.size(18.dp))
               }
             }
           }
@@ -301,21 +281,10 @@ fun PenCustomizerSheet(
       ) {
         PEN_COLOR_PALETTE.forEach { hex ->
           val selected = (slot.colorHex and 0xFFFFFF) == (hex and 0xFFFFFF)
-          Box(
-            modifier = Modifier
-              .size(34.dp)
-              .clip(CircleShape)
-              .background(Color(hex))
-              .border(
-                width = if (selected) 3.dp else 1.dp,
-                color = if (selected) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.4f),
-                shape = CircleShape,
-              )
-              .clickable {
-                onUpdate(null, hex, null, null, null)
-                hexText = String.format("#%06X", (hex and 0xFFFFFF))
-              },
-          )
+          com.mynote.app.ui.ColorChoice(hex, selected) {
+            onUpdate(null, hex, null, null, null)
+            hexText = String.format("#%06X", hex and 0xFFFFFF)
+          }
         }
       }
 
@@ -1264,21 +1233,10 @@ fun ColorPickerSheet(
       ) {
         EXTENDED_COLOR_PALETTE.forEach { hex ->
           val isSelected = (selectedHex and 0xFFFFFFL) == (hex and 0xFFFFFFL)
-          Box(
-            modifier = Modifier
-              .size(38.dp)
-              .clip(CircleShape)
-              .background(Color(hex))
-              .border(
-                width = if (isSelected) 3.dp else 1.dp,
-                color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.45f),
-                shape = CircleShape,
-              )
-              .clickable {
-                selectedHex = 0xFF000000L or (hex and 0xFFFFFFL)
-                hexText = String.format("#%06X", (hex and 0xFFFFFFL))
-              },
-          )
+          com.mynote.app.ui.ColorChoice(hex, isSelected) {
+            selectedHex = 0xFF000000L or (hex and 0xFFFFFFL)
+            hexText = String.format("#%06X", hex and 0xFFFFFFL)
+          }
         }
       }
 
@@ -1290,33 +1248,13 @@ fun ColorPickerSheet(
         ) {
           recentColors.forEach { hex ->
             val isSelected = (selectedHex and 0xFFFFFFL) == (hex and 0xFFFFFFL)
-            Box(contentAlignment = Alignment.TopEnd) {
-              Box(
-                modifier = Modifier
-                  .size(34.dp)
-                  .clip(CircleShape)
-                  .background(Color(hex))
-                  .border(
-                    width = if (isSelected) 3.dp else 1.dp,
-                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.45f),
-                    shape = CircleShape,
-                  )
-                  .clickable {
-                    selectedHex = 0xFF000000L or (hex and 0xFFFFFFL)
-                    hexText = String.format("#%06X", (hex and 0xFFFFFFL))
-                  },
-              )
-              if (recentColors.size > 1) {
-                Surface(
-                  shape = CircleShape,
-                  color = MaterialTheme.colorScheme.surface,
-                  shadowElevation = 2.dp,
-                  modifier = Modifier
-                    .size(16.dp)
-                    .clickable { onRemoveRecentColor(hex) },
-                ) {
-                  Icon(Icons.Default.Close, contentDescription = "スウォッチ削除", modifier = Modifier.size(12.dp))
-                }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+              com.mynote.app.ui.ColorChoice(hex, isSelected) {
+                selectedHex = 0xFF000000L or (hex and 0xFFFFFFL)
+                hexText = String.format("#%06X", hex and 0xFFFFFFL)
+              }
+              if (recentColors.size > 1) HintButton("最近使った色から削除", { onRemoveRecentColor(hex) }) {
+                Icon(Icons.Default.Close, "スウォッチ削除", modifier = Modifier.size(18.dp))
               }
             }
           }
@@ -1642,12 +1580,12 @@ fun PomodoroTimerPill(
         }
       }
       TextButton(onClick = onToggleMode, modifier = Modifier.heightIn(min = 24.dp)) {
-        Text(if (state.isStopwatchMode) "SW" else "TM", style = MaterialTheme.typography.labelSmall)
+        Text(if (state.isStopwatchMode) "ストップウォッチ" else "タイマー", style = MaterialTheme.typography.labelSmall)
       }
-      IconButton(onClick = onToggleRun, modifier = Modifier.size(28.dp)) {
-        Icon(if (state.isRunning) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+      IconButton(onClick = onToggleRun, modifier = Modifier.size(48.dp)) {
+        Icon(if (state.isRunning) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = if (state.isRunning) "一時停止" else "開始", modifier = Modifier.size(16.dp))
       }
-      IconButton(onClick = { onReset(state.presetMinutes) }, modifier = Modifier.size(28.dp)) {
+      IconButton(onClick = { onReset(state.presetMinutes) }, modifier = Modifier.size(48.dp)) {
         Icon(Icons.Default.Refresh, contentDescription = "リセット", modifier = Modifier.size(16.dp))
       }
       TextButton(onClick = onCycleAmbientMode, modifier = Modifier.heightIn(min = 24.dp)) {
@@ -1716,29 +1654,15 @@ fun EditTextBoxDialog(
           }
         }
         Text("文字色", style = MaterialTheme.typography.labelLarge)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
           textColors.forEach { c ->
-            Box(
-              modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(Color(c))
-                .border(if (textColorHex == c) 2.5.dp else 1.dp, if (textColorHex == c) MaterialTheme.colorScheme.primary else Color.Gray, CircleShape)
-                .clickable { textColorHex = c },
-            )
+            com.mynote.app.ui.ColorChoice(c, textColorHex == c) { textColorHex = c }
           }
         }
         Text("背景色 (左端=透明)", style = MaterialTheme.typography.labelLarge)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
           bgColors.forEach { c ->
-            Box(
-              modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(if ((c ushr 24) == 0L) Color.White else Color(c))
-                .border(if (bgColorHex == c) 2.5.dp else 1.dp, if (bgColorHex == c) MaterialTheme.colorScheme.primary else Color.Gray, CircleShape)
-                .clickable { bgColorHex = c },
-            )
+            com.mynote.app.ui.ColorChoice(c, bgColorHex == c) { bgColorHex = c }
           }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1779,16 +1703,9 @@ fun EditTextBoxDialog(
           modifier = Modifier.fillMaxWidth(),
         ) { Text("この書式を既定スタイルとして保存") }
         if (decorationUnderline) {
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             underlineColors.forEach { c ->
-              Box(
-                modifier = Modifier
-                  .size(26.dp)
-                  .clip(CircleShape)
-                  .background(Color(c))
-                  .border(if (underlineColorHex == c) 2.5.dp else 1.dp, if (underlineColorHex == c) MaterialTheme.colorScheme.primary else Color.Gray, CircleShape)
-                  .clickable { underlineColorHex = c },
-              )
+              com.mynote.app.ui.ColorChoice(c, underlineColorHex == c) { underlineColorHex = c }
             }
           }
         }
@@ -1868,16 +1785,9 @@ fun EditStickyNoteDialog(
         OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("タイトル") }, singleLine = true)
         OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("メモ本文") }, minLines = 3)
         Text("付箋カラー", style = MaterialTheme.typography.labelLarge)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
           stickyColors.forEach { c ->
-            Box(
-              modifier = Modifier
-                .size(30.dp)
-                .clip(CircleShape)
-                .background(Color(c))
-                .border(if (colorHex == c) 2.5.dp else 1.dp, if (colorHex == c) MaterialTheme.colorScheme.primary else Color.Gray, CircleShape)
-                .clickable { colorHex = c },
-            )
+            com.mynote.app.ui.ColorChoice(c, colorHex == c) { colorHex = c }
           }
         }
       }

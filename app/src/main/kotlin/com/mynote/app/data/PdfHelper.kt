@@ -139,9 +139,28 @@ object PdfHelper {
     }
   }
 
-  /**
-   * Renders a single page from [pdfFile] at [targetWidthPx] into a cached ARGB [Bitmap].
-   */
+  // A shelf visit must not pin an editor PDF session or populate the full-page bitmap cache.
+  internal suspend fun renderShelfPdf(file: File, index: Int, rotation: Int, target: Bitmap): Boolean =
+    pdfMutex.withLock {
+      if (!file.isFile) return@withLock false
+      ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+        PdfRenderer(fd).use { renderer ->
+          if (index !in 0 until renderer.pageCount) return@withLock false
+          renderer.openPage(index).use { page ->
+            val bounds = android.graphics.RectF(0f, 0f, page.width.toFloat(), page.height.toFloat())
+            val transform = Matrix().apply { setRotate(rotation.toFloat()) }
+            transform.mapRect(bounds)
+            transform.postTranslate(-bounds.left, -bounds.top)
+            transform.postScale(target.width / bounds.width(), target.height / bounds.height())
+            target.eraseColor(Color.WHITE)
+            page.render(target, null, transform, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+          }
+        }
+      }
+      true
+    }
+
+  /** Renders a single page from [pdfFile] at [targetWidthPx] into a cached ARGB [Bitmap]. */
   suspend fun renderPdfPageBitmap(
     pdfFile: File,
     pdfPageIndex: Int,

@@ -76,7 +76,7 @@ enum class CoverStyle(val displayName: String) {
   CRAFT("クラフト調"),
   MINIMAL_GRID("ミニマル方眼"),
   PHOTO("写真表紙"),
-  FIRST_PAGE_THUMBNAIL("1ページ目表示"),
+  FIRST_PAGE_THUMBNAIL("1ページ目のプレビュー"),
 }
 
 @Serializable

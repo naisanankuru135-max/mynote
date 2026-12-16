@@ -71,6 +71,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -123,7 +124,7 @@ fun PopupMiniNoteOverlay(
           fontWeight = FontWeight.Bold,
           modifier = Modifier.weight(1f),
         )
-        IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
+        IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
           Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(18.dp))
         }
       }
@@ -217,6 +218,7 @@ fun PdfMindMapSidePanel(
           }
         }
         items(nodes, key = { it.id }) { node ->
+          val ink = if (Color(node.colorHex).luminance() > .179f) Color.Black else Color.White
           val parentTitle = nodes.firstOrNull { it.id == node.parentId }?.title
           Surface(
             color = Color(node.colorHex),
@@ -241,7 +243,7 @@ fun PdfMindMapSidePanel(
                   Text(
                     "↳ $parentTitle",
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF334155),
+                    color = ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -251,12 +253,12 @@ fun PdfMindMapSidePanel(
                 }
                 IconButton(
                   onClick = { selectedParentId = if (selectedParentId == node.id) null else node.id },
-                  modifier = Modifier.size(26.dp),
+                  modifier = Modifier.size(48.dp),
                 ) {
                   Icon(
-                    Icons.Default.Add,
-                    contentDescription = "親ノードにする",
-                    tint = if (selectedParentId == node.id) Color(0xFF1D4ED8) else Color(0xFF475569),
+                    if (selectedParentId == node.id) Icons.Default.Close else Icons.Default.Add,
+                    contentDescription = if (selectedParentId == node.id) "親ノードを解除" else "親ノードにする",
+                    tint = ink,
                     modifier = Modifier.size(16.dp),
                   )
                 }
@@ -269,13 +271,13 @@ fun PdfMindMapSidePanel(
               Text(
                 node.title,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF0F172A),
+                color = ink,
               )
               if (node.excerptText.isNotBlank()) {
                 Text(
                   node.excerptText,
                   style = MaterialTheme.typography.bodySmall,
-                  color = Color(0xFF334155),
+                  color = ink,
                   maxLines = 3,
                   overflow = TextOverflow.Ellipsis,
                 )
@@ -368,45 +370,34 @@ fun MiniBrowserSidePanel(
         .fillMaxSize()
         .padding(top = 64.dp),
     ) {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 8.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-      ) {
-        IconButton(
-          onClick = { webViewRef?.goBack() },
-          modifier = Modifier.size(32.dp),
-        ) {
-          Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "戻る", modifier = Modifier.size(18.dp))
-        }
+      fun openAddress() {
+        val dest = normalizeTarget(urlInput)
+        currentUrl = dest
+        webViewRef?.loadUrl(dest)
+      }
+      Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(
           value = urlInput,
           onValueChange = { urlInput = it },
           singleLine = true,
           placeholder = { Text("URLまたは検索語") },
+          keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Go),
+          keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { openAddress() }),
           modifier = Modifier.weight(1f),
         )
-        IconButton(
-          onClick = {
-            val dest = normalizeTarget(urlInput)
-            currentUrl = dest
-            webViewRef?.loadUrl(dest)
-          },
-          modifier = Modifier.size(32.dp),
-        ) {
-          Icon(Icons.Default.Refresh, contentDescription = "開く", modifier = Modifier.size(18.dp))
+        HintButton("開く", { openAddress() }) {
+          Icon(Icons.Default.Refresh, contentDescription = "開く")
         }
-        IconButton(
-          onClick = { onPasteUrlToNote(webViewRef?.url ?: currentUrl) },
-          modifier = Modifier.size(32.dp),
-        ) {
-          Icon(Icons.Default.ContentCopy, contentDescription = "URLをノートへ貼付", modifier = Modifier.size(18.dp))
+      }
+      Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        HintButton("戻る", { webViewRef?.goBack() }) {
+          Icon(Icons.AutoMirrored.Filled.ArrowBack, "戻る")
         }
-        IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
-          Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(18.dp))
+        Spacer(Modifier.weight(1f))
+        HintButton("URLをノートへ貼付", { onPasteUrlToNote(webViewRef?.url ?: currentUrl) }) {
+          Icon(Icons.Default.ContentCopy, "URLをノートへ貼付")
         }
+        HintButton("閉じる", onClose) { Icon(Icons.Default.Close, "閉じる") }
       }
 
       if (loadProgress in 1..99) {
@@ -518,7 +509,7 @@ fun LiveCaptionSummaryPanel(
             )
           }
         }
-        IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
+        IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
           Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(18.dp))
         }
       }

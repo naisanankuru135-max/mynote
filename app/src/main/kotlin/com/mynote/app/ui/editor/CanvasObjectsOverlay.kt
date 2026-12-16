@@ -1109,20 +1109,20 @@ fun CanvasObjectsOverlay(
                 if (allowQuarterTurn) apply("左に90度回転", 1f, (-Math.PI / 2).toFloat())
               }
             }
-            IconButton(onClick = { onCopyLassoSelection(false) }, modifier = Modifier.size(44.dp)) {
+            IconButton(onClick = { onCopyLassoSelection(false) }, modifier = Modifier.size(48.dp)) {
               Icon(Icons.Default.ContentCopy, contentDescription = "コピー", modifier = Modifier.size(18.dp))
             }
-            IconButton(onClick = { onCopyLassoSelection(true) }, modifier = Modifier.size(44.dp)) {
+            IconButton(onClick = { onCopyLassoSelection(true) }, modifier = Modifier.size(48.dp)) {
               Icon(Icons.Default.Crop, contentDescription = "切り取り", modifier = Modifier.size(18.dp))
             }
           }
-          IconButton(onClick = onDuplicateLassoSelection, modifier = Modifier.size(44.dp)) {
+          IconButton(onClick = onDuplicateLassoSelection, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Default.Add, contentDescription = "複製", modifier = Modifier.size(18.dp))
           }
-          IconButton(onClick = onDeleteLassoSelection, modifier = Modifier.size(44.dp)) {
+          IconButton(onClick = onDeleteLassoSelection, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Default.Delete, contentDescription = "削除", modifier = Modifier.size(18.dp))
           }
-          IconButton(onClick = onRestyleLasso, modifier = Modifier.size(32.dp)) {
+          IconButton(onClick = onRestyleLasso, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Default.Brush, contentDescription = "選択ペン色で変更", modifier = Modifier.size(18.dp))
           }
           TextButton(onClick = onConvertLassoToText) {
@@ -1239,7 +1239,7 @@ fun CanvasObjectsOverlay(
               )
             }
           }
-          IconButton(onClick = onClearLassoSelection, modifier = Modifier.size(32.dp)) {
+          IconButton(onClick = onClearLassoSelection, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Default.Close, contentDescription = "選択解除", modifier = Modifier.size(18.dp))
           }
         }
@@ -1604,16 +1604,17 @@ private fun BackgroundDecorEditHandle(
         modifier = Modifier
           .align(Alignment.TopEnd)
           .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f), RoundedCornerShape(10.dp))
+          .horizontalScroll(rememberScrollState())
           .padding(horizontal = 4.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
       ) {
-        IconButton(onClick = { onResizeScale(1.15f) }, modifier = Modifier.size(26.dp)) {
+        IconButton(onClick = { onResizeScale(1.15f) }, modifier = Modifier.size(48.dp)) {
           Icon(Icons.Default.OpenInFull, contentDescription = "拡大", modifier = Modifier.size(14.dp))
         }
-        IconButton(onClick = onRotateStep, modifier = Modifier.size(26.dp)) {
+        IconButton(onClick = onRotateStep, modifier = Modifier.size(48.dp)) {
           Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "回転", modifier = Modifier.size(14.dp))
         }
-        IconButton(onClick = onToggleTint, modifier = Modifier.size(26.dp)) {
+        IconButton(onClick = onToggleTint, modifier = Modifier.size(48.dp)) {
           Icon(
             Icons.Default.Palette,
             contentDescription = "単色ティント切替",
@@ -1621,10 +1622,10 @@ private fun BackgroundDecorEditHandle(
             modifier = Modifier.size(14.dp),
           )
         }
-        IconButton(onClick = onToggleOpacity, modifier = Modifier.size(26.dp)) {
+        IconButton(onClick = onToggleOpacity, modifier = Modifier.size(48.dp)) {
           Icon(Icons.Default.Visibility, contentDescription = "透明度切替", modifier = Modifier.size(14.dp))
         }
-        IconButton(onClick = onToggleClip, modifier = Modifier.size(26.dp)) {
+        IconButton(onClick = onToggleClip, modifier = Modifier.size(48.dp)) {
           Icon(
             Icons.Default.Crop,
             contentDescription = "ページ内クリップ",
@@ -1632,7 +1633,7 @@ private fun BackgroundDecorEditHandle(
             modifier = Modifier.size(14.dp),
           )
         }
-        IconButton(onClick = onDelete, modifier = Modifier.size(26.dp)) {
+        IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
           Icon(Icons.Default.Delete, contentDescription = "削除", modifier = Modifier.size(14.dp))
         }
       }

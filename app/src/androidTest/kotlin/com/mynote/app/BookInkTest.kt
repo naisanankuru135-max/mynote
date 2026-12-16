@@ -22,6 +22,24 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class BookInkTest {
+  @Test fun shelfPreviewRendersInkWithoutOpeningTheEditor() = runBlocking {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val repo = FileNotebookRepository(File(app.cacheDir, UUID.randomUUID().toString()))
+    val meta = repo.createNotebook("筆記", NotebookMode.PAGED, PaperTemplate.GRID, 0xff006655)
+    val page = requireNotNull(repo.loadNotebookDocument(meta.id)).pages.first()
+    val inputs = MutableStrokeInputBatch()
+    inputs.add(InputToolType.STYLUS, 20f, 20f, 0L)
+    inputs.add(InputToolType.STYLUS, 540f, 540f, 80L)
+    val ink = TimedStroke(Stroke(brush = defaultPenBox().first().copy(sizeDp = 8f).toBrush(), inputs = inputs))
+    repo.saveLayerStrokes(meta.id, page.id, page.layers.first().id, List(2000) { ink })
+    val previews = ShelfPreview(repo)
+    val sample = requireNotNull(previews.load(meta))
+    assertTrue(sample.width <= 288 && sample.height <= 288)
+    assertNotEquals(sample.getPixel(0, 0), sample.getPixel(50, 50))
+    assertNull(previews.load(meta.copy(isLocked = true)))
+    assertSame(sample, previews.load(meta))
+  }
+
   @Test fun nativeCrossingUndoRedoAndPairedPdf() = runBlocking {
     val app = ApplicationProvider.getApplicationContext<Application>()
     val dir = File(app.cacheDir, UUID.randomUUID().toString()).apply { mkdirs() }
@@ -58,6 +76,10 @@ class BookInkTest {
       val file = File(dir, "pair.pdf")
       file.outputStream().use { PdfHelper.exportNotebookToPdf(repo,requireNotNull(repo.loadNotebookDocument(id)),it,
         PdfExportOptions(asSpread=true),app) }
+      val thumb = android.graphics.Bitmap.createBitmap(288, 204, android.graphics.Bitmap.Config.ARGB_8888)
+      assertTrue(PdfHelper.renderShelfPdf(file, 0, 0, thumb))
+      assertTrue(PdfHelper.renderShelfPdf(file, 0, 90, thumb))
+      assertFalse(PdfHelper.renderShelfPdf(file, 2, 0, thumb))
       val pdf = PdfRenderer(ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY))
       try {
         assertEquals(2,pdf.pageCount)

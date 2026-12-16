@@ -41,16 +41,19 @@ internal fun recordRead(context: Context, id: String) {
 
 internal fun homeOrder(notes: List<NotebookMeta>, folders: List<NotebookFolder>, reads: Map<String, *>): List<NotebookMeta> {
   val parents = folders.associateBy { it.id }
-  return notes.filter { note ->
-    var id = note.folderId
-    var remaining = parents.size
-    while (id != null) {
-      val folder = parents[id] ?: return@filter false
-      if (folder.isLocked || remaining-- <= 0) return@filter false
-      id = folder.parentId
-    }
-    !note.isLocked && note.deletedAtMs == null
-  }.sortedWith(compareByDescending<NotebookMeta> { reads[it.id] as? Long ?: 0L }.thenByDescending { it.updatedAtMs })
+  return notes.filter { it.canShowCover(parents) }.sortedWith(compareByDescending<NotebookMeta> { reads[it.id] as? Long ?: 0L }.thenByDescending { it.updatedAtMs })
+}
+
+internal fun NotebookMeta.canShowCover(parents: Map<String, NotebookFolder>): Boolean {
+  if (isLocked || deletedAtMs != null) return false
+  var next = folderId
+  var remaining = parents.size
+  while (next != null) {
+    val folder = parents[next] ?: return false
+    if (folder.isLocked || remaining-- <= 0) return false
+    next = folder.parentId
+  }
+  return true
 }
 
 internal fun since(ms: Long): String = when (val minutes = ms.coerceAtLeast(0L) / 60000L) {
@@ -236,12 +239,12 @@ private fun Cover(note: NotebookMeta, modifier: Modifier, preview: suspend (Note
       }, color = Color(0xff273240), style = MaterialTheme.typography.labelSmall, maxLines = 1)
     }
     if (!note.isLocked && (note.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL || note.coverStyle == CoverStyle.PHOTO)) {
-      key(note.id, note.updatedAtMs) {
+      key(note.id, note.updatedAtMs, note.coverStyle) {
         val sample by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null) {
-          delay(350)
+          if (note.coverStyle == CoverStyle.PHOTO) delay(200)
           value = preview(note)
         }
-        sample?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        sample?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = if (note.coverStyle == CoverStyle.PHOTO) ContentScale.Crop else ContentScale.Fit) }
       }
     }
   }

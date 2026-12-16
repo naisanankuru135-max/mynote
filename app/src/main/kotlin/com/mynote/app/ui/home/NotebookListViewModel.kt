@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import kotlinx.coroutines.sync.withLock
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
@@ -761,46 +760,22 @@ class NotebookListViewModel(
     }
   }
 
-  private val thumbnailMutex = kotlinx.coroutines.sync.Mutex()
-  private val shelfThumbnails = object : LinkedHashMap<String, java.lang.ref.WeakReference<Bitmap>>(12, .75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, java.lang.ref.WeakReference<Bitmap>>?): Boolean = size > 12
-  }
-  suspend fun loadFirstPagePreviewBitmap(meta: NotebookMeta): Bitmap? = try {
-    if (meta.isLocked) null else thumbnailMutex.withLock {
-      val key = "${meta.id}:${meta.updatedAtMs}:${meta.pageIds.firstOrNull()}"
-      shelfThumbnails[key]?.get()?.takeUnless { it.isRecycled }
-        ?: readPreview(meta)?.also { shelfThumbnails[key] = java.lang.ref.WeakReference(it) }
-    }
-  } catch (cancelled: kotlinx.coroutines.CancellationException) {
-    throw cancelled
-  } catch (_: Exception) {
-    null // The shelf can still show the notebook title and default cover.
-  }
+  private val previews = com.mynote.app.data.ShelfPreview(repository)
 
-  private suspend fun readPreview(meta: NotebookMeta): Bitmap? = withContext(Dispatchers.IO) {
-    val doc = repository.loadNotebookDocument(meta.id) ?: return@withContext null
-    val firstPage = doc.pages.firstOrNull() ?: return@withContext null
-    if (meta.mode == NotebookMode.PAGED && firstPage.pdfPageIndex == null &&
-        firstPage.totalWidthDp in 100f..3000f && firstPage.totalHeightDp in 100f..3000f) {
-      val scale = 360f / maxOf(firstPage.totalWidthDp, firstPage.totalHeightDp)
-      return@withContext PdfHelper.renderPageToBitmap(repository, meta.id, meta, firstPage, scale)
-    }
-    val pdfIdx = firstPage.pdfPageIndex
-    if (pdfIdx != null) {
-      val pdfFile = if (!firstPage.pdfSourceFileName.isNullOrBlank()) {
-        repository.getPdfSourceFile(meta.id, firstPage.pdfSourceFileName)
-      } else {
-        repository.getPdfFile(meta.id)
-      }
-      if (pdfFile.exists()) {
-        return@withContext PdfHelper.renderPdfPageBitmap(pdfFile, pdfIdx, 480, firstPage.rotationDegrees, pixelBudget = 512 * 1024)
+  suspend fun loadFirstPagePreviewBitmap(meta: NotebookMeta): Bitmap? = previews.load(meta)
+
+  fun changeCover(meta: NotebookMeta, style: CoverStyle) {
+    if (meta.isLocked || meta.coverStyle == style) return
+    viewModelScope.launch {
+      try {
+        repository.updateNotebookCover(meta.id, meta.coverColorHex, style, meta.coverImageFileName)
+        reportStatus("表紙を「${style.displayName}」に変更しました")
+      } catch (cancel: kotlinx.coroutines.CancellationException) {
+        throw cancel
+      } catch (_: Exception) {
+        reportStatus("表紙を変更できませんでした。ノートを確認してもう一度お試しください")
       }
     }
-    val objs = repository.loadPageObjects(meta.id, firstPage.id)
-    val firstImg = objs.images.firstOrNull { !it.isSvg } ?: return@withContext null
-    val f = repository.resolveMediaFile(meta.id, firstImg.fileName)
-    if (!f.exists()) return@withContext null
-    com.mynote.app.data.BackgroundDecorRenderer.decodeSampledBitmap(f, 640)
   }
 
   fun createFolderAndMoveSelected(folderName: String, colorHex: Long = COVER_COLOR_PRESETS.first()) {
@@ -837,7 +812,7 @@ class NotebookListViewModel(
     paperOrientation: PaperOrientation = PaperOrientation.PORTRAIT,
     paperBackgroundColorHex: Long = 0xFFFFFEFBL,
     paperTexture: PaperTexture = PaperTexture.PLAIN,
-    coverStyle: CoverStyle = CoverStyle.SPINE_BAND,
+    coverStyle: CoverStyle = CoverStyle.FIRST_PAGE_THUMBNAIL,
     tags: List<String> = emptyList(),
     coverPhotoUri: Uri? = null,
     aiGeneratedCoverBytes: ByteArray? = null,

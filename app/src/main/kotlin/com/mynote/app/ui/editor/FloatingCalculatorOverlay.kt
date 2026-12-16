@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
@@ -211,7 +213,7 @@ fun FloatingCalculatorOverlay(
     ) {
       Column(
         verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.padding(10.dp),
+        modifier = Modifier.verticalScroll(rememberScrollState()).padding(10.dp),
       ) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
@@ -220,12 +222,12 @@ fun FloatingCalculatorOverlay(
           Text("フローティング電卓", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
           FilledTonalButton(
             onClick = { degMode = !degMode },
-            modifier = Modifier.size(width = 58.dp, height = 28.dp),
+            modifier = Modifier.size(width = 58.dp, height = 48.dp),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
           ) {
             Text(if (degMode) "DEG" else "RAD", style = MaterialTheme.typography.labelSmall)
           }
-          IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+          IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Filled.Close, contentDescription = "閉じる", modifier = Modifier.size(16.dp))
           }
         }
@@ -262,7 +264,7 @@ fun FloatingCalculatorOverlay(
             FilledTonalButton(
               onClick = { expr += tok },
               contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-              modifier = Modifier.weight(1f).size(height = 34.dp, width = 40.dp),
+              modifier = Modifier.weight(1f).size(height = 48.dp, width = 48.dp),
             ) {
               Text(tok.removeSuffix("("), style = MaterialTheme.typography.labelSmall)
             }
@@ -281,7 +283,7 @@ fun FloatingCalculatorOverlay(
               FilledTonalButton(
                 onClick = { expr += key },
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-                modifier = Modifier.weight(1f).size(height = 38.dp, width = 44.dp),
+                modifier = Modifier.weight(1f).size(height = 48.dp, width = 48.dp),
               ) {
                 Text(key, fontWeight = FontWeight.SemiBold)
               }

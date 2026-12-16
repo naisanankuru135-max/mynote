@@ -62,8 +62,10 @@ internal fun SortHandle(index: Int, count: Int, label: String, move: (Int) -> Un
     leading()
     Text(label, Modifier.weight(1f).padding(horizontal = 8.dp), maxLines = 1)
     Icon(Icons.Default.DragHandle, "$label の順序", Modifier.size(48.dp)
-      .semantics { customActions = listOf(CustomAccessibilityAction("上へ") { latest(index-1); true },
-        CustomAccessibilityAction("下へ") { latest(index+1); true }) }
+      .semantics { customActions = buildList {
+        if (index > 0) add(CustomAccessibilityAction("上へ") { latest(index-1); true })
+        if (index + 1 < count) add(CustomAccessibilityAction("下へ") { latest(index+1); true })
+      } }
       .pointerInput(index,count) {
         detectDragGestures(onDragEnd = {
           latest((index + (dy / step).roundToInt()).coerceIn(0,count-1)); dy = 0f

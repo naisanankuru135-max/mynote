@@ -330,13 +330,13 @@ private fun DocumentBlockRow(
           )
         }
         Spacer(modifier = Modifier.weight(1f))
-        IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(28.dp)) {
+        IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(48.dp)) {
           Icon(Icons.Default.ArrowUpward, contentDescription = "上へ", modifier = Modifier.size(16.dp))
         }
-        IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(28.dp)) {
+        IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(48.dp)) {
           Icon(Icons.Default.ArrowDownward, contentDescription = "下へ", modifier = Modifier.size(16.dp))
         }
-        IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+        IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
           Icon(Icons.Default.Delete, contentDescription = "削除", modifier = Modifier.size(16.dp))
         }
       }

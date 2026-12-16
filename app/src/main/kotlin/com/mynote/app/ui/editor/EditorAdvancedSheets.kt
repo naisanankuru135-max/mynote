@@ -473,7 +473,7 @@ fun ZoomWritingBoxOverlay(
           TextButton(onClick = { onMoveTarget(40f, 0f) }) { Text("→") }
           TextButton(onClick = onAdvanceRight) { Text("送り") }
           TextButton(onClick = onCarriageReturn) { Text("改行") }
-          IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
+          IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(16.dp))
           }
         }

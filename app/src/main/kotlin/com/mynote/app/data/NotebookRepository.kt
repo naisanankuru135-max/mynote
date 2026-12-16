@@ -120,7 +120,7 @@ interface NotebookRepository {
     paperOrientation: PaperOrientation = PaperOrientation.PORTRAIT,
     paperBackgroundColorHex: Long = 0xFFFFFEFBL,
     paperTexture: PaperTexture = PaperTexture.PLAIN,
-    coverStyle: CoverStyle = CoverStyle.SPINE_BAND,
+    coverStyle: CoverStyle = CoverStyle.FIRST_PAGE_THUMBNAIL,
     tags: List<String> = emptyList(),
   ): NotebookMeta
 
@@ -459,6 +459,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         createdAtMs = now,
         updatedAtMs = now,
         pageIds = pages.map { it.id },
+        coverStyle = CoverStyle.FIRST_PAGE_THUMBNAIL,
         coverColorHex = coverColorHex,
         folderId = folderId,
       )
@@ -547,6 +548,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       createdAtMs = now,
       updatedAtMs = now,
       pageIds = pages.map { it.id },
+      coverStyle = CoverStyle.FIRST_PAGE_THUMBNAIL,
       coverColorHex = coverColorHex,
       folderId = folderId,
     )
@@ -1030,6 +1032,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         createdAtMs = now,
         updatedAtMs = now,
         pageIds = destPages.map { it.id },
+        coverStyle = CoverStyle.FIRST_PAGE_THUMBNAIL,
         coverColorHex = coverColorHex,
         tags = listOf("まとめ"),
       )
@@ -2600,6 +2603,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         createdAtMs = now,
         updatedAtMs = now,
         pageIds = plan.pages.map { it.id },
+        coverStyle = CoverStyle.FIRST_PAGE_THUMBNAIL,
         coverColorHex = coverColorHex,
         folderId = folderId,
       )

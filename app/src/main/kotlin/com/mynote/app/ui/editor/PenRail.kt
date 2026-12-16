@@ -194,7 +194,7 @@ internal fun PenOrganizer(box: List<PenSlot>, initial: List<String>, wasLocal: B
   var shift by remember { mutableFloatStateOf(0f) }
   val pitch = with(LocalDensity.current) { 48.dp.toPx() }
   AlertDialog(onDismissRequest = dismiss, title = { Text("このノートのペン") }, text = {
-    Column {
+    Column(Modifier.verticalScroll(rememberScrollState())) {
       SettingSwitch("このノート専用の色・太さにする", local) { local = !local }
       Text(if (local) "ペンの種類・色・太さをこのノートだけに保存します。"
         else if (wasLocal) "完了すると専用のペン設定を解除し、共通のペンに戻ります。"
@@ -207,8 +207,10 @@ internal fun PenOrganizer(box: List<PenSlot>, initial: List<String>, wasLocal: B
             .background(if (i == dragging) MaterialTheme.colorScheme.primaryContainer else Color.Transparent, RoundedCornerShape(12.dp))
             .semantics {
               contentDescription = slot.liveName()
-              customActions = listOf(CustomAccessibilityAction("左へ") { ids = reordered(ids,i,i-1); true },
-                CustomAccessibilityAction("右へ") { ids = reordered(ids,i,i+1); true })
+              customActions = buildList {
+                if (i > 0) add(CustomAccessibilityAction("左へ") { ids = reordered(ids,i,i-1); true })
+                if (i < ids.lastIndex) add(CustomAccessibilityAction("右へ") { ids = reordered(ids,i,i+1); true })
+              }
             }.pointerInput(ids, i) {
               detectDragGestures(onDragStart = { dragging = i }, onDragEnd = {
                 ids = reordered(ids, i, (i + (shift / pitch).roundToInt()).coerceIn(ids.indices))
@@ -219,7 +221,7 @@ internal fun PenOrganizer(box: List<PenSlot>, initial: List<String>, wasLocal: B
           }
         }
       }
-      Column(Modifier.weight(1f, false).verticalScroll(rememberScrollState())) {
+      Column {
         box.forEach { slot ->
           val selected = slot.id in ids
           val enabled = if (selected) ids.size > 1 else ids.size < 8

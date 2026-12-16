@@ -120,6 +120,25 @@ class WorkspaceAuditUiTest {
     assertEquals(listOf("b","a"),saved)
   }
 
+  @Test fun libraryOffersCoverChangesAndHidesLockedFolderContents() {
+    val folder = NotebookFolder(id = "private", name = "個人", isLocked = true)
+    val note = NotebookMeta(id = "visible", title = "数学", coverStyle = CoverStyle.FIRST_PAGE_THUMBNAIL)
+    val hidden = note.copy(id = "other", folderId = folder.id)
+    val requests = mutableListOf<String>()
+    var selected: String? = null
+    rule.setContent {
+      MyNoteTheme {
+        DriveHomeShelfContent(emptyList(), listOf(folder), listOf(note, hidden), emptyMap(), emptyMap(), null, false, true,
+          onLoadFirstPagePreview = { requests.add(it.id); null }, onChangeCover = { selected = it.id })
+      }
+    }
+    rule.waitForIdle()
+    assertEquals(listOf(note.id), requests)
+    rule.onAllNodesWithContentDescription("メニュー")[0].performClick()
+    rule.onNodeWithText("表紙を変更").performScrollTo().performClick()
+    assertEquals(note.id, selected)
+  }
+
   @Test fun groupOrderAppliesInMiniBar() {
     rule.setContent {
       MyNoteTheme {
