@@ -1,6 +1,18 @@
 package com.mynote.app
 
 import android.content.Context
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Matrix
+import androidx.compose.ui.platform.LocalView
+import androidx.ink.brush.Brush
+import androidx.ink.brush.StockBrushes
+import androidx.ink.brush.compose.createWithComposeColor
+import com.mynote.app.ui.editor.GuardedInk
+import java.util.concurrent.atomic.AtomicInteger
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -22,6 +34,36 @@ import java.util.UUID
 @RunWith(AndroidJUnit4::class)
 class NativeEditorStartupTest {
   @get:Rule val rule = createComposeRule()
+
+  @Test fun moveWithoutDownThenWriteOnFreshCanvas() {
+    lateinit var view: View
+    val completed = AtomicInteger()
+    val brush = Brush.createWithComposeColor(StockBrushes.pressurePen(), Color.Black, 4f, 0.1f)
+    rule.setContent {
+      view = LocalView.current
+      GuardedInk(brush, { brush }, Matrix(), Matrix()) { completed.addAndGet(it.size) }
+    }
+    rule.runOnIdle {
+      // Bypass ViewGroup's routing of an ongoing gesture to the old screen.
+      // The new Compose owner sees pressed=true on MOVE without a prior DOWN.
+      val start = SystemClock.uptimeMillis() - 50
+      fun send(action: Int, time: Long, x: Float) {
+        val event = MotionEvent.obtain(start, start + time, action, x, view.height / 2f, 0)
+        event.source = InputDevice.SOURCE_TOUCHSCREEN
+        try {
+          view.dispatchTouchEvent(event)
+        } finally {
+          event.recycle()
+        }
+      }
+      send(MotionEvent.ACTION_MOVE, 0, 100f)
+      send(MotionEvent.ACTION_UP, 5, 110f)
+      send(MotionEvent.ACTION_DOWN, 10, 120f)
+      send(MotionEvent.ACTION_MOVE, 25, 170f)
+      send(MotionEvent.ACTION_UP, 40, 200f)
+    }
+    rule.waitUntil(15000) { completed.get() == 1 }
+  }
 
   @Test fun createAfterLeavingDocumentsAndHandwriting() {
     val context = ApplicationProvider.getApplicationContext<Context>()
