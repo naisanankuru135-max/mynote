@@ -6,6 +6,10 @@ on:
         description: Release version without v
         required: true
         type: string
+      upgrade:
+        description: Install and launch 5.5.0 before applying the update
+        type: boolean
+        default: false
       api:
         description: Android API level
         type: choice
@@ -30,6 +34,11 @@ jobs:
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" -p "MyNote-v$VERSION-release.apk" -O app.apk
           sha256sum app.apk
+          "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" dex code --class androidx.work.impl.WorkDatabase_Impl app.apk > work-db.txt
+          grep -E '^\.method public .*<init>\(\)V' work-db.txt
+          if [[ "${{ inputs.upgrade }}" == true ]]; then
+            gh release download v5.5.0 --repo "$GITHUB_REPOSITORY" -p MyNote-v5.5.0-release.apk -O previous.apk
+          fi
       - name: Prepare clean emulator
         run: |
           sudo chmod 666 /dev/kvm
@@ -44,9 +53,7 @@ jobs:
           if [[ ! -f "$ANDROID_AVD_HOME/startup.ini" ]]; then
             avd_ini=$(find "$HOME" -name startup.ini -print -quit)
             test -n "$avd_ini"
-            export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          adb start-server
-          export ANDROID_AVD_HOME="$(dirname "$avd_ini")"
+            export ANDROID_AVD_HOME="$(dirname "$avd_ini")"
           fi
           "$ANDROID_HOME/emulator/emulator" -list-avds
           "$ANDROID_HOME/emulator/emulator" -avd startup -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader_indirect -memory 3072 > emulator.log 2>&1 &
@@ -61,7 +68,13 @@ jobs:
       - name: Launch twice and check home screen
         run: |
           adb shell input keyevent 82
-          adb install app.apk
+          if [[ -f previous.apk ]]; then
+            adb install previous.apk
+            adb shell am start -W -n com.mynote.app/.MainActivity -a android.intent.action.MAIN -c android.intent.category.LAUNCHER || true
+            sleep 12
+            adb shell am force-stop com.mynote.app
+          fi
+          adb install -r app.apk
           adb logcat -c
           for attempt in 1 2; do
             adb shell am force-stop com.mynote.app
@@ -71,6 +84,17 @@ jobs:
             adb shell pidof com.mynote.app
             adb shell uiautomator dump /sdcard/home.xml
             adb pull /sdcard/home.xml .
+            if [[ -f previous.apk && "$attempt" == 1 ]] && grep -q "ホームを開く" home.xml; then
+              python3 - <<'PY'
+          import re, subprocess, xml.etree.ElementTree as ET
+          node = next(n for n in ET.parse("home.xml").iter("node") if n.get("text") == "ホームを開く")
+          x, y, r, b = map(int, re.findall(r"\d+", node.get("bounds")))
+          subprocess.run(["adb", "shell", "input", "tap", str((x+r)//2), str((y+b)//2)], check=True)
+          PY
+              sleep 12
+              adb shell uiautomator dump /sdcard/home.xml
+              adb pull /sdcard/home.xml .
+            fi
             grep -q 'すぐ書く\|ノートを作成\|作成' home.xml || { head -c 3000 home.xml; exit 1; }
           done
       - name: Diagnose failed launch on empty emulator

@@ -37,3 +37,6 @@
 # The offline recognizer creates configuration and result objects through JNI.
 -keep class com.k2fsa.sherpa.onnx.** { *; }
 -keepattributes SourceFile,LineNumberTable
+
+# Room constructs the generated WorkManager database by reflection during provider startup.
+-keep class androidx.work.impl.WorkDatabase_Impl { public <init>(); }

@@ -37,24 +37,21 @@ internal fun crashSummary(error: Throwable): String = buildString {
   }
 }.trim().take(1600)
 
-internal fun Activity.showPreviousFailureOrStart(start: () -> Unit) {
+internal fun Activity.readPreviousFailure(): String? = runCatching {
   val file = File(filesDir, "failure_summary.txt")
-  val summary = runCatching {
-    if (!file.isFile || file.length() !in 1L..8192L) null else file.readText().takeIf { it.isNotBlank() }
-  }.getOrNull()
-  if (summary == null) {
-    start()
-    return
-  }
+  if (!file.isFile || file.length() !in 1L..8192L) null else file.readText().takeIf { it.isNotBlank() }
+}.getOrNull()
+
+internal fun Activity.showPreviousFailure(summary: String, start: () -> Unit) {
   // Use a platform dialog so the report remains accessible even if Compose fails on launch.
   val message = if (summary.contains("java.lang.OutOfMemoryError"))
     "メモリが不足しました。ほかのアプリを閉じてからお試しください。"
   else "エラーが発生しました。繰り返す場合は診断情報をコピーできます。"
   val dialog = AlertDialog.Builder(this)
     .setTitle("前回、MyNoteが終了しました")
-    .setMessage("$message\n\n診断情報にノートの内容は含まれません。自動送信はしません。\n\n${summary.lineSequence().first()}")
-    .setPositiveButton("続ける") { _, _ ->
-      file.delete()
+    .setMessage("$message\n\n前の画面や読み込みを再開せず、ホームを開けます。保存したノートは削除しません。\n\n診断情報にノートの内容は含まれません。自動送信はしません。\n\n${summary.lineSequence().first()}")
+    .setPositiveButton("ホームを開く") { _, _ ->
+      runCatching { File(filesDir, "failure_summary.txt").delete() }
       start()
     }
     .setNeutralButton("診断情報をコピー", null)

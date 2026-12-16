@@ -14,8 +14,8 @@ android {
     minSdk = 26
     targetSdk = 36
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    versionCode = 20
-    versionName = "5.5.0"
+    versionCode = 21
+    versionName = "5.5.1"
   }
 
   buildTypes {
@@ -31,8 +31,9 @@ android {
       if (providers.gradleProperty("mynoteLocalUpdate").orNull == "true") {
         signingConfig = signingConfigs.getByName("debug")
       }
-      isMinifyEnabled = true
-      isShrinkResources = true
+      // Keep release code and resources intact for the startup compatibility build.
+      isMinifyEnabled = false
+      isShrinkResources = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }

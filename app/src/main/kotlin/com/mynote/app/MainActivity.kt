@@ -75,10 +75,22 @@ class MainActivity : FragmentActivity() {
   private val incomingActionFlow = MutableStateFlow<IncomingAppAction?>(null)
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    super.onCreate(savedInstanceState)
+    // FragmentActivity restores fragments and saved navigation state inside super.onCreate.
     installCrashLogger(applicationContext)
-    handleIncomingIntent(intent)
-    showPreviousFailureOrStart(::startContent)
+    lastScreenPhase = ScreenPhase.START
+    val previousFailure = readPreviousFailure()
+    super.onCreate(if (previousFailure == null) savedInstanceState else null)
+    if (previousFailure != null) {
+      // Do not replay a failing document, widget or import intent when returning to the shelf.
+      showPreviousFailure(previousFailure) {
+        setIntent(Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN))
+        incomingActionFlow.value = null
+        startContent()
+      }
+      return
+    }
+    if (savedInstanceState == null) handleIncomingIntent(intent)
+    startContent()
   }
 
   private fun startContent() {
