@@ -146,6 +146,8 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.withSaveLayer
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -360,8 +362,8 @@ private fun SingleEditorPane(
   var showBrushQuickPanel by remember { mutableStateOf(false) }
   var showTabs by remember { mutableStateOf(false) }
   var organizePens by remember { mutableStateOf(false) }
-  var nearRail by remember { mutableStateOf(false) }
-  val onRailProximity: (Boolean) -> Unit = { nearRail = it }
+  val writingRail = remember(notebookId, density, viewportSize) { WritingRail(12f * density) }
+  val onRailProximity: (Offset?) -> Unit = writingRail::move
   var showZoomControls by remember { mutableStateOf(false) }
   val onWritingStart: () -> Unit = {
     showTabs = false
@@ -1097,8 +1099,12 @@ private fun SingleEditorPane(
   val toolbarPos = if (simple) ToolbarPosition.BOTTOM else if (isLandscapeWindow) uiState.settings.landscapeToolbarPosition else uiState.settings.portraitToolbarPosition
   val isBottomToolbar = toolbarPos == ToolbarPosition.BOTTOM
   val quickWriting = simple && uiState.writingFocus && uiState.isFocusMode && uiState.settings.keepPenBar
+  LaunchedEffect(quickWriting, uiState.activeTool, uiState.currentPageIndex) {
+    if (!quickWriting) writingRail.clear()
+    else if (uiState.activeTool != EditorTool.PEN) writingRail.move(null)
+  }
   val pinnedPens = remember(uiState.penBox, meta.favoritePenIds) { penRail(uiState.penBox, meta.favoritePenIds) }
-  if (organizePens) PenOrganizer(uiState.penBox, meta.favoritePenIds, viewModel::setFavoritePens) { organizePens = false }
+  if (organizePens) PenOrganizer(uiState.penBox, meta.favoritePenIds, meta.localPenBox != null, viewModel::setFavoritePens) { organizePens = false }
   fun pickPen(slot: PenSlot, edit: Boolean) {
     val index = uiState.penBox.indexOfFirst { it.id == slot.id }
     if (index < 0) return
@@ -2414,6 +2420,7 @@ private fun SingleEditorPane(
 
           if (toolbarPos == ToolbarPosition.TOP && meta.mode != NotebookMode.DOCUMENT) {
             EditorToolBar(
+              onOrganize = { organizePens = true },
               marker = uiState.currentSlot.toolType == PenToolType.HIGHLIGHTER,
               haptic = uiState.settings.penHapticsEnabled,
               activeTool = uiState.activeTool,
@@ -2422,6 +2429,10 @@ private fun SingleEditorPane(
               eraserMode = uiState.eraserMode,
               compact = uiState.settings.compactTools,
               favorites = uiState.settings.favoriteTools,
+              groupOrder = uiState.settings.toolGroupOrder,
+              onArrangeTools = { pinned, order ->
+                viewModel.updateSettingsInline { it.copy(compactTools = true, favoriteTools = pinned, toolGroupOrder = order) }
+              },
               onLayoutChange = { compact, pinned ->
                 viewModel.updateSettingsInline { it.copy(compactTools = compact, favoriteTools = pinned) }
               },
@@ -2559,7 +2570,7 @@ private fun SingleEditorPane(
       }
 
       // Keep the canvas mounted while the header and rail change independently.
-      EditorOverlay(!uiState.isReadingMode && (!uiState.isFocusMode || (quickWriting && !nearRail)) && meta.mode != NotebookMode.DOCUMENT) {
+      EditorOverlay(!uiState.isReadingMode && (!uiState.isFocusMode || (quickWriting && !writingRail.covered)) && meta.mode != NotebookMode.DOCUMENT) {
         if (isLeftToolbar || isRightToolbar) {
           Box(
             modifier = Modifier
@@ -2567,6 +2578,7 @@ private fun SingleEditorPane(
               .padding(horizontal = 8.dp, vertical = 84.dp),
           ) {
             EditorToolBar(
+              onOrganize = { organizePens = true },
               marker = uiState.currentSlot.toolType == PenToolType.HIGHLIGHTER,
               haptic = uiState.settings.penHapticsEnabled,
               activeTool = uiState.activeTool,
@@ -2575,6 +2587,10 @@ private fun SingleEditorPane(
               eraserMode = uiState.eraserMode,
               compact = uiState.settings.compactTools,
               favorites = uiState.settings.favoriteTools,
+              groupOrder = uiState.settings.toolGroupOrder,
+              onArrangeTools = { pinned, order ->
+                viewModel.updateSettingsInline { it.copy(compactTools = true, favoriteTools = pinned, toolGroupOrder = order) }
+              },
               onLayoutChange = { compact, pinned ->
                 viewModel.updateSettingsInline { it.copy(compactTools = compact, favoriteTools = pinned) }
               },
@@ -2610,7 +2626,8 @@ private fun SingleEditorPane(
             modifier = Modifier
               .align(if (!quickWriting) Alignment.BottomCenter else if (uiState.settings.leftHandedMode) Alignment.BottomEnd else Alignment.BottomStart)
               .navigationBarsPadding()
-              .padding(bottom = if (simple) 8.dp else 68.dp).padding(horizontal = 6.dp),
+              .padding(bottom = if (simple) 8.dp else 68.dp).padding(horizontal = 6.dp)
+              .onGloballyPositioned { if (quickWriting) writingRail.place(it.boundsInRoot()) },
           ) {
             EditorToolBar(
               simple = simple,
@@ -2642,6 +2659,10 @@ private fun SingleEditorPane(
               eraserMode = uiState.eraserMode,
               compact = uiState.settings.compactTools,
               favorites = uiState.settings.favoriteTools,
+              groupOrder = uiState.settings.toolGroupOrder,
+              onArrangeTools = { pinned, order ->
+                viewModel.updateSettingsInline { it.copy(compactTools = true, favoriteTools = pinned, toolGroupOrder = order) }
+              },
               onLayoutChange = { compact, pinned ->
                 viewModel.updateSettingsInline { it.copy(compactTools = compact, favoriteTools = pinned) }
               },
@@ -2722,7 +2743,7 @@ private fun SingleEditorPane(
               viewModel.explainLiveMathWithGemini()
               showAudioAiSheet = true
             }) { Text("AI解説") }
-            IconButton(onClick = viewModel::dismissLiveMath, modifier = Modifier.size(24.dp)) {
+            IconButton(onClick = viewModel::dismissLiveMath, modifier = Modifier.size(48.dp)) {
               Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(16.dp))
             }
           }
@@ -2752,7 +2773,7 @@ private fun SingleEditorPane(
                 style = MaterialTheme.typography.labelLarge,
                 modifier = Modifier.weight(1f),
               )
-              IconButton(onClick = viewModel::dismissSpellCheckBanner, modifier = Modifier.size(24.dp)) {
+              IconButton(onClick = viewModel::dismissSpellCheckBanner, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(16.dp))
               }
             }
@@ -4182,6 +4203,8 @@ internal fun EditorToolBar(
   compact: Boolean = false,
   favorites: List<String> = emptyList(),
   onLayoutChange: (Boolean, List<String>) -> Unit = { _, _ -> },
+  groupOrder: List<String> = emptyList(),
+  onArrangeTools: ((List<String>, List<String>) -> Unit)? = null,
   simple: Boolean = false,
   pens: List<PenSlot> = emptyList(),
   pickedId: String = "",
@@ -4214,91 +4237,6 @@ internal fun EditorToolBar(
   val content: @Composable () -> Unit = content@{
     val lastPen = remember { longArrayOf(-1000L) }
     val timeout = androidx.compose.ui.platform.LocalViewConfiguration.current.doubleTapTimeoutMillis
-    if (simple && pens.isNotEmpty()) {
-      if (mini) {
-        IconButton(onClick = onExpand) { Icon(Icons.Default.Tune, "道具を表示") }
-        IconButton(enabled = quickUndo != null, onClick = { quickUndo?.invoke() }) {
-          Icon(Icons.AutoMirrored.Filled.Undo, "元に戻す")
-        }
-      }
-      val limit = if (mini) ((androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp - 16) / 49 - 3).coerceAtLeast(1)
-        else pens.size
-      visiblePens(pens, limit, pickedId).forEach { slot ->
-        PenKey(slot, activeTool == EditorTool.PEN && slot.id == pickedId, mono, haptic,
-          { onPick(slot, false) }, { onPick(slot, true) })
-      }
-    } else if (simple) {
-      val pen = activeTool == EditorTool.PEN
-      ToolChip(pen && !marker, Icons.Default.Edit, "ペン", showLabels) {
-        if (pen && !marker) onBrushOptions() else if (marker) onMarker(false) else selectTool(EditorTool.PEN)
-      }
-      ToolChip(pen && marker, Icons.Default.Colorize, "蛍光", showLabels) {
-        if (pen && marker) onBrushOptions() else onMarker(true)
-      }
-    } else ToolChip(activeTool == EditorTool.PEN, Icons.Default.Edit, if (marker) "蛍光" else "ペン", showLabels) {
-      val now = android.os.SystemClock.uptimeMillis()
-      if (now - lastPen[0] in 1..timeout && activeTool == EditorTool.PEN) {
-        lastPen[0] = -1000L
-        onDoublePen()
-      } else {
-        lastPen[0] = now
-        selectTool(EditorTool.PEN)
-      }
-    }
-    ToolChip(activeTool == EditorTool.ERASER, Icons.Default.AutoFixNormal, "消去", showLabels && !mini) {
-      if (mini && activeTool == EditorTool.ERASER) onExpand() else selectTool(EditorTool.ERASER)
-    }
-    if (mini) return@content
-    if (activeTool == EditorTool.ERASER) {
-      var expanded by remember { mutableStateOf(false) }
-      Box {
-        FilterChip(
-          selected = true,
-          onClick = { expanded = true },
-          label = {
-            val mode = if (eraserMode == EraserMode.STROKE_ALL) "線全体" else eraserMode.displayName
-            val diameterLabel = if (customEraserDiameter > 0) "${customEraserDiameter.toInt()}dp" else eraserSize.label
-            Text(if (eraserMode == EraserMode.ZERO_WIDTH_SLICE) "$mode ▾" else "$mode・$diameterLabel ▾")
-          },
-        )
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-          if (eraserMode != EraserMode.ZERO_WIDTH_SLICE) {
-            var diameter by remember(customEraserDiameter, eraserSize) {
-              mutableStateOf(if (customEraserDiameter > 0) customEraserDiameter else eraserSize.radiusDp * 2)
-            }
-            Column(Modifier.width(236.dp).padding(horizontal = 16.dp)) {
-              Text("消す幅　${diameter.toInt()} dp")
-              Slider(
-                value = diameter,
-                onValueChange = { diameter = kotlin.math.round(it) },
-                valueRange = 2f..48f,
-                steps = 45,
-                onValueChangeFinished = { onDiameter(diameter) },
-              )
-            }
-            EraserSize.entries.forEach { option ->
-              DropdownMenuItem(
-                text = { Text(if (customEraserDiameter == 0f && option == eraserSize) "✓ ${option.label}" else option.label) },
-                leadingIcon = {
-                  val color = MaterialTheme.colorScheme.primary
-                  androidx.compose.foundation.Canvas(Modifier.size(32.dp)) {
-                    drawCircle(color, radius = option.radiusDp.dp.toPx())
-                  }
-                },
-                onClick = { onEraserSize(option); expanded = false },
-              )
-            }
-            androidx.compose.material3.HorizontalDivider()
-          }
-          EraserMode.entries.forEach { mode ->
-            DropdownMenuItem(
-              text = { Text(if (mode == eraserMode) "✓ ${mode.displayName}" else mode.displayName) },
-              onClick = { onEraserMode(mode); expanded = false },
-            )
-          }
-        }
-      }
-    }
     val tools = remember(hasPdf) {
       listOfNotNull(
         Triple(EditorTool.LASSO, Icons.Default.Gesture, "なげなわ"),
@@ -4314,54 +4252,153 @@ internal fun EditorToolBar(
     }
     var menu by remember { mutableStateOf(false) }
     var arranging by remember { mutableStateOf(false) }
-    if (arranging) ArrangeTools(tools, favorites, { onLayoutChange(true, it) }) { arranging = false }
-    Box {
-      if (simple) IconButton(onClick = { menu = true }) {
-        Icon(Icons.Default.Add, "道具と挿入")
-      } else FilterChip(selected = menu, onClick = { menu = true }, label = { Text("道具 ▾") })
-      DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-        if (simple) {
-          DropdownMenuItem(text = { Text("挿入") }, onClick = { menu = false; onInsert() })
-          if (pens.isNotEmpty()) {
-            DropdownMenuItem(text = { Text("このノートのペンを並べ替え") }, onClick = { menu = false; onOrganize() })
-            DropdownMenuItem(text = { Text("ペンの色・太さ") }, onClick = { menu = false; selectTool(EditorTool.PEN); onBrushOptions() })
-            DropdownMenuItem(text = { Text("蛍光ペン") }, onClick = { menu = false; onMarker(true) })
+    if (arranging) ArrangeTools(tools, favorites, groupOrder, onArrangeTools ?: { pinned, _ -> onLayoutChange(true, pinned) }) { arranging = false }
+    for (block in orderedGroups(groupOrder)) androidx.compose.runtime.key(block) {
+      when (block) {
+        "pens" -> {
+          if (simple && pens.isNotEmpty()) {
+            if (mini) {
+              HintButton("道具を表示", onExpand) { Icon(Icons.Default.Tune, "道具を表示") }
+              HintButton("元に戻す", enabled = quickUndo != null, onClick = { quickUndo?.invoke() }) {
+                Icon(Icons.AutoMirrored.Filled.Undo, "元に戻す")
+              }
+            }
+            val limit = if (mini) ((androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp - 16) / 49 - 3).coerceAtLeast(1)
+              else pens.size
+            visiblePens(pens, limit, pickedId).forEach { slot ->
+              PenKey(slot, activeTool == EditorTool.PEN && slot.id == pickedId, mono, haptic,
+                { onPick(slot, false) }, { onPick(slot, true) })
+            }
+          } else if (simple) {
+            val pen = activeTool == EditorTool.PEN
+            ToolChip(pen && !marker, Icons.Default.Edit, "ペン", showLabels) {
+              if (pen && !marker) onBrushOptions() else if (marker) onMarker(false) else selectTool(EditorTool.PEN)
+            }
+            ToolChip(pen && marker, Icons.Default.Colorize, "蛍光", showLabels) {
+              if (pen && marker) onBrushOptions() else onMarker(true)
+            }
+          } else ToolChip(activeTool == EditorTool.PEN, Icons.Default.Edit, if (marker) "蛍光" else "ペン", showLabels) {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - lastPen[0] in 1..timeout && activeTool == EditorTool.PEN) {
+              lastPen[0] = -1000L
+              onDoublePen()
+            } else {
+              lastPen[0] = now
+              selectTool(EditorTool.PEN)
+            }
           }
-          DropdownMenuItem(text = { Text("ズームとロック") }, onClick = { menu = false; onToggleZoom() })
-          DropdownMenuItem(text = { Text(if (isCanvasLocked) "画面固定を解除" else "画面固定") },
-            onClick = { menu = false; onToggleCanvasLock() })
-          DropdownMenuItem(text = { Text(if (editLayerMode == EditorEditLayerMode.BACKGROUND) "本文に戻る" else "背景編集") },
-            onClick = { menu = false; onToggleEditLayerMode() })
         }
-        DropdownMenuItem(
-          text = { Text("道具の表示・並べ替え") },
-          onClick = { menu = false; arranging = true },
-        )
-        DropdownMenuItem(
-            text = { Text(if (stylusOnlyDrawing) "指で描く" else "指を移動専用にする") },
-            leadingIcon = { Icon(Icons.Default.TouchApp, null) },
-            onClick = { menu = false; onToggleStylusOnlyDrawing() },
-          )
-          DropdownMenuItem(
-            text = { Text(if (compact) "すべて横に並べる" else "よく使う道具だけ表示") },
-            onClick = { onLayoutChange(!compact, favorites); menu = false },
-          )
-        androidx.compose.material3.HorizontalDivider()
-        tools.forEach { (tool, icon, label) ->
-          DropdownMenuItem(
-            text = { Text(label) },
-            leadingIcon = { ToolSymbol(icon, label) },
-            onClick = { menu = false; selectTool(tool) },
-          )
+        "eraser" -> {
+          ToolChip(activeTool == EditorTool.ERASER, Icons.Default.AutoFixNormal, "消去", showLabels && !mini) {
+            if (mini && activeTool == EditorTool.ERASER) onExpand() else selectTool(EditorTool.ERASER)
+          }
+          if (!mini && activeTool == EditorTool.ERASER) {
+            var expanded by remember { mutableStateOf(false) }
+            Box {
+              FilterChip(
+                selected = true,
+                onClick = { expanded = true },
+                label = {
+                  val mode = if (eraserMode == EraserMode.STROKE_ALL) "線全体" else eraserMode.displayName
+                  val diameterLabel = if (customEraserDiameter > 0) "${customEraserDiameter.toInt()}dp" else eraserSize.label
+                  Text(if (eraserMode == EraserMode.ZERO_WIDTH_SLICE) "$mode ▾" else "$mode・$diameterLabel ▾")
+                },
+              )
+              DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                if (eraserMode != EraserMode.ZERO_WIDTH_SLICE) {
+                  var diameter by remember(customEraserDiameter, eraserSize) {
+                    mutableStateOf(if (customEraserDiameter > 0) customEraserDiameter else eraserSize.radiusDp * 2)
+                  }
+                  Column(Modifier.width(236.dp).padding(horizontal = 16.dp)) {
+                    Text("消す幅　${diameter.toInt()} dp")
+                    Slider(
+                      value = diameter,
+                      onValueChange = { diameter = kotlin.math.round(it) },
+                      valueRange = 2f..48f,
+                      steps = 45,
+                      onValueChangeFinished = { onDiameter(diameter) },
+                    )
+                  }
+                  EraserSize.entries.forEach { option ->
+                    DropdownMenuItem(
+                      text = { Text(if (customEraserDiameter == 0f && option == eraserSize) "✓ ${option.label}" else option.label) },
+                      leadingIcon = {
+                        val color = MaterialTheme.colorScheme.primary
+                        androidx.compose.foundation.Canvas(Modifier.size(32.dp)) {
+                          drawCircle(color, radius = option.radiusDp.dp.toPx())
+                        }
+                      },
+                      onClick = { onEraserSize(option); expanded = false },
+                    )
+                  }
+                  androidx.compose.material3.HorizontalDivider()
+                }
+                EraserMode.entries.forEach { mode ->
+                  DropdownMenuItem(
+                    text = { Text(if (mode == eraserMode) "✓ ${mode.displayName}" else mode.displayName) },
+                    onClick = { onEraserMode(mode); expanded = false },
+                  )
+                }
+              }
+            }
+          }
         }
+        "menu" -> if (!mini) {
+          Box {
+            if (simple) HintButton("道具と挿入", onClick = { menu = true }) {
+              Icon(Icons.Default.Add, "道具と挿入")
+            } else FilterChip(selected = menu, onClick = { menu = true }, label = { Text("道具 ▾") })
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+              if (!simple) DropdownMenuItem(text = { Text("このノートのペンを並べ替え") }, onClick = { menu = false; onOrganize() })
+              if (simple) {
+                DropdownMenuItem(text = { Text("挿入") }, onClick = { menu = false; onInsert() })
+                if (pens.isNotEmpty()) {
+                  DropdownMenuItem(text = { Text("このノートのペンを並べ替え") }, onClick = { menu = false; onOrganize() })
+                  DropdownMenuItem(text = { Text("ペンの色・太さ") }, onClick = { menu = false; selectTool(EditorTool.PEN); onBrushOptions() })
+                  DropdownMenuItem(text = { Text("蛍光ペン") }, onClick = { menu = false; onMarker(true) })
+                }
+                DropdownMenuItem(text = { Text("ズームとロック") }, onClick = { menu = false; onToggleZoom() })
+                DropdownMenuItem(text = { Text(if (isCanvasLocked) "画面固定を解除" else "画面固定") },
+                  onClick = { menu = false; onToggleCanvasLock() })
+                DropdownMenuItem(text = { Text(if (editLayerMode == EditorEditLayerMode.BACKGROUND) "本文に戻る" else "背景編集") },
+                  onClick = { menu = false; onToggleEditLayerMode() })
+              }
+              DropdownMenuItem(
+                text = { Text("道具の表示・並べ替え") },
+                onClick = { menu = false; arranging = true },
+              )
+              DropdownMenuItem(
+                  text = { Text(if (stylusOnlyDrawing) "指で描く" else "指を移動専用にする") },
+                  leadingIcon = { Icon(Icons.Default.TouchApp, null) },
+                  onClick = { menu = false; onToggleStylusOnlyDrawing() },
+                )
+                DropdownMenuItem(
+                  text = { Text(if (compact) "すべて横に並べる" else "よく使う道具だけ表示") },
+                  onClick = { onLayoutChange(!compact, favorites); menu = false },
+                )
+              androidx.compose.material3.HorizontalDivider()
+              tools.forEach { (tool, icon, label) ->
+                DropdownMenuItem(
+                  text = { Text(label) },
+                  leadingIcon = { ToolSymbol(icon, label) },
+                  onClick = { menu = false; selectTool(tool) },
+                )
+              }
+            }
+          }
+        }
+        "tools" -> if (!mini) {
+          tools.filter { !compact || it.first.name in favorites || activeTool == it.first }
+            .sortedBy { favorites.indexOf(it.first.name).let { index -> if (index < 0) Int.MAX_VALUE else index } }
+            .forEach { (tool, icon, label) ->
+              ToolChip(activeTool == tool, icon, label, showLabels) { selectTool(tool) }
+            }
+        }
+        else -> Unit
       }
+      Unit
     }
-    tools.filter { !compact || it.first.name in favorites || activeTool == it.first }
-      .sortedBy { favorites.indexOf(it.first.name).let { index -> if (index < 0) Int.MAX_VALUE else index } }
-      .forEach { (tool, icon, label) ->
-        ToolChip(activeTool == tool, icon, label, showLabels) { selectTool(tool) }
-      }
-
+    if (mini) return@content
     if (!simple) {
       FilterChip(
         selected = !stylusOnlyDrawing,
@@ -4482,7 +4519,7 @@ private fun ColorPalettePill(
         Box(
           contentAlignment = Alignment.Center,
           modifier = Modifier
-            .size(32.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .then(
               if (selected) {
@@ -4523,7 +4560,7 @@ private fun ColorPalettePill(
         onClick = onOpenMoreColors,
         shape = CircleShape,
         color = MaterialTheme.colorScheme.secondaryContainer,
-        modifier = Modifier.size(30.dp),
+        modifier = Modifier.size(48.dp),
       ) {
         Box(contentAlignment = Alignment.Center) {
           Icon(
@@ -4792,7 +4829,7 @@ private fun ZoomHudPill(
     shadowElevation = 4.dp,
   ) {
     Row(
-      modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+      modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       if (activeLayerName.isNotEmpty()) {
@@ -4803,7 +4840,7 @@ private fun ZoomHudPill(
           modifier = Modifier.padding(end = 6.dp),
         )
       }
-      IconButton(onClick = onToggleCanvasLock, modifier = Modifier.size(30.dp)) {
+      IconButton(onClick = onToggleCanvasLock, modifier = Modifier.size(48.dp)) {
         Icon(
           imageVector = Icons.Default.PanTool,
           contentDescription = if (isCanvasLocked) "キャンバス固定解除" else "キャンバス完全固定",
@@ -4811,7 +4848,7 @@ private fun ZoomHudPill(
           modifier = Modifier.size(16.dp),
         )
       }
-      IconButton(onClick = onToggleZoomLock, modifier = Modifier.size(30.dp)) {
+      IconButton(onClick = onToggleZoomLock, modifier = Modifier.size(48.dp)) {
         Icon(
           imageVector = if (isZoomLocked) Icons.Default.Lock else Icons.Default.LockOpen,
           contentDescription = if (isZoomLocked) "ズームロック解除" else "ズーム倍率ロック",
@@ -4819,7 +4856,7 @@ private fun ZoomHudPill(
           modifier = Modifier.size(16.dp),
         )
       }
-      IconButton(onClick = onZoomOut, modifier = Modifier.size(32.dp)) {
+      IconButton(onClick = onZoomOut, modifier = Modifier.size(48.dp)) {
         Icon(Icons.Default.ZoomOut, contentDescription = "縮小", modifier = Modifier.size(18.dp))
       }
       Text(
@@ -4828,10 +4865,10 @@ private fun ZoomHudPill(
         fontWeight = FontWeight.Medium,
         modifier = Modifier.padding(horizontal = 4.dp),
       )
-      IconButton(onClick = onZoomIn, modifier = Modifier.size(32.dp)) {
+      IconButton(onClick = onZoomIn, modifier = Modifier.size(48.dp)) {
         Icon(Icons.Default.ZoomIn, contentDescription = "拡大", modifier = Modifier.size(18.dp))
       }
-      IconButton(onClick = onResetFit, modifier = Modifier.size(32.dp)) {
+      IconButton(onClick = onResetFit, modifier = Modifier.size(48.dp)) {
         Icon(Icons.Default.CenterFocusStrong, contentDescription = "全体表示", modifier = Modifier.size(18.dp))
       }
     }
@@ -4893,7 +4930,7 @@ private fun SecondaryPageInteractivePane(
   onTapFloodFill: (Offset) -> Unit,
   onLongPressFloodFill: (Offset) -> Unit,
   onWritingStart: () -> Unit = {},
-  onRailProximity: (Boolean) -> Unit = {},
+  onRailProximity: (Offset?) -> Unit = {},
   spreadLeft: PageMeta? = null,
   resetSpread: Int = 0,
 ) {

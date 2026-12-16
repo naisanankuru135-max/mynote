@@ -507,10 +507,25 @@ class EditorViewModel(
     loadNotebook()
   }
 
+  private var sharedPens: List<PenSlot> = emptyList()
+
+  // Capture the scope at edit time. A queued save must never write a private
+  // pen case into the shared case after the user changes scope.
+  private fun persistPens(slots: List<PenSlot>) {
+    if (_uiState.value.meta?.localPenBox != null) {
+      _uiState.update { it.copy(meta = it.meta?.copy(localPenBox = slots)) }
+      scheduleDeferredMetaFlush()
+    } else {
+      sharedPens = slots
+      persistenceQueue.trySend { repository.savePenBox(slots) }
+    }
+  }
+
   private fun loadNotebook() {
     launchPageRead {
       val doc = repository.loadNotebookDocument(notebookId)
-      val penBox = repository.loadPenBox()
+      sharedPens = repository.loadPenBox().ifEmpty { defaultPenBox() }
+      val penBox = doc?.meta?.localPenBox?.takeIf { it.isNotEmpty() } ?: sharedPens
       val penCases = repository.loadPenCases()
       val settings = repository.loadSettings()
       val stamps = repository.loadCustomStamps()
@@ -955,7 +970,7 @@ class EditorViewModel(
     )
     val updatedBox = state.penBox.toMutableList().apply { set(index, updatedSlot) }
     _uiState.update { it.copy(penBox = updatedBox) }
-    persistenceQueue.trySend { repository.savePenBox(updatedBox) }
+    persistPens(updatedBox)
   }
 
   fun removeRecentPenColor(colorHex: Long) {
@@ -974,7 +989,7 @@ class EditorViewModel(
     val updatedSlot = current.copy(colorHex = cleanHex)
     val updatedBox = state.penBox.toMutableList().apply { set(index, updatedSlot) }
     _uiState.update { it.copy(penBox = updatedBox, activeTool = EditorTool.PEN) }
-    persistenceQueue.trySend { repository.savePenBox(updatedBox) }
+    persistPens(updatedBox)
   }
 
   fun addAndSelectColor(colorHex: Long) {
@@ -994,8 +1009,8 @@ class EditorViewModel(
         activeTool = EditorTool.PEN,
       )
     }
+    persistPens(updatedBox)
     persistenceQueue.trySend {
-      repository.savePenBox(updatedBox)
       repository.saveSettings(updatedSettings)
     }
   }
@@ -1320,8 +1335,8 @@ class EditorViewModel(
 
   fun switchPenCase(profile: PenCaseProfile) {
     _uiState.update { it.copy(penBox = profile.slots.ifEmpty { defaultPenBox() }, selectedSlotIndex = 0) }
-    updateSettingsInline { it.copy(activePenCaseId = profile.id) }
-    persistenceQueue.trySend { repository.savePenBox(_uiState.value.penBox) }
+    if (_uiState.value.meta?.localPenBox == null) updateSettingsInline { it.copy(activePenCaseId = profile.id) }
+    persistPens(_uiState.value.penBox)
   }
 
   fun saveCurrentAsNewPenCase(name: String) {
@@ -1329,7 +1344,7 @@ class EditorViewModel(
     val profile = PenCaseProfile(name = name.trim().ifBlank { "ペンケース ${state.penCases.size + 1}" }, slots = state.penBox)
     val next = state.penCases + profile
     _uiState.update { it.copy(penCases = next, statusMessage = "ペンケース「${profile.name}」を保存しました") }
-    updateSettingsInline { it.copy(activePenCaseId = profile.id) }
+    if (_uiState.value.meta?.localPenBox == null) updateSettingsInline { it.copy(activePenCaseId = profile.id) }
     persistenceQueue.trySend { repository.savePenCases(next) }
   }
 
@@ -6502,9 +6517,9 @@ class EditorViewModel(
     }
     val nextSettings = _uiState.value.settings.copy(recentPenColors = normalized)
     _uiState.update { it.copy(settings = nextSettings, penBox = nextBox, statusMessage = "調和5色パレットを適用しました") }
+    persistPens(nextBox)
     persistenceQueue.trySend {
       repository.saveSettings(nextSettings)
-      repository.savePenBox(nextBox)
     }
   }
 
@@ -8494,8 +8509,13 @@ class EditorViewModel(
     scheduleDeferredMetaFlush()
   }
 
-  fun setFavoritePens(ids: List<String>) {
-    _uiState.update { it.copy(meta = it.meta?.copy(favoritePenIds = ids.distinct().take(8))) }
+  fun setFavoritePens(ids: List<String>, local: Boolean) {
+    _uiState.update { state ->
+      val box = if (local) state.penBox else sharedPens.ifEmpty { state.penBox }
+      val selected = box.indexOfFirst { it.id == state.currentSlot.id }.coerceAtLeast(0)
+      state.copy(meta = state.meta?.copy(favoritePenIds = ids.distinct().take(8),
+        localPenBox = if (local) box else null), penBox = box, selectedSlotIndex = selected)
+    }
     scheduleDeferredMetaFlush()
   }
 

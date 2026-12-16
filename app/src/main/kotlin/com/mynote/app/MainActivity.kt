@@ -104,7 +104,7 @@ class MainActivity : FragmentActivity() {
       val incomingAction by incomingActionFlow.collectAsStateWithLifecycle()
       val effectiveTheme = if (settings.einkModeEnabled) com.mynote.app.data.AppThemePreset.EINK_HIGH_CONTRAST else settings.themePreset
 
-      MyNoteTheme(themePreset = effectiveTheme) {
+      MyNoteTheme(themePreset = effectiveTheme, accentRgb = settings.accentRgb) {
         Surface(
           modifier = Modifier.fillMaxSize(),
           color = MaterialTheme.colorScheme.background,

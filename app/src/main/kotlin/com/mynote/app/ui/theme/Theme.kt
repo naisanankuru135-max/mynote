@@ -10,6 +10,8 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import com.mynote.app.data.AppThemePreset
 
 private fun lightSchemeFor(preset: AppThemePreset): ColorScheme = when (preset) {
@@ -131,16 +133,38 @@ private fun darkSchemeFor(preset: AppThemePreset): ColorScheme = when (preset) {
   )
 }
 
+private fun foreground(background: Color) = if (background.luminance() > .179f) Color.Black else Color.White
+
+internal fun ColorScheme.withAccent(rgb: Int?): ColorScheme {
+  if (rgb == null) return this
+  val raw = Color(rgb or 0xff000000.toInt())
+  val target = foreground(surface)
+  var accent = raw
+  // Keep primary text readable on the theme surface, even for yellow or white.
+  for (step in 1..20) {
+    val a = accent.luminance()
+    val b = surface.luminance()
+    if ((maxOf(a,b) + .05f) / (minOf(a,b) + .05f) >= 4.5f) break
+    accent = lerp(raw, target, step / 20f)
+  }
+  val container = lerp(surface, raw, .24f)
+  return copy(primary = accent, onPrimary = foreground(accent),
+    primaryContainer = container, onPrimaryContainer = foreground(container),
+    secondary = accent, onSecondary = foreground(accent), secondaryContainer = container,
+    onSecondaryContainer = foreground(container), surfaceTint = accent)
+}
+
 @Composable
 fun MyNoteTheme(
   darkTheme: Boolean = isSystemInDarkTheme(),
   themePreset: AppThemePreset = AppThemePreset.TEAL,
+  accentRgb: Int? = null,
   content: @Composable () -> Unit,
 ) {
   val effectiveDark = if (themePreset == AppThemePreset.EINK_HIGH_CONTRAST) false else darkTheme
   val colorScheme = if (effectiveDark) darkSchemeFor(themePreset) else lightSchemeFor(themePreset)
   MaterialTheme(
-    colorScheme = colorScheme,
+    colorScheme = if (themePreset == AppThemePreset.EINK_HIGH_CONTRAST) colorScheme else colorScheme.withAccent(accentRgb),
     shapes = Shapes(small = RoundedCornerShape(12.dp), medium = RoundedCornerShape(16.dp), large = RoundedCornerShape(20.dp)),
     typography = Typography,
     content = content,

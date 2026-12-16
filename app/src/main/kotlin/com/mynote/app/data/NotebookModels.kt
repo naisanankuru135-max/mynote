@@ -963,6 +963,7 @@ data class NotebookMeta(
   val rightBinding: Boolean = false,
   val hideSpine: Boolean = true,
   val favoritePenIds: List<String> = emptyList(),
+  val localPenBox: List<PenSlot>? = null,
   val lastPageLayout: PageLayoutMode = PageLayoutMode.VERTICAL_CONTINUOUS,
   val driveSyncedAtMs: Long = 0L,
 )
@@ -1126,6 +1127,7 @@ data class AppSettings(
   val oneHandedFloatingBar: Boolean = false,
   val oneHandedBarOnRight: Boolean = false,
   val themePreset: AppThemePreset = AppThemePreset.TEAL,
+  val accentRgb: Int? = null,
   val lastBackupAtMs: Long = 0L,
   val autoBackupTreeUri: String = "",
   val hasCreatedSampleNotebook: Boolean = false,
@@ -1157,6 +1159,7 @@ data class AppSettings(
   val lassoFilter: LassoFilter = LassoFilter.ALL,
   val customEraserDiameter: Float = 0f,
   val favoriteTools: List<String> = listOf("LASSO", "SHAPE"),
+  val toolGroupOrder: List<String> = emptyList(),
   val compactTools: Boolean = true,
   val eraserSize: EraserSize = EraserSize.SMALL,
   val eraserMode: EraserMode = EraserMode.PARTIAL_SEGMENT,

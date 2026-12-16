@@ -107,7 +107,7 @@ internal fun EditorTopBar(
       val drawing = mode != NotebookMode.DOCUMENT
       val room = maxWidth - (if (isRecording) 48.dp else 0.dp)
       Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "戻る") }
+        HintButton("戻る", onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "戻る") }
         Box(Modifier.weight(1f)) {
           if (simple && paged && onOpenTabs != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -159,39 +159,39 @@ internal fun EditorTopBar(
         }
 
         if (isRecording) {
-          IconButton(onClick = onStopRecord) { Icon(Icons.Default.Stop, "録音を停止", tint = MaterialTheme.colorScheme.error) }
+          HintButton("録音を停止", onClick = onStopRecord) { Icon(Icons.Default.Stop, "録音を停止", tint = MaterialTheme.colorScheme.error) }
         }
         if (drawing && room >= 200.dp) {
-          IconButton(onClick = onUndo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "元に戻す") }
+          HintButton("元に戻す", onClick = onUndo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "元に戻す") }
           if (room >= (if (simple) 324.dp else 258.dp)) {
-            IconButton(onClick = onRedo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "やり直し") }
+            HintButton("やり直し", onClick = onRedo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "やり直し") }
           }
         }
         if ((!simple && room >= 332.dp) || (!drawing && room >= 220.dp)) {
           if (hasPdf || !drawing) {
-            IconButton(onClick = onSearch) { Icon(Icons.Default.Search, "ノート内検索") }
+            HintButton("ノート内検索", onClick = onSearch) { Icon(Icons.Default.Search, "ノート内検索") }
           } else {
-            IconButton(onClick = onOpenInsert) { Icon(Icons.Default.AddBox, "挿入") }
+            HintButton("挿入", onClick = onOpenInsert) { Icon(Icons.Default.AddBox, "挿入") }
           }
         }
         if (!simple && room >= 405.dp) {
-          IconButton(onClick = if (hasPdf) onEnterReadingMode else onFocus) {
+          HintButton(if (hasPdf) "閲覧モード" else "集中モード", onClick = if (hasPdf) onEnterReadingMode else onFocus) {
             Icon(Icons.Default.Fullscreen, if (hasPdf) "閲覧モード" else "集中モード")
           }
         }
         if (!simple && room >= 500.dp && paged) {
-          IconButton(onClick = onOpenPageOverview) { Icon(Icons.Default.GridView, "ページ一覧") }
-          IconButton(onClick = onAddPage) { Icon(Icons.Default.Add, "ページを追加") }
+          HintButton("ページ一覧", onClick = onOpenPageOverview) { Icon(Icons.Default.GridView, "ページ一覧") }
+          HintButton("ページを追加", onClick = onAddPage) { Icon(Icons.Default.Add, "ページを追加") }
         }
         if (!simple && room >= 590.dp) {
-          IconButton(onClick = onOpenExport) { Icon(Icons.Default.FileDownload, "書き出し") }
+          HintButton("書き出し", onClick = onOpenExport) { Icon(Icons.Default.FileDownload, "書き出し") }
         }
         if (!simple && room >= 700.dp && drawing) {
-          IconButton(onClick = if (hasPdf) onOpenInsert else onSearch) {
+          HintButton(if (hasPdf) "挿入" else "ノート内検索", onClick = if (hasPdf) onOpenInsert else onSearch) {
             Icon(if (hasPdf) Icons.Default.AddBox else Icons.Default.Search, if (hasPdf) "挿入" else "ノート内検索")
           }
         }
-        IconButton(onClick = onOpenMoreMenu) { Icon(Icons.Default.MoreVert, "機能と設定") }
+        HintButton("機能と設定", onClick = onOpenMoreMenu) { Icon(Icons.Default.MoreVert, "機能と設定") }
       }
     }
   }
@@ -212,13 +212,13 @@ internal fun ReadingPageBar(
   if (choosingLayout && onLayout != null) LayoutChooser(layout, onLayout) { choosingLayout = false }
   Surface(modifier = modifier, shape = RoundedCornerShape(28.dp), tonalElevation = 4.dp, shadowElevation = 2.dp) {
     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-      if (onContents != null) IconButton(onClick = onContents) {
+      if (onContents != null) HintButton("目次とページ一覧", onClick = onContents) {
         Icon(Icons.Default.GridView, "目次とページ一覧")
       }
       @Composable fun arrow(left: Boolean) {
         val forward = left == rtl
         val target = if (forward) index + display.pageStep else (index - display.pageStep).coerceAtLeast(0)
-        IconButton(enabled = target != index && target in 0 until count, onClick = { jump(target) }) {
+        HintButton(if (forward) "次のページ" else "前のページ", enabled = target != index && target in 0 until count, onClick = { jump(target) }) {
           Icon(if (left) Icons.AutoMirrored.Filled.KeyboardArrowLeft else Icons.AutoMirrored.Filled.KeyboardArrowRight,
             if (forward) "次のページ" else "前のページ")
         }
@@ -226,10 +226,10 @@ internal fun ReadingPageBar(
       arrow(true)
       TextButton(onClick = { editing = true }) { Text(display.pageLabel(index, count)) }
       arrow(false)
-      if (onLayout != null) IconButton(onClick = { choosingLayout = true }) {
+      if (onLayout != null) HintButton("ページ表示", onClick = { choosingLayout = true }) {
         Icon(Icons.Default.ViewCarousel, "ページ表示　${layout.displayName}")
       }
-      if (onNotes != null) IconButton(onClick = onNotes) {
+      if (onNotes != null) HintButton("注釈一覧", onClick = onNotes) {
         Icon(Icons.Default.Bookmarks, "注釈一覧")
       }
     }

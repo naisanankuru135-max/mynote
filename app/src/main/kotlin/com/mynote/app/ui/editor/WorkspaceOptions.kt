@@ -14,19 +14,46 @@ import com.mynote.app.data.*
 import com.mynote.app.ui.home.SortHandle
 
 @Composable
+internal fun PaperSample(template: PaperTemplate, texture: PaperTexture, background: Long) {
+  BoxWithConstraints(Modifier.fillMaxWidth().height(128.dp).border(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+    val scale = minOf(maxWidth.value / 420f, maxHeight.value / 260f)
+    val density = androidx.compose.ui.platform.LocalDensity.current.density
+    PaperBackgroundCanvas(mode = NotebookMode.PAGED, template = template,
+      camera = CanvasCamera(scale, (maxWidth.value - scale * 420f) * density / 2f, 0f),
+      pageWidthDp = 420f, pageHeightDp = 260f, pageMargin = PageMargin(), pdfBitmap = null,
+      smartInversion = false, paperTexture = texture, paperBackgroundColorHex = background)
+  }
+}
+
+@Composable
 internal fun ToolSymbol(icon: ImageVector, label: String) {
   if (label in listOf("ペン","蛍光","消去","なげなわ","図形","テープ"))
     ToolGlyph(label, LocalContentColor.current)
   else Icon(icon, null)
 }
 
+internal val toolGroups = linkedMapOf("pens" to "ペン", "eraser" to "消しゴム", "menu" to "道具メニュー", "tools" to "よく使う道具")
+internal fun orderedGroups(order: List<String>) = (order.filter { it in toolGroups } + toolGroups.keys).distinct()
+
 @Composable
 internal fun ArrangeTools(tools: List<Triple<EditorTool, ImageVector, String>>, favorites: List<String>,
-  save: (List<String>) -> Unit, close: () -> Unit) {
+  initialOrder: List<String>, save: (List<String>, List<String>) -> Unit, close: () -> Unit) {
+  var groups by remember { mutableStateOf(orderedGroups(initialOrder)) }
   var pinned by remember { mutableStateOf(favorites.distinct()) }
   val ordered = tools.sortedBy { pinned.indexOf(it.first.name).let { i -> if (i < 0) Int.MAX_VALUE else i } }
   AlertDialog(onDismissRequest = close, title = { Text("道具の表示・並べ替え") }, text = {
     Column(Modifier.verticalScroll(rememberScrollState())) {
+      Text("バーの配置", style = MaterialTheme.typography.titleMedium)
+      Text("右のつまみを上下に動かしてください。", style = MaterialTheme.typography.bodySmall)
+      groups.forEachIndexed { index, id ->
+        key(id) {
+          SortHandle(index, groups.size, toolGroups.getValue(id), { groups = reordered(groups, index, it) }) {
+            Text("${index+1}", color = MaterialTheme.colorScheme.primary)
+          }
+        }
+      }
+      HorizontalDivider()
+      Text("よく使う道具", style = MaterialTheme.typography.titleMedium)
       Text("右のつまみで順序を変更。外した道具はメニューから使えます。上から Ctrl ＋ 1〜9 に対応します。",
         style = MaterialTheme.typography.bodySmall)
       ordered.forEach { (tool, icon, label) ->
@@ -44,9 +71,9 @@ internal fun ArrangeTools(tools: List<Triple<EditorTool, ImageVector, String>>, 
           }
         }
       }
-      TextButton({ pinned = AppSettings().favoriteTools }) { Text("初期配置に戻す") }
+      TextButton({ pinned = AppSettings().favoriteTools; groups = orderedGroups(emptyList()) }) { Text("初期配置に戻す") }
     }
-  }, confirmButton = { TextButton({ save(pinned); close() }) { Text("完了") } },
+  }, confirmButton = { TextButton({ save(pinned, groups); close() }) { Text("完了") } },
     dismissButton = { TextButton(close) { Text("キャンセル") } })
 }
 

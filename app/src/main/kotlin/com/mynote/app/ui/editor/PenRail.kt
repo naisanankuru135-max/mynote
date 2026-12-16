@@ -187,13 +187,18 @@ internal fun PenKey(slot: PenSlot, picked: Boolean, mono: Boolean, haptic: Boole
 }
 
 @Composable
-internal fun PenOrganizer(box: List<PenSlot>, initial: List<String>, commit: (List<String>) -> Unit, dismiss: () -> Unit) {
+internal fun PenOrganizer(box: List<PenSlot>, initial: List<String>, wasLocal: Boolean, commit: (List<String>, Boolean) -> Unit, dismiss: () -> Unit) {
+  var local by remember { mutableStateOf(wasLocal || initial.isEmpty()) }
   var ids by remember { mutableStateOf(penRail(box, initial).map { it.id }) }
   var dragging by remember { mutableStateOf(-1) }
   var shift by remember { mutableFloatStateOf(0f) }
   val pitch = with(LocalDensity.current) { 48.dp.toPx() }
   AlertDialog(onDismissRequest = dismiss, title = { Text("このノートのペン") }, text = {
     Column {
+      SettingSwitch("このノート専用の色・太さにする", local) { local = !local }
+      Text(if (local) "ペンの種類・色・太さをこのノートだけに保存します。"
+        else if (wasLocal) "完了すると専用のペン設定を解除し、共通のペンに戻ります。"
+        else "色や太さの変更は共通のペンを使う他のノートにも反映されます。", style = MaterialTheme.typography.bodySmall)
       Text("上のペンを左右にドラッグして並べ替えます。最大8本まで選べます。", style = MaterialTheme.typography.bodySmall)
       Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
         ids.forEachIndexed { i, id ->
@@ -229,7 +234,7 @@ internal fun PenOrganizer(box: List<PenSlot>, initial: List<String>, commit: (Li
       }
       TextButton(onClick = { ids = penRail(box, emptyList()).map { it.id } }) { Text("初期配置に戻す") }
     }
-  }, confirmButton = { TextButton(onClick = { commit(ids); dismiss() }) { Text("完了") } },
+  }, confirmButton = { TextButton(onClick = { commit(ids, local); dismiss() }) { Text("完了") } },
     dismissButton = { TextButton(onClick = dismiss) { Text("キャンセル") } })
 }
 

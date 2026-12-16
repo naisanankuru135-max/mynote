@@ -228,12 +228,6 @@ fun NotebookListScreen(
     mutableStateOf(shelfPrefs.getStringSet("off", setOf("お知らせ"))?.toSet().orEmpty())
   }
   var arrange by remember { mutableStateOf(false) }
-  if (arrange) ShelfLayoutDialog(shelfOrder, hiddenShelves, uiState.visibleFolders, { order, hidden, ids ->
-    shelfOrder = order
-    hiddenShelves = hidden
-    shelfPrefs.edit().putString("order", order.joinToString("|")).putStringSet("off", hidden).apply()
-    if (ids != uiState.visibleFolders.map { it.id }) viewModel.reorderFolders(ids)
-  }, { arrange = false })
   var showFilters by remember { mutableStateOf(false) }
   var showTags by remember { mutableStateOf(false) }
 
@@ -797,6 +791,7 @@ fun NotebookListScreen(
           onToggleFolderLock = viewModel::toggleFolderLock,
           onMoveFolderOrder = viewModel::moveFolderOrder,
           onArrangeFolders = { arrange = true },
+          onReorderFolders = viewModel::reorderFolders,
           onOpenNotebookClick = { meta ->
             if (uiState.filter != NotebookFilter.TRASH) {
               if (uiState.isSelectionMode) {
@@ -1406,7 +1401,7 @@ fun NotebookListScreen(
     }
     AppSettingsDialog(
       settings = uiState.settings,
-      onArrange = { showSettingsDialog = false; arrange = true },
+      onArrange = { arrange = true },
       availableModels = uiState.availableModels,
       customFonts = uiState.customFonts,
       isFetchingModels = uiState.isFetchingModels,
@@ -1427,7 +1422,6 @@ fun NotebookListScreen(
       onExportPack = { packExportLauncher.launch("MyNote_CustomPack.mynotepack") },
       onImportPack = { packImportLauncher.launch(arrayOf("*/*")) },
       onSaveExamCountdown = { title, dateMs -> viewModel.saveExamCountdown(context, title, dateMs) },
-      onToggleCompactMode = viewModel::toggleCompactHomeListMode,
       onSave = { updated, newPlainPin, clearPin ->
         showSettingsDialog = false
         viewModel.saveSettingsWithPin(updated, newPlainPin, clearPin)
@@ -1435,6 +1429,12 @@ fun NotebookListScreen(
     )
   }
 
+  if (arrange) ShelfLayoutDialog(shelfOrder, hiddenShelves, uiState.visibleFolders, { order, hidden, ids ->
+    shelfOrder = order
+    hiddenShelves = hidden
+    shelfPrefs.edit().putString("order", order.joinToString("|")).putStringSet("off", hidden).apply()
+    if (ids != uiState.visibleFolders.map { it.id }) viewModel.reorderFolders(ids)
+  }, { arrange = false })
   renameTarget?.let { target ->
     RenameNotebookDialog(
       currentTitle = target.title,
@@ -1554,6 +1554,7 @@ internal fun DriveHomeShelfContent(
   onToggleFolderLock: (String) -> Unit = {},
   onMoveFolderOrder: (String, Boolean) -> Unit = { _, _ -> },
   onArrangeFolders: (() -> Unit)? = null,
+  onReorderFolders: ((List<String>) -> Unit)? = null,
   onOpenNotebookClick: (NotebookMeta) -> Unit = {},
   onNotebookLongClick: (NotebookMeta) -> Unit = {},
   onTogglePin: (NotebookMeta) -> Unit = {},
@@ -1625,7 +1626,9 @@ internal fun DriveHomeShelfContent(
         )
       }
       else -> {
+        val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
         LazyVerticalGrid(
+          state = gridState,
           columns = if (useListLayout) GridCells.Fixed(1) else GridCells.Adaptive(minSize = 185.dp),
           contentPadding = PaddingValues(bottom = if (isSelectionMode) 104.dp else 16.dp),
           horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1651,30 +1654,34 @@ internal fun DriveHomeShelfContent(
             items(visibleFolders, key = { "folder_${it.id}" }) { folder ->
               val notebookCount = folderNotebookCounts[folder.id] ?: 0
               val subfolderCount = folderSubfolderCounts[folder.id] ?: 0
-              if (useListLayout) {
-                DriveStyleFolderListRow(
-                  folder = folder,
-                  notebookCount = notebookCount,
-                  subfolderCount = subfolderCount,
-                  onClick = { onOpenFolder(folder) },
-                  onRename = { onRenameFolder(folder) },
-                  onDelete = { onDeleteFolder(folder) },
-                  onToggleLock = { onToggleFolderLock(folder.id) },
-                  onMoveLeft = { onMoveFolderOrder(folder.id, true) },
-                  onMoveRight = { onMoveFolderOrder(folder.id, false) },
-                )
-              } else {
-                DriveStyleFolderCard(
-                  folder = folder,
-                  notebookCount = notebookCount,
-                  subfolderCount = subfolderCount,
-                  onClick = { onOpenFolder(folder) },
-                  onRename = { onRenameFolder(folder) },
-                  onDelete = { onDeleteFolder(folder) },
-                  onToggleLock = { onToggleFolderLock(folder.id) },
-                  onMoveLeft = { onMoveFolderOrder(folder.id, true) },
-                  onMoveRight = { onMoveFolderOrder(folder.id, false) },
-                )
+              FolderDrag(gridState, visibleFolders, folder, onReorderFolders.takeIf { !isSelectionMode }) { handle ->
+                if (useListLayout) {
+                  DriveStyleFolderListRow(
+                    handle = handle,
+                    folder = folder,
+                    notebookCount = notebookCount,
+                    subfolderCount = subfolderCount,
+                    onClick = { onOpenFolder(folder) },
+                    onRename = { onRenameFolder(folder) },
+                    onDelete = { onDeleteFolder(folder) },
+                    onToggleLock = { onToggleFolderLock(folder.id) },
+                    onMoveLeft = { onMoveFolderOrder(folder.id, true) },
+                    onMoveRight = { onMoveFolderOrder(folder.id, false) },
+                  )
+                } else {
+                  DriveStyleFolderCard(
+                    handle = handle,
+                    folder = folder,
+                    notebookCount = notebookCount,
+                    subfolderCount = subfolderCount,
+                    onClick = { onOpenFolder(folder) },
+                    onRename = { onRenameFolder(folder) },
+                    onDelete = { onDeleteFolder(folder) },
+                    onToggleLock = { onToggleFolderLock(folder.id) },
+                    onMoveLeft = { onMoveFolderOrder(folder.id, true) },
+                    onMoveRight = { onMoveFolderOrder(folder.id, false) },
+                  )
+                }
               }
             }
           }
@@ -1931,10 +1938,11 @@ private fun FolderActionDropdownMenu(
 private fun FolderLeadingBadge(
   folder: NotebookFolder,
   sizeDp: Int,
+  handle: Modifier,
 ) {
   val accentColor = Color(folder.colorHex)
   Box(
-    modifier = Modifier
+    modifier = handle
       .size(sizeDp.dp)
       .clip(RoundedCornerShape(10.dp))
       .background(accentColor.copy(alpha = 0.16f)),
@@ -1956,6 +1964,7 @@ private fun FolderLeadingBadge(
 
 @Composable
 private fun DriveStyleFolderCard(
+  handle: Modifier,
   folder: NotebookFolder,
   notebookCount: Int,
   subfolderCount: Int,
@@ -1994,7 +2003,7 @@ private fun DriveStyleFolderCard(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        FolderLeadingBadge(folder = folder, sizeDp = 40)
+        FolderLeadingBadge(folder = folder, sizeDp = 48, handle = handle)
         Column(
           modifier = Modifier.weight(1f),
           verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -2059,6 +2068,7 @@ private fun DriveStyleFolderCard(
 
 @Composable
 private fun DriveStyleFolderListRow(
+  handle: Modifier,
   folder: NotebookFolder,
   notebookCount: Int,
   subfolderCount: Int,
@@ -2090,7 +2100,7 @@ private fun DriveStyleFolderListRow(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      FolderLeadingBadge(folder = folder, sizeDp = 44)
+      FolderLeadingBadge(folder = folder, sizeDp = 48, handle = handle)
       Column(
         modifier = Modifier.weight(1f),
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -3528,26 +3538,29 @@ private fun AppSettingsDialog(
   onExportPack: () -> Unit = {},
   onImportPack: () -> Unit = {},
   onSaveExamCountdown: (String, Long) -> Unit = { _, _ -> },
-  onToggleCompactMode: () -> Unit = {},
   onSave: (updated: AppSettings, newPlainPin: String?, clearPin: Boolean) -> Unit,
 ) {
   val scope = rememberCoroutineScope()
   var apiKey by remember(settings) { mutableStateOf(settings.geminiApiKey) }
   var model by remember(settings) { mutableStateOf(settings.geminiModel) }
   var imageGenModel by remember(settings) { mutableStateOf(settings.imageGenModel) }
-  var themePreset by remember(settings) { mutableStateOf(settings.themePreset) }
+  val defaults = remember { AppSettings() }
+  var themePreset by remember(settings.themePreset) { mutableStateOf(settings.themePreset) }
+  var compact by remember(settings.compactHomeListMode) { mutableStateOf(settings.compactHomeListMode) }
+  var accentError by remember { mutableStateOf<String?>(null) }
+  var accent by remember(settings.accentRgb) { mutableStateOf(settings.accentRgb?.let { "%06X".format(it) }.orEmpty()) }
   var currentPin by remember { mutableStateOf("") }
   var newPin by remember { mutableStateOf("") }
   var clearPin by remember { mutableStateOf(false) }
   var pinError by remember { mutableStateOf<String?>(null) }
   var isSaving by remember { mutableStateOf(false) }
-  var syncDark by remember(settings) { mutableStateOf(settings.syncSmartInversionWithOs) }
-  var stylusOnly by remember(settings) { mutableStateOf(settings.stylusOnlyDrawing) }
-  var holdToShape by remember(settings) { mutableStateOf(settings.holdToShapeEnabled) }
-  var autoStraighten by remember(settings) { mutableStateOf(settings.autoStraightenHighlighter) }
-  var scratchOut by remember(settings) { mutableStateOf(settings.scratchOutToErase) }
-  var drivePdfAutoMirror by remember(settings) { mutableStateOf(settings.drivePdfAutoMirror) }
-  var laserMs by remember(settings) { mutableFloatStateOf(settings.laserDurationMs.toFloat()) }
+  var syncDark by remember(settings.syncSmartInversionWithOs) { mutableStateOf(settings.syncSmartInversionWithOs) }
+  var stylusOnly by remember(settings.stylusOnlyDrawing) { mutableStateOf(settings.stylusOnlyDrawing) }
+  var holdToShape by remember(settings.holdToShapeEnabled) { mutableStateOf(settings.holdToShapeEnabled) }
+  var autoStraighten by remember(settings.autoStraightenHighlighter) { mutableStateOf(settings.autoStraightenHighlighter) }
+  var scratchOut by remember(settings.scratchOutToErase) { mutableStateOf(settings.scratchOutToErase) }
+  var drivePdfAutoMirror by remember(settings.drivePdfAutoMirror) { mutableStateOf(settings.drivePdfAutoMirror) }
+  var laserMs by remember(settings.laserDurationMs) { mutableFloatStateOf(settings.laserDurationMs.toFloat()) }
 
   val hasExistingPin = settings.pinHashSha256 != null
   val modelSuggestions = remember(availableModels) {
@@ -3572,31 +3585,22 @@ private fun AppSettingsDialog(
       ) {
         TextButton(onClick = onArrange) { Text("ホームの表示・フォルダの順序") }
         OptionSection("ペンと指の操作", "描画・図形補正・レーザー") {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("スタイラスのみで描画（指は移動専用）", modifier = Modifier.weight(1f))
-            Switch(checked = stylusOnly, onCheckedChange = { stylusOnly = it })
-          }
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("長押し自動図形認識 (Hold-to-Shape)", modifier = Modifier.weight(1f))
-            Switch(checked = holdToShape, onCheckedChange = { holdToShape = it })
-          }
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("蛍光ペン水平・垂直自動補正", modifier = Modifier.weight(1f))
-            Switch(checked = autoStraighten, onCheckedChange = { autoStraighten = it })
-          }
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("スクラッチアウト（塗りつぶし消去）", modifier = Modifier.weight(1f))
-            Switch(checked = scratchOut, onCheckedChange = { scratchOut = it })
-          }
+          com.mynote.app.ui.editor.DefaultSwitch("スタイラスのみで描画（指は移動専用）", stylusOnly, defaults.stylusOnlyDrawing) { stylusOnly = !stylusOnly }
+          com.mynote.app.ui.editor.DefaultSwitch("長押し自動図形認識 (Hold-to-Shape)", holdToShape, defaults.holdToShapeEnabled) { holdToShape = !holdToShape }
+          com.mynote.app.ui.editor.DefaultSwitch("蛍光ペン水平・垂直自動補正", autoStraighten, defaults.autoStraightenHighlighter) { autoStraighten = !autoStraighten }
+          com.mynote.app.ui.editor.DefaultSwitch("スクラッチアウト（塗りつぶし消去）", scratchOut, defaults.scratchOutToErase) { scratchOut = !scratchOut }
 
           Column {
             Text("レーザーポインター残光時間: ${(laserMs / 1000f * 10).roundToInt() / 10f}秒")
             Slider(value = laserMs, onValueChange = { laserMs = it }, valueRange = 500f..4000f)
+            com.mynote.app.ui.editor.ResetSetting("残光時間", laserMs != defaults.laserDurationMs.toFloat()) {
+              laserMs = defaults.laserDurationMs.toFloat()
+            }
           }
 
         }
-        OptionSection("画面とフォント", themePreset.displayName) {
-          com.mynote.app.ui.theme.MyNoteTheme(themePreset = themePreset) {
+        OptionSection("画面とフォント", themePreset.displayName, error = accentError) {
+          com.mynote.app.ui.theme.MyNoteTheme(themePreset = themePreset, accentRgb = accent.accentValue()) {
             Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.medium) {
               Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("MyNote", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
@@ -3607,7 +3611,7 @@ private fun AppSettingsDialog(
             }
           }
           Text("アプリ着せ替えテーマ", style = MaterialTheme.typography.labelLarge)
-          if (themePreset != AppThemePreset.TEAL) TextButton({ themePreset = AppThemePreset.TEAL }) { Text("テーマを初期値に戻す") }
+          if (themePreset != AppThemePreset.TEAL || accent.isNotEmpty()) TextButton({ themePreset = AppThemePreset.TEAL; accent = ""; accentError = null }) { Text("テーマを初期値に戻す") }
           Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -3615,19 +3619,14 @@ private fun AppSettingsDialog(
             AppThemePreset.entries.forEach { preset ->
               FilterChip(
                 selected = themePreset == preset,
-                onClick = { themePreset = preset },
+                onClick = { themePreset = preset; accent = ""; accentError = null },
                 label = { Text(preset.displayName, style = MaterialTheme.typography.labelSmall) },
               )
             }
           }
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("スマート反転をOSダークモードに連動", modifier = Modifier.weight(1f))
-            Switch(checked = syncDark, onCheckedChange = { syncDark = it })
-          }
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("コンパクト一覧表示", modifier = Modifier.weight(1f))
-            Switch(checked = settings.compactHomeListMode, onCheckedChange = { onToggleCompactMode() })
-          }
+          if (themePreset != AppThemePreset.EINK_HIGH_CONTRAST) AccentPicker(accent) { accent = it; accentError = null }
+          com.mynote.app.ui.editor.DefaultSwitch("スマート反転をOSダークモードに連動", syncDark, defaults.syncSmartInversionWithOs) { syncDark = !syncDark }
+          com.mynote.app.ui.editor.DefaultSwitch("コンパクト一覧表示", compact, defaults.compactHomeListMode) { compact = !compact }
           OutlinedButton(onClick = onImportFont, modifier = Modifier.fillMaxWidth()) {
             Text("カスタムフォント読込 (.ttf/.otf) — ${customFonts.size}件")
           }
@@ -3700,10 +3699,7 @@ private fun AppSettingsDialog(
               FilledTonalButton(onClick = onConnectDrive) { Text("連携する") }
             }
           }
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("ノート終了時にGoogle DriveへPDF自動ミラー保存", modifier = Modifier.weight(1f))
-            Switch(checked = drivePdfAutoMirror, onCheckedChange = { drivePdfAutoMirror = it })
-          }
+          com.mynote.app.ui.editor.DefaultSwitch("ノート終了時にGoogle DriveへPDF自動ミラー保存", drivePdfAutoMirror, defaults.drivePdfAutoMirror) { drivePdfAutoMirror = !drivePdfAutoMirror }
           FilledTonalButton(onClick = onOpenCloudSync, modifier = Modifier.fillMaxWidth()) {
             Text("SAF (Syncthing) / WebDAV・NAS 同期設定")
           }
@@ -3861,6 +3857,10 @@ private fun AppSettingsDialog(
       TextButton(
         enabled = !isSaving,
         onClick = {
+          if (accent.isNotEmpty() && accent.accentValue() == null) {
+            accentError = "色を6桁で指定してください"
+            return@TextButton
+          }
           val wantsPinChange = clearPin || newPin.isNotEmpty()
           if (!clearPin && newPin.isNotEmpty() && newPin.length < 4) {
             pinError = "PINは4〜12桁で入力してください"
@@ -3871,6 +3871,8 @@ private fun AppSettingsDialog(
             geminiModel = model.ifBlank { RECOMMENDED_GEMINI_MODELS.first() },
             imageGenModel = imageGenModel.ifBlank { RECOMMENDED_IMAGE_GEN_MODELS.first() },
             themePreset = themePreset,
+            accentRgb = accent.accentValue(),
+            compactHomeListMode = compact,
             syncSmartInversionWithOs = syncDark,
             stylusOnlyDrawing = stylusOnly,
             holdToShapeEnabled = holdToShape,

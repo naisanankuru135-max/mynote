@@ -42,6 +42,7 @@ import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.PointerInputModifierNode
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.util.fastForEach
@@ -150,7 +151,7 @@ fun DrawingSurface(
   strokeRenderGeneration: Long = 0L,
   onPdfTextTap: (worldPos: Offset) -> Unit = {},
   onWritingStart: () -> Unit = {},
-  onRailProximity: (Boolean) -> Unit = {},
+  onRailProximity: (Offset?) -> Unit = {},
   onPointerDownOnCanvas: () -> Unit = {},
   hideAllAnnotations: Boolean = false,
   customEraserDiameter: Float = 0f,
@@ -280,7 +281,8 @@ fun DrawingSurface(
     }
   }
 
-  Box(modifier = modifier.fillMaxSize()) {
+  val placement = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
+  Box(modifier = modifier.fillMaxSize().onGloballyPositioned { placement[0] = it }) {
     val selfConsumedDownHolder = remember {
       object {
         var pointerId: PointerId? = null
@@ -825,8 +827,9 @@ fun DrawingSurface(
       modifier = Modifier
         .fillMaxSize()
         .pointerInputWithSiblingFallthrough(key1 = Unit) {
-          awaitPointerEventScope {
-            var writingStarted = false
+          var writingStarted = false
+          try {
+            awaitPointerEventScope {
             var pageDrag = Offset.Zero
             var gestureActive = false
             var maxTouchPointers = 0
@@ -847,7 +850,7 @@ fun DrawingSurface(
               val pressedCount = pressedChanges.size
 
               if (pressedCount == 0) {
-                if (writingStarted) railProximity(false)
+                if (writingStarted) railProximity(null)
                 lastStylusPos = null
                 if (gestureActive) {
                   if (erasingWithStylus) {
@@ -957,7 +960,10 @@ fun DrawingSurface(
                 }
               }
 
-              if (writingStarted) railProximity(pressedChanges.any { it.position.y > size.height - 92f * currentDensity })
+              if (writingStarted) {
+                val pointer = pressedChanges.firstOrNull { it.type == PointerType.Stylus } ?: pressedChanges.first()
+                railProximity(placement[0]?.takeIf { it.isAttached }?.localToRoot(pointer.position))
+              }
 
               // 1. Generic Android Stylus tail eraser & barrel button actions (C-11)
               // Stylus events without pressed barrel buttons are NEVER consumed so InProgressStrokes receives them directly.
@@ -1129,6 +1135,9 @@ fun DrawingSurface(
                 }
               }
             }
+            }
+          } finally {
+            if (writingStarted) railProximity(null)
           }
         },
     )

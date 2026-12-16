@@ -89,6 +89,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -867,7 +869,7 @@ internal fun EditorMoreMenuSheet(
       if (section == "ペン・指・ページ表示") {
 
         // Stylus / Finger Touch Mode & Dedicated Text-Conversion Pen & Eraser Mode
-        SettingSwitch("文字変換ペン（書いて1秒で活字化）", uiState.isConvertToTextPenActive, onToggleConvertPen)
+        DefaultSwitch("文字変換ペン（書いて1秒で活字化）", uiState.isConvertToTextPenActive, false, onToggleConvertPen)
 
         Text("指で触れたときの動作", style = MaterialTheme.typography.labelLarge)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -916,11 +918,11 @@ internal fun EditorMoreMenuSheet(
           Text("このノートの見開き", style = MaterialTheme.typography.titleMedium)
           fun change(link: Boolean = book.linkedSpread, rtl: Boolean = book.rightBinding,
             cover: Boolean = book.coverAlone, hide: Boolean = book.hideSpine) = onBookOptions(link, rtl, cover, hide)
-          SettingSwitch("左右を一緒に拡大・移動", book.linkedSpread) { change(link = !book.linkedSpread) }
+          DefaultSwitch("左右を一緒に拡大・移動", book.linkedSpread, true) { change(link = !book.linkedSpread) }
           if (book.linkedSpread) {
-            SettingSwitch("中央の余白をなくして両ページに書く", book.hideSpine) { change(hide = !book.hideSpine) }
-            SettingSwitch("表紙を1枚で表示", book.coverAlone) { change(cover = !book.coverAlone) }
-            SettingSwitch("右開き", book.rightBinding) { change(rtl = !book.rightBinding) }
+            DefaultSwitch("中央の余白をなくして両ページに書く", book.hideSpine, true) { change(hide = !book.hideSpine) }
+            DefaultSwitch("表紙を1枚で表示", book.coverAlone, false) { change(cover = !book.coverAlone) }
+            DefaultSwitch("右開き", book.rightBinding, false) { change(rtl = !book.rightBinding) }
             val pair = if (book.coverAlone) listOf(2,3) else listOf(1,2)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
               (if (book.rightBinding) pair.reversed() else pair).forEach { number ->
@@ -1069,9 +1071,15 @@ internal fun EditorMoreMenuSheet(
           )
           Switch(checked = applyTemplateCurrentOnly, onCheckedChange = { applyTemplateCurrentOnly = it })
         }
+        val currentT = if (applyTemplateCurrentOnly) uiState.currentPage?.templateOverride ?: uiState.meta?.template else uiState.meta?.template
+        val texture = uiState.currentPage?.paperTexture ?: uiState.meta?.paperTexture ?: PaperTexture.PLAIN
+        val bg = uiState.currentPage?.backgroundColorHex ?: uiState.meta?.paperBackgroundColorHex ?: PAPER_BG_COLOR_PRESETS.first()
+        PaperSample(currentT ?: PaperTemplate.GRID, texture, bg)
+        ResetSetting("用紙", currentT != PaperTemplate.GRID) {
+          if (applyTemplateCurrentOnly) onSetTemplateCurrentOnly(PaperTemplate.GRID) else onSetTemplateDefault(PaperTemplate.GRID)
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           PaperTemplate.entries.forEach { t ->
-            val currentT = if (applyTemplateCurrentOnly) uiState.currentPage?.templateOverride ?: uiState.meta?.template else uiState.meta?.template
             FilterChip(
               selected = currentT == t,
               onClick = {
@@ -1082,7 +1090,7 @@ internal fun EditorMoreMenuSheet(
           }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          val currentBg = uiState.currentPage?.backgroundColorHex ?: uiState.meta?.paperBackgroundColorHex ?: PAPER_BG_COLOR_PRESETS.first()
+          val currentBg = bg
           PaperTexture.entries.forEach { tex ->
             FilterChip(
               selected = (uiState.currentPage?.paperTexture ?: uiState.meta?.paperTexture) == tex,
@@ -1092,6 +1100,16 @@ internal fun EditorMoreMenuSheet(
           }
         }
 
+        ResetSetting("質感", texture != PaperTexture.PLAIN) { onSetPaperStyle(PaperTexture.PLAIN, bg) }
+        Text("このページの背景色", style = MaterialTheme.typography.labelLarge)
+        FlowRow {
+          PAPER_BG_COLOR_PRESETS.forEachIndexed { index, hex ->
+            FilterChip(selected = bg == hex, onClick = { onSetPaperStyle(texture, hex) },
+              label = { Box(Modifier.size(24.dp).background(Color(hex))) },
+              modifier = Modifier.semantics { contentDescription = "背景色 ${index+1}" })
+          }
+        }
+        ResetSetting("背景色", bg != PAPER_BG_COLOR_PRESETS.first()) { onSetPaperStyle(texture, PAPER_BG_COLOR_PRESETS.first()) }
         if (uiState.customTemplates.isNotEmpty()) {
           Text("保存済みAI用紙テンプレート", style = MaterialTheme.typography.labelLarge)
           FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
