@@ -11,7 +11,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.ink.brush.Brush
 import androidx.ink.brush.StockBrushes
 import androidx.ink.brush.compose.createWithComposeColor
-import com.mynote.app.ui.editor.GuardedInk
+import androidx.ink.authoring.compose.InProgressStrokes as GuardedInk
 import java.util.concurrent.atomic.AtomicInteger
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
