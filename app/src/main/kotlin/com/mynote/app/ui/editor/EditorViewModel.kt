@@ -806,6 +806,7 @@ class EditorViewModel(
     meta: NotebookMeta,
     pages: List<PageMeta>,
     range: IntRange,
+    priority: Int = _uiState.value.currentPageIndex,
   ) {
     if (range.isEmpty()) return
     stripLoadJob?.cancel()
@@ -816,7 +817,9 @@ class EditorViewModel(
         val addedBitmaps = mutableMapOf<String, Bitmap>()
         val snapshot = _uiState.value
 
-        for (idx in range) {
+        // Paint the requested sheet before spending time on neighbouring PDF previews.
+        for (idx in range.sortedBy { abs(it - priority) }) {
+          kotlinx.coroutines.currentCoroutineContext().ensureActive()
           val p = pages.getOrNull(idx) ?: continue
           if (p.id !in snapshot.stripLayerStrokes) {
             addedStrokes[p.id] = loadPageStrokes(p)
@@ -824,8 +827,23 @@ class EditorViewModel(
           val objs = snapshot.stripPageObjects[p.id] ?: repository.loadPageObjects(notebookId, p.id).also {
             addedObjects[p.id] = it
           }
+          if (idx == priority && p.id in addedStrokes && range.first != range.last) {
+            _uiState.update { live ->
+              if (live.pages !== pages || live.pageLayoutMode != snapshot.pageLayoutMode || p.id in live.stripLayerStrokes) live
+              else live.copy(stripLayerStrokes = live.stripLayerStrokes + (p.id to addedStrokes.getValue(p.id)),
+                stripPageObjects = live.stripPageObjects + (p.id to objs))
+            }
+          }
           if ((meta.hasPdf || p.pdfSourceFileName != null) && p.pdfPageIndex != null && p.id !in snapshot.stripPdfBitmaps) {
-            loadPdfBitmapIfNeeded(meta, p, objs, range.last - range.first + 1)?.let { bmp -> addedBitmaps[p.id] = bmp }
+            loadPdfBitmapIfNeeded(meta, p, objs, range.last - range.first + 1)?.let { bmp ->
+              addedBitmaps[p.id] = bmp
+              if (idx == priority && range.first != range.last) {
+                _uiState.update { live ->
+                  if (live.pages !== pages || live.pageLayoutMode != snapshot.pageLayoutMode || p.id in live.stripPdfBitmaps) live
+                  else live.copy(stripPdfBitmaps = live.stripPdfBitmaps + (p.id to bmp))
+                }
+              }
+            }
           }
         }
 
@@ -875,7 +893,7 @@ class EditorViewModel(
 
     if (rangeChanged) {
       _uiState.update { it.copy(visibleStripRange = newRange) }
-      loadStripRangeAsync(meta, state.pages, newRange)
+      loadStripRangeAsync(meta, state.pages, newRange, centerIdx)
     }
     if (noInFlightGesture && centerIdx != state.currentPageIndex && state.pages.getOrNull(centerIdx)?.id in _uiState.value.stripLayerStrokes) {
       activateLoadedStripPage(centerIdx)
@@ -1274,7 +1292,7 @@ class EditorViewModel(
       updateVerticalViewportIfKnown()
       state.meta?.let { m ->
         val visRange = _uiState.value.visibleStripRange
-        loadStripRangeAsync(m, state.pages, visRange)
+        if (visRange == state.visibleStripRange || stripLoadJob?.isActive != true) loadStripRangeAsync(m, state.pages, visRange)
       }
     } else if (mode == PageLayoutMode.TWO_PAGE_SPREAD) {
       val start = bookStart(state.currentPageIndex, state.meta?.let { it.linkedSpread && it.coverAlone } == true)

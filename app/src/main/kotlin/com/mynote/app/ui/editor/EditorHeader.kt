@@ -14,6 +14,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,6 +101,8 @@ internal fun EditorTopBar(
   Surface(shape = RoundedCornerShape(20.dp), tonalElevation = 3.dp, shadowElevation = 2.dp) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
       val display = if (coverOnly) PageLayoutMode.SINGLE else layout
+      if (saving) LinearProgressIndicator(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp)
+        .semantics { contentDescription = "保存中" })
       val paged = mode == NotebookMode.PAGED
       val drawing = mode != NotebookMode.DOCUMENT
       val room = maxWidth - (if (isRecording) 48.dp else 0.dp)
@@ -153,7 +157,7 @@ internal fun EditorTopBar(
             }
           }
         }
-        if (saving) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+
         if (isRecording) {
           IconButton(onClick = onStopRecord) { Icon(Icons.Default.Stop, "録音を停止", tint = MaterialTheme.colorScheme.error) }
         }

@@ -18,6 +18,17 @@ import java.io.File
 import java.util.UUID
 
 class WorkspaceSixTest {
+  @Test fun timestampsAreAlwaysPresentEvenWhenSerializedImmediately() {
+    val codec = kotlinx.serialization.json.Json
+    repeat(32) {
+      val note = NotebookMeta(title = "即時保存")
+      val raw = codec.encodeToString(NotebookMeta.serializer(),note)
+      assertTrue(raw.contains("\"createdAtMs\":${note.createdAtMs}"))
+      assertTrue(raw.contains("\"updatedAtMs\":${note.updatedAtMs}"))
+      assertEquals(note, codec.decodeFromString(NotebookMeta.serializer(), raw))
+    }
+  }
+
   @Test fun everyPageAppearsOnceInReadingAndExportOrder() {
     for (n in 1..81) for (cover in listOf(true,false)) for (rtl in listOf(true,false)) {
       val order = bookOrder(n,cover,rtl).toList()

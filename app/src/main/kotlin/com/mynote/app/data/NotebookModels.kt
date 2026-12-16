@@ -930,7 +930,13 @@ data class NotebookMeta(
   val mode: NotebookMode = NotebookMode.PAGED,
   val template: PaperTemplate = PaperTemplate.GRID,
   val hasPdf: Boolean = false,
+  // A clock-valued default can equal the timestamp during serialization. Never
+  // let the reader replace either revision timestamp with its own current time.
+  @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+  @kotlinx.serialization.EncodeDefault
   val createdAtMs: Long = System.currentTimeMillis(),
+  @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+  @kotlinx.serialization.EncodeDefault
   val updatedAtMs: Long = System.currentTimeMillis(),
   val deletedAtMs: Long? = null,
   val pageIds: List<String> = emptyList(),

@@ -56,6 +56,34 @@ class NativeEditorStartupTest {
     rule.onNodeWithTag("continue_note").assertIsDisplayed()
   }
 
+  @Test fun chooseInkAndTurnAnActualSpreadFromTheHeader() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = FileNotebookRepository(File(context.cacheDir, "spread-ui-${UUID.randomUUID()}"))
+    val id = runBlocking {
+      val meta = repo.createNotebook("数学演習", NotebookMode.PAGED, PaperTemplate.GRID, 0xFF16675F)
+      val doc = requireNotNull(repo.loadNotebookDocument(meta.id))
+      repo.saveNotebookDocument(doc.copy(pages = List(4) { com.mynote.app.data.PageMeta() }))
+      meta.id
+    }
+    rule.setContent { MyNoteTheme { EditorScreen(id, repo, onBack = {}) } }
+    fun awaitText(text: String) {
+      rule.waitUntil(15000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+    }
+    awaitText("1 / 4  ▾")
+    val red = rule.onNodeWithContentDescription("万年筆 赤", substring = true)
+    red.assertIsDisplayed().performTouchInput { click() }
+    red.assertIsSelected()
+    rule.onNodeWithText("1 / 4  ▾").performClick()
+    rule.onNodeWithText("ページ表示　縦スクロール").performClick()
+    rule.onNodeWithText("見開き2ページ").performScrollTo().performClick()
+    awaitText("1–2 / 4  ▾")
+    rule.onNodeWithContentDescription("次のページへ").performClick()
+    awaitText("3–4 / 4  ▾")
+    rule.onNodeWithContentDescription("次のページへ").assertDoesNotExist()
+    rule.onNodeWithContentDescription("前のページへ").performClick()
+    awaitText("1–2 / 4  ▾")
+  }
+
   @Test fun tapRecentOpenNativeCanvasAndReturn() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val repo = FileNotebookRepository(File(context.cacheDir, "startup-test-${UUID.randomUUID()}"))

@@ -1345,7 +1345,10 @@ private fun SingleEditorPane(
           onImportMarkdown = { mdImportLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*")) },
           modifier = Modifier.fillMaxSize(),
         )
-      } else {
+      }
+      // Keep canvas, reading aids and controls in separate Compose restart scopes.
+      // Inlining them all into Scaffold's content exceeds the JVM method size limit.
+      EditorOverlay(meta.mode != NotebookMode.DOCUMENT) {
       // 1. Vector Paper / PDF / Infinite Canvas / Vertical Strip / 2-Page Spread / 4-Page Grid / Fold Compare
       val renderObjectsOverlay: @Composable (PageMeta, PageObjects, CanvasCamera, Boolean) -> Unit =
         { targetPage, targetObjects, targetCamera, isActivePage ->
@@ -2232,7 +2235,7 @@ private fun SingleEditorPane(
             .background(Color(0xFFFFB74D).copy(alpha = uiState.settings.eyeCareStrength)),
         )
       }
-      if (uiState.settings.readingRulerEnabled) {
+      EditorOverlay(uiState.settings.readingRulerEnabled) {
         val frac = uiState.readingRulerOverlayYFraction.coerceIn(0.12f, 0.85f)
         Column(modifier = Modifier.fillMaxSize()) {
           Box(
@@ -2291,6 +2294,20 @@ private fun SingleEditorPane(
         }
       }
 
+      if (meta.mode == NotebookMode.PAGED && (joined || uiState.pageLayoutMode == PageLayoutMode.SINGLE)) {
+        PageTurnFeedback(uiState.startIndex, uiState.nextIndex, uiState.pages.size, joined && meta.rightBinding,
+          uiState.settings.einkModeEnabled, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 68.dp))
+      }
+      if (joined && uiState.leaves.last != uiState.leaves.first &&
+        uiState.pages[uiState.leaves.last].id != uiState.spreadNextPageId) {
+        var retry by remember(uiState.startIndex) { mutableStateOf(false) }
+        LaunchedEffect(uiState.startIndex, retry) { if (!retry) { kotlinx.coroutines.delay(2400); retry = true } }
+        Surface(Modifier.align(if (meta.rightBinding) Alignment.CenterStart else Alignment.CenterEnd).padding(12.dp),
+          shape = RoundedCornerShape(16.dp), tonalElevation = 4.dp) {
+          if (retry) TextButton(onClick = { retry = false; viewModel.loadSpreadPartner() }) { Text("もう一度読み込む") }
+          else Text("ページを読み込み中…", modifier = Modifier.padding(12.dp))
+        }
+      }
       // 4. Top Header Bar (+ Multi-Tab Switcher C-04 + ToolBar when TOP)
       AnimatedVisibility(
         visible = !uiState.isReadingMode && !uiState.isFocusMode,
@@ -2384,7 +2401,7 @@ private fun SingleEditorPane(
               OutlinedButton(
                 onClick = { showSplitPicker = true },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                modifier = Modifier.height(26.dp),
+                modifier = Modifier.height(48.dp),
               ) {
                 Text("＋ 比較", style = MaterialTheme.typography.labelSmall)
               }
@@ -2529,7 +2546,7 @@ private fun SingleEditorPane(
       }
 
       // Keep the canvas mounted while the header and rail change independently.
-      if (!uiState.isReadingMode && (!uiState.isFocusMode || (quickWriting && !nearRail)) && meta.mode != NotebookMode.DOCUMENT) {
+      EditorOverlay(!uiState.isReadingMode && (!uiState.isFocusMode || (quickWriting && !nearRail)) && meta.mode != NotebookMode.DOCUMENT) {
         if (isLeftToolbar || isRightToolbar) {
           Box(
             modifier = Modifier
@@ -2576,7 +2593,7 @@ private fun SingleEditorPane(
         } else if (isBottomToolbar) {
           Box(
             modifier = Modifier
-              .align(Alignment.BottomCenter)
+              .align(if (!quickWriting) Alignment.BottomCenter else if (uiState.settings.leftHandedMode) Alignment.BottomEnd else Alignment.BottomStart)
               .navigationBarsPadding()
               .padding(bottom = if (simple) 8.dp else 68.dp).padding(horizontal = 6.dp),
           ) {
@@ -2590,6 +2607,7 @@ private fun SingleEditorPane(
               onPick = ::pickPen,
               onOrganize = { organizePens = true },
               onExpand = viewModel::toggleFocusMode,
+              quickUndo = if (uiState.canUndo) viewModel::undo else null,
               marker = uiState.currentSlot.toolType == PenToolType.HIGHLIGHTER,
               onToggleZoom = { showBrushQuickPanel = false; showZoomControls = !showZoomControls },
               onInsert = { showInsertSheet = true },
@@ -2743,7 +2761,7 @@ private fun SingleEditorPane(
       }
 
       // 5. Bottom-Left Dock: Pomodoro Pill + Minimal 5-Color Dock (PRESERVED USER PREFERENCE!)
-      if (!uiState.isReadingMode && !uiState.isFocusMode && meta.mode != NotebookMode.DOCUMENT) {
+      EditorOverlay(!uiState.isReadingMode && !uiState.isFocusMode && meta.mode != NotebookMode.DOCUMENT) {
         Column(
           modifier = Modifier
             .align(if (uiState.settings.leftHandedMode) Alignment.BottomEnd else Alignment.BottomStart)
@@ -2896,7 +2914,7 @@ private fun SingleEditorPane(
         }
       }
 
-      if (!uiState.isReadingMode && !uiState.isFocusMode && (if (simple) showZoomControls else uiState.settings.showQuickHud)) {
+      EditorOverlay(!uiState.isReadingMode && !uiState.isFocusMode && (if (simple) showZoomControls else uiState.settings.showQuickHud)) {
         ZoomHudPill(
           zoom = uiState.camera.zoom,
           isZoomLocked = uiState.isZoomLocked,
@@ -4158,6 +4176,7 @@ internal fun EditorToolBar(
   onPick: (PenSlot, Boolean) -> Unit = { _, _ -> },
   onOrganize: () -> Unit = {},
   onExpand: () -> Unit = {},
+  quickUndo: (() -> Unit)? = null,
   marker: Boolean = false,
   onBrushOptions: () -> Unit = {},
   onMarker: (Boolean) -> Unit = {},
@@ -4176,8 +4195,15 @@ internal fun EditorToolBar(
     val lastPen = remember { longArrayOf(-1000L) }
     val timeout = androidx.compose.ui.platform.LocalViewConfiguration.current.doubleTapTimeoutMillis
     if (simple && pens.isNotEmpty()) {
-      if (mini) IconButton(onClick = onExpand) { Icon(Icons.Default.Tune, "道具を表示") }
-      pens.forEach { slot ->
+      if (mini) {
+        IconButton(onClick = onExpand) { Icon(Icons.Default.Tune, "道具を表示") }
+        IconButton(enabled = quickUndo != null, onClick = { quickUndo?.invoke() }) {
+          Icon(Icons.AutoMirrored.Filled.Undo, "元に戻す")
+        }
+      }
+      val limit = if (mini) ((androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp - 36) / 49 - 3).coerceAtLeast(1)
+        else pens.size
+      pens.take(limit).forEach { slot ->
         PenKey(slot, activeTool == EditorTool.PEN && slot.id == pickedId, mono, haptic,
           { onPick(slot, false) }, { onPick(slot, true) })
       }
@@ -4709,11 +4735,13 @@ private fun ToolChip(
   onClick: () -> Unit,
 ) {
   if (!showLabel) {
-    androidx.compose.material3.IconToggleButton(checked = selected, onCheckedChange = { onClick() }, modifier = Modifier.size(48.dp)
-      .clip(RoundedCornerShape(14.dp)).background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)) {
-      if (label in listOf("ペン","蛍光","消去","なげなわ","図形","テープ"))
-        ToolGlyph(label, androidx.compose.material3.LocalContentColor.current, modifier = Modifier.semantics { contentDescription = label })
-      else Icon(icon, label)
+    ToolHint(label) {
+      androidx.compose.material3.IconToggleButton(checked = selected, onCheckedChange = { onClick() }, modifier = Modifier.size(48.dp)
+        .clip(RoundedCornerShape(14.dp)).background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)) {
+        if (label in listOf("ペン","蛍光","消去","なげなわ","図形","テープ"))
+          ToolGlyph(label, androidx.compose.material3.LocalContentColor.current, modifier = Modifier.semantics { contentDescription = label })
+        else Icon(icon, label)
+      }
     }
     return
   }

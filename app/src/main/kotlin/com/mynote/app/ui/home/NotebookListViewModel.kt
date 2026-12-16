@@ -761,8 +761,15 @@ class NotebookListViewModel(
   }
 
   private val thumbnailMutex = kotlinx.coroutines.sync.Mutex()
+  private val shelfThumbnails = object : LinkedHashMap<String, java.lang.ref.WeakReference<Bitmap>>(12, .75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, java.lang.ref.WeakReference<Bitmap>>?): Boolean = size > 12
+  }
   suspend fun loadFirstPagePreviewBitmap(meta: NotebookMeta): Bitmap? = try {
-    if (meta.isLocked) null else thumbnailMutex.withLock { readPreview(meta) }
+    if (meta.isLocked) null else thumbnailMutex.withLock {
+      val key = "${meta.id}:${meta.updatedAtMs}:${meta.pageIds.firstOrNull()}"
+      shelfThumbnails[key]?.get()?.takeUnless { it.isRecycled }
+        ?: readPreview(meta)?.also { shelfThumbnails[key] = java.lang.ref.WeakReference(it) }
+    }
   } catch (cancelled: kotlinx.coroutines.CancellationException) {
     throw cancelled
   } catch (_: Exception) {
