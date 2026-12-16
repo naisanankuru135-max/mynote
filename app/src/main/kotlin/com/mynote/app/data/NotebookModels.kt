@@ -152,10 +152,13 @@ enum class AmbientSoundMode(val displayName: String) {
 
 @Serializable
 enum class PageLayoutMode(val displayName: String) {
-  SINGLE("単ページ"),
+  SINGLE("1ページずつ"),
   TWO_PAGE_SPREAD("見開き2ページ"),
   VERTICAL_CONTINUOUS("縦スクロール"),
   FOUR_PAGE_GRID("4ページ俯瞰"),
+  HORIZONTAL_CONTINUOUS("横スクロール");
+
+  val isContinuous: Boolean get() = this == VERTICAL_CONTINUOUS || this == HORIZONTAL_CONTINUOUS
 }
 
 @Serializable
@@ -943,6 +946,7 @@ data class NotebookMeta(
   val defaultHandwritingFontFileName: String? = null,
   val lastViewedPageIndex: Int = 0,
   val lastScrollYDp: Float = 0f,
+  val lastPageLayout: PageLayoutMode = PageLayoutMode.VERTICAL_CONTINUOUS,
   val driveSyncedAtMs: Long = 0L,
 )
 

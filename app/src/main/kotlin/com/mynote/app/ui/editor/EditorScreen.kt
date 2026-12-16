@@ -461,13 +461,14 @@ private fun SingleEditorPane(
     }
   }
 
-  val stripMetrics = remember(uiState.pages) { VerticalStripLayout.computeMetrics(uiState.pages) }
-  val viewportCenterWorld = remember(viewportSize, uiState.camera, uiState.pages, uiState.currentPageIndex, uiState.pageLayoutMode, uiState.meta?.mode, density) {
+  val stripMetrics = remember(uiState.pages, uiState.pageLayoutMode) {
+    VerticalStripLayout.computeMetrics(uiState.pages, horizontal = uiState.pageLayoutMode == PageLayoutMode.HORIZONTAL_CONTINUOUS)
+  }
+  val viewportCenterWorld = remember(viewportSize, uiState.camera, uiState.pages, uiState.currentPageIndex, uiState.pageLayoutMode, uiState.meta?.mode, uiState.foldComparePageIndex, density) {
     val raw = uiState.camera.screenToWorldPoint(Offset(viewportSize.width / 2f, viewportSize.height / 2f), density)
-    val topDp = if (uiState.pageLayoutMode == PageLayoutMode.VERTICAL_CONTINUOUS && uiState.meta?.mode == NotebookMode.PAGED) {
-      stripMetrics.getOrNull(uiState.currentPageIndex)?.topYDp ?: 0f
-    } else 0f
-    Offset(raw.x, raw.y - topDp)
+    if (uiState.pageLayoutMode.isContinuous && uiState.meta?.mode == NotebookMode.PAGED && uiState.foldComparePageIndex == null)
+      raw - (stripMetrics.getOrNull(uiState.currentPageIndex)?.origin ?: Offset.Zero)
+    else raw
   }
 
   val audioPermissionLauncher = rememberLauncherForActivityResult(
@@ -803,12 +804,10 @@ private fun SingleEditorPane(
           density = density,
           paddingPx = 48f * density,
         )
-        if (initialPageIndex == 0 && meta.lastScrollYDp != 0f) {
+        if (uiState.pageLayoutMode == PageLayoutMode.VERTICAL_CONTINUOUS && initialPageIndex == 0 && meta.lastScrollYDp != 0f) {
           fitted.copy(panY = meta.lastScrollYDp)
-        } else if (uiState.pageLayoutMode == PageLayoutMode.VERTICAL_CONTINUOUS) {
-          val metrics = stripMetrics
-          val topDp = metrics.getOrNull(uiState.currentPageIndex)?.topYDp ?: 0f
-          fitted.copy(panY = fitted.panY - topDp * fitted.zoom * density)
+        } else if (uiState.pageLayoutMode.isContinuous) {
+          fitted.inStrip(stripMetrics.getOrNull(uiState.currentPageIndex), density)
         } else {
           fitted
         }
@@ -820,10 +819,9 @@ private fun SingleEditorPane(
     }
   }
 
-  LaunchedEffect(viewportSize, uiState.camera, uiState.pages, uiState.pageLayoutMode, density) {
+  LaunchedEffect(viewportSize, uiState.camera, uiState.pages, uiState.pageLayoutMode, density, hasInitializedCamera) {
     val meta = uiState.meta ?: return@LaunchedEffect
-    if (uiState.pageLayoutMode == PageLayoutMode.VERTICAL_CONTINUOUS &&
-      meta.mode == NotebookMode.PAGED &&
+    if (meta.mode == NotebookMode.PAGED && hasInitializedCamera &&
       viewportSize.width > 0 &&
       viewportSize.height > 0
     ) {
@@ -872,7 +870,7 @@ private fun SingleEditorPane(
     }
   }
 
-  val isVerticalStrip = uiState.pageLayoutMode == PageLayoutMode.VERTICAL_CONTINUOUS && meta.mode == NotebookMode.PAGED
+  val isContinuousStrip = uiState.pageLayoutMode.isContinuous && meta.mode == NotebookMode.PAGED && uiState.foldComparePageIndex == null
   val isSplitPageLayout = meta.mode == NotebookMode.PAGED &&
     (uiState.foldComparePageIndex != null || uiState.pageLayoutMode == PageLayoutMode.TWO_PAGE_SPREAD)
   var primaryPaneSize by remember { mutableStateOf(IntSize.Zero) }
@@ -902,9 +900,8 @@ private fun SingleEditorPane(
         density = density,
         paddingPx = 48f * density,
       )
-      val nextCam = if (isVerticalStrip) {
-        val topDp = stripMetrics.getOrNull(uiState.currentPageIndex)?.topYDp ?: 0f
-        fitted.copy(panY = fitted.panY - topDp * fitted.zoom * density)
+      val nextCam = if (isContinuousStrip) {
+        fitted.inStrip(stripMetrics.getOrNull(uiState.currentPageIndex), density)
       } else {
         fitted
       }
@@ -913,7 +910,7 @@ private fun SingleEditorPane(
   }
 
   val visibleSheets = remember(
-    isVerticalStrip,
+    isContinuousStrip,
     uiState.visibleStripRange,
     uiState.pages,
     stripMetrics,
@@ -923,7 +920,7 @@ private fun SingleEditorPane(
     uiState.currentPageIndex,
     meta,
   ) {
-    if (!isVerticalStrip) {
+    if (!isContinuousStrip) {
       emptyList()
     } else {
       uiState.visibleStripRange.mapNotNull { idx ->
@@ -933,6 +930,7 @@ private fun SingleEditorPane(
         StripSheetRenderItem(
           pageId = p.id,
           topYDp = m.topYDp,
+          leftXDp = m.leftXDp,
           template = p.templateOverride ?: meta.template,
           pageWidthDp = p.effectiveWidthDp,
           pageHeightDp = p.effectiveHeightDp,
@@ -956,7 +954,7 @@ private fun SingleEditorPane(
   }
 
   val visibleStripStrokePages = remember(
-    isVerticalStrip,
+    isContinuousStrip,
     uiState.visibleStripRange,
     uiState.pages,
     stripMetrics,
@@ -964,7 +962,7 @@ private fun SingleEditorPane(
     uiState.layerStrokes,
     uiState.currentPageIndex,
   ) {
-    if (!isVerticalStrip) {
+    if (!isContinuousStrip) {
       emptyList()
     } else {
       uiState.visibleStripRange.mapNotNull { idx ->
@@ -978,6 +976,7 @@ private fun SingleEditorPane(
         StripPageStrokeLayer(
           pageId = p.id,
           topYDp = m.topYDp,
+          leftXDp = m.leftXDp,
           layers = p.layers.map { l ->
             LayerRenderData(
               id = l.id,
@@ -988,13 +987,14 @@ private fun SingleEditorPane(
             )
           },
           pageHeightDp = p.totalHeightDp,
+          pageWidthDp = p.totalWidthDp,
         )
       }
     }
   }
 
   val pdfOutlineSlices = remember(
-    isVerticalStrip,
+    isContinuousStrip,
     uiState.visibleStripRange,
     uiState.pages,
     stripMetrics,
@@ -1003,15 +1003,16 @@ private fun SingleEditorPane(
     uiState.pageObjects,
     uiState.currentPageIndex,
   ) {
-    val indices = if (isVerticalStrip) uiState.visibleStripRange.toList() else listOf(uiState.currentPageIndex)
+    val indices = if (isContinuousStrip) uiState.visibleStripRange.toList() else listOf(uiState.currentPageIndex)
     indices.mapNotNull { idx ->
       val p = uiState.pages.getOrNull(idx) ?: return@mapNotNull null
       if (p.pdfPageIndex == null) return@mapNotNull null
-      val topDp = if (isVerticalStrip) stripMetrics.getOrNull(idx)?.topYDp ?: 0f else 0f
+      val topDp = if (isContinuousStrip) stripMetrics.getOrNull(idx)?.topYDp ?: 0f else 0f
       val objs = if (idx == uiState.currentPageIndex) uiState.pageObjects else uiState.stripPageObjects[p.id] ?: com.mynote.app.data.PageObjects()
       PdfOutlinePageSlice(
         page = p,
         topYDp = topDp,
+        leftXDp = if (isContinuousStrip) stripMetrics.getOrNull(idx)?.leftXDp ?: 0f else 0f,
         paragraphs = uiState.extractedPdfParagraphsByPage[p.id].orEmpty(),
         edits = objs.pdfTextEdits,
       )
@@ -1480,12 +1481,18 @@ private fun SingleEditorPane(
             scaleConfig = page.scaleConfig,
           )
           DrawingSurface(
+            onSwipePage = if (meta.mode == NotebookMode.PAGED && uiState.pageLayoutMode == PageLayoutMode.SINGLE &&
+              uiState.foldComparePageIndex == null && uiState.pages.size > 1 &&
+              page.totalWidthDp * density * uiState.camera.zoom <= viewportSize.width &&
+              page.totalHeightDp * density * uiState.camera.zoom <= viewportSize.height) {
+              { step -> viewModel.selectPage(uiState.currentPageIndex + step) }
+            } else null,
             layers = layerRenderList,
             activeLayerId = uiState.activeLayerId,
             activeLayerLocked = uiState.activeLayer?.isLocked == true,
             canvasStrokeRenderer = strokeRenderer,
             currentBrush = currentBrush,
-            activeTool = uiState.activeTool,
+            activeTool = if (uiState.isReadingMode) EditorTool.PAN else uiState.activeTool,
             camera = uiState.camera,
             smartInversion = uiState.smartInversion,
             stylusOnlyDrawing = uiState.settings.stylusOnlyDrawing,
@@ -1969,7 +1976,7 @@ private fun SingleEditorPane(
             }
           }
         }
-      } else if (isVerticalStrip) {
+      } else if (isContinuousStrip) {
         VerticalStripPaperCanvas(
           visibleSheets = visibleSheets,
           camera = uiState.camera,
@@ -1978,7 +1985,7 @@ private fun SingleEditorPane(
         )
         stripMetrics.getOrNull(uiState.currentPageIndex)?.let { metric ->
           PdfDetailLayer(repository, notebookId, page, uiState.stripPdfBitmaps[page.id] ?: uiState.pdfBitmap,
-            VerticalStripLayout.pageCameraFor(uiState.camera, metric.topYDp, density), density, viewportSize,
+            VerticalStripLayout.pageCameraFor(uiState.camera, metric.topYDp, density, metric.leftXDp), density, viewportSize,
             uiState.smartInversion, uiState.pageObjects.pdfTextEdits.isNotEmpty())
         }
         uiState.visibleStripRange.forEach { idx ->
@@ -1994,7 +2001,7 @@ private fun SingleEditorPane(
           key("under_${stripPage.id}") {
             UnderInkObjectsLayer(
               objects = objs,
-              camera = VerticalStripLayout.pageCameraFor(uiState.camera, stripMetric.topYDp, density),
+              camera = VerticalStripLayout.pageCameraFor(uiState.camera, stripMetric.topYDp, density, stripMetric.leftXDp),
               isDarkSurface = isDark,
               resolveMediaFile = { fn -> repository.resolveMediaFile(notebookId, fn) },
               resolveFontFile = { fn -> File(repository.getFontDir(), fn) },
@@ -2010,7 +2017,7 @@ private fun SingleEditorPane(
           activeLayerLocked = uiState.activeLayer?.isLocked == true,
           canvasStrokeRenderer = strokeRenderer,
           currentBrush = currentBrush,
-          activeTool = uiState.activeTool,
+          activeTool = if (uiState.isReadingMode) EditorTool.PAN else uiState.activeTool,
           camera = uiState.camera,
           smartInversion = uiState.smartInversion,
           stylusOnlyDrawing = uiState.settings.stylusOnlyDrawing,
@@ -2078,7 +2085,7 @@ private fun SingleEditorPane(
             renderObjectsOverlay(
               stripPage,
               if (isCurrentStripPage) uiState.pageObjects else uiState.stripPageObjects[stripPage.id] ?: PageObjects(),
-              VerticalStripLayout.pageCameraFor(uiState.camera, stripMetric.topYDp, density),
+              VerticalStripLayout.pageCameraFor(uiState.camera, stripMetric.topYDp, density, stripMetric.leftXDp),
               isCurrentStripPage,
             )
           }
@@ -2092,7 +2099,7 @@ private fun SingleEditorPane(
         val activeSession = uiState.activePdfEditSession
         val activeSessionPage = activeSession?.let { s -> uiState.pages.getOrNull(s.pageIndex) }
         val activeSessionTopDp = activeSession?.let { s ->
-          if (isVerticalStrip) stripMetrics.getOrNull(s.pageIndex)?.topYDp ?: 0f else 0f
+          if (isContinuousStrip) stripMetrics.getOrNull(s.pageIndex)?.topYDp ?: 0f else 0f
         } ?: 0f
         PdfInlineEditOverlay(
           isPdfTextToolActive = uiState.activeTool == EditorTool.PDF_TEXT_EDIT,
@@ -2100,6 +2107,8 @@ private fun SingleEditorPane(
           session = activeSession,
           activeSessionPage = activeSessionPage,
           activeSessionPageTopYDp = activeSessionTopDp,
+          activeSessionPageLeftXDp = if (isContinuousStrip && activeSession != null)
+            stripMetrics.getOrNull(activeSession.pageIndex)?.leftXDp ?: 0f else 0f,
           camera = uiState.camera,
           isRebuildingPreview = uiState.isRebuildingPdfPreview,
           smartInversion = uiState.smartInversion,
@@ -2202,6 +2211,8 @@ private fun SingleEditorPane(
             canRedo = uiState.canRedo,
             isRecording = uiState.audioState.isRecording,
             showPageNumberHud = uiState.settings.showPageNumberHud,
+            layout = uiState.pageLayoutMode,
+            onLayout = viewModel::setPageLayoutMode,
             onFocus = viewModel::toggleFocusMode,
             onSearch = { showSearchSheet = true },
             onStopRecord = viewModel::toggleAudioRecording,
@@ -2350,7 +2361,8 @@ private fun SingleEditorPane(
         if (meta.mode == NotebookMode.PAGED) {
           ReadingPageBar(uiState.currentPageIndex, uiState.pages.size, { viewModel.selectPage(it) },
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp),
-            onContents = { showPageOverviewSheet = true }, onNotes = viewModel::toggleAnnotationsSidebar)
+            onContents = { showPageOverviewSheet = true }, onNotes = viewModel::toggleAnnotationsSidebar,
+            layout = uiState.pageLayoutMode, onLayout = viewModel::setPageLayoutMode)
         }
         Surface(
           modifier = Modifier
@@ -2766,9 +2778,8 @@ private fun SingleEditorPane(
                 density = density,
                 paddingPx = if (useSplit) 32f * density else 48f * density,
               )
-              if (isVerticalStrip && !useSplit) {
-                val topDp = stripMetrics.getOrNull(uiState.currentPageIndex)?.topYDp ?: 0f
-                fitted.copy(panY = fitted.panY - topDp * fitted.zoom * density)
+              if (isContinuousStrip && !useSplit) {
+                fitted.inStrip(stripMetrics.getOrNull(uiState.currentPageIndex), density)
               } else {
                 fitted
               }
@@ -4873,8 +4884,8 @@ private fun SecondaryPageInteractivePane(
         localPreviewTape = null
         if (finished != null) onAddTape(finished)
       },
-      onVerticalSpaceStart = { worldY ->
-        localVerticalSpaceY = worldY
+      onVerticalSpaceStart = { world ->
+        localVerticalSpaceY = world.y
         localVerticalSpaceDelta = 0f
       },
       onVerticalSpaceDrag = { deltaYDp ->

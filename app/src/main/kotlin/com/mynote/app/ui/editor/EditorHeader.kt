@@ -2,6 +2,9 @@ package com.mynote.app.ui.editor
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -15,8 +18,43 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.mynote.app.data.PageLayoutMode
 import com.mynote.app.data.NotebookMode
 import com.mynote.app.data.PaperStylePreset
+
+internal val pageDisplayOrder = listOf(
+  PageLayoutMode.VERTICAL_CONTINUOUS, PageLayoutMode.HORIZONTAL_CONTINUOUS, PageLayoutMode.SINGLE,
+  PageLayoutMode.TWO_PAGE_SPREAD, PageLayoutMode.FOUR_PAGE_GRID,
+)
+
+internal fun PageLayoutMode.hint() = when (this) {
+  PageLayoutMode.HORIZONTAL_CONTINUOUS -> "左右に動かして、隣のページまで続けて読む"
+  PageLayoutMode.VERTICAL_CONTINUOUS -> "上下に動かして、続けて読む"
+  PageLayoutMode.SINGLE -> "矢印で前後へ。閲覧中はページ全体が見えるときに左右スワイプでも移動"
+  PageLayoutMode.TWO_PAGE_SPREAD -> "2ページを左右に並べて見る"
+  PageLayoutMode.FOUR_PAGE_GRID -> "4ページをまとめて見渡す"
+}
+
+@Composable
+internal fun LayoutChooser(current: PageLayoutMode, choose: (PageLayoutMode) -> Unit, dismiss: () -> Unit) {
+  AlertDialog(onDismissRequest = dismiss, title = { Text("ページ表示") },
+    text = {
+      Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
+        pageDisplayOrder.forEach { mode ->
+          Row(Modifier.fillMaxWidth().selectable(mode == current, role = androidx.compose.ui.semantics.Role.RadioButton) {
+            choose(mode)
+            dismiss()
+          }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(selected = mode == current, onClick = null)
+            Column(Modifier.padding(start = 12.dp)) {
+              Text(mode.displayName, style = MaterialTheme.typography.titleSmall)
+              Text(mode.hint(), style = MaterialTheme.typography.bodySmall)
+            }
+          }
+        }
+      }
+    }, confirmButton = { TextButton(onClick = dismiss) { Text("閉じる") } })
+}
 
 @Composable
 internal fun EditorTopBar(
@@ -48,8 +86,12 @@ internal fun EditorTopBar(
   paperStylePresets: List<PaperStylePreset>,
   onInsertPaperPreset: (PaperStylePreset) -> Unit,
   onOpenMoreMenu: () -> Unit,
+  layout: PageLayoutMode = PageLayoutMode.VERTICAL_CONTINUOUS,
+  onLayout: ((PageLayoutMode) -> Unit)? = null,
 ) {
   var pages by remember { mutableStateOf(false) }
+  var choosingLayout by remember { mutableStateOf(false) }
+  if (choosingLayout && onLayout != null) LayoutChooser(layout, onLayout) { choosingLayout = false }
   Surface(shape = RoundedCornerShape(20.dp), tonalElevation = 3.dp, shadowElevation = 2.dp) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
       val paged = mode == NotebookMode.PAGED
@@ -74,6 +116,7 @@ internal fun EditorTopBar(
             fun item(label: String, enabled: Boolean = true, run: () -> Unit) {
               DropdownMenuItem(text = { Text(label) }, enabled = enabled, onClick = { pages = false; run() })
             }
+            if (onLayout != null) item("ページ表示　${layout.displayName}") { choosingLayout = true }
             item("ページ一覧・並び替え", run = onOpenPageOverview)
             item("次にページを追加", run = onAddPage)
             item("前のページ", pageIndex > 0, onPrevPage)
@@ -130,9 +173,13 @@ internal fun EditorTopBar(
 internal fun ReadingPageBar(
   index: Int, count: Int, jump: (Int) -> Unit, modifier: Modifier = Modifier,
   onContents: (() -> Unit)? = null, onNotes: (() -> Unit)? = null,
+  layout: PageLayoutMode = PageLayoutMode.VERTICAL_CONTINUOUS,
+  onLayout: ((PageLayoutMode) -> Unit)? = null,
 ) {
   if (count < 2) return
   var editing by remember { mutableStateOf(false) }
+  var choosingLayout by remember { mutableStateOf(false) }
+  if (choosingLayout && onLayout != null) LayoutChooser(layout, onLayout) { choosingLayout = false }
   Surface(modifier = modifier, shape = RoundedCornerShape(28.dp), tonalElevation = 4.dp, shadowElevation = 2.dp) {
     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
       if (onContents != null) IconButton(onClick = onContents) {
@@ -144,6 +191,9 @@ internal fun ReadingPageBar(
       TextButton(onClick = { editing = true }) { Text("${index + 1} / $count  ▾") }
       IconButton(enabled = index + 1 < count, onClick = { jump(index + 1) }) {
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "次のページ")
+      }
+      if (onLayout != null) IconButton(onClick = { choosingLayout = true }) {
+        Icon(Icons.Default.ViewCarousel, "ページ表示　${layout.displayName}")
       }
       if (onNotes != null) IconButton(onClick = onNotes) {
         Icon(Icons.Default.Bookmarks, "注釈一覧")

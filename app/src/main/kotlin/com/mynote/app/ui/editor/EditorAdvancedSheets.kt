@@ -886,9 +886,10 @@ internal fun EditorMoreMenuSheet(
           }
         }
 
-        Text("スクロール＆ページ表示レイアウト", style = MaterialTheme.typography.labelLarge)
+        Text("ページ表示", style = MaterialTheme.typography.labelLarge)
+        Text(uiState.pageLayoutMode.hint(), style = MaterialTheme.typography.bodySmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          PageLayoutMode.entries.forEach { lm ->
+          pageDisplayOrder.forEach { lm ->
             FilterChip(
               selected = uiState.pageLayoutMode == lm,
               onClick = { onSetPageLayout(lm) },

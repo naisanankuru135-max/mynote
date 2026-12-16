@@ -13,7 +13,7 @@ internal fun displayPageIds(pages: List<PageMeta>, index: Int, layout: PageLayou
   val range = when (layout) {
     PageLayoutMode.SINGLE -> index..index
     PageLayoutMode.TWO_PAGE_SPREAD -> index..index + 1
-    PageLayoutMode.VERTICAL_CONTINUOUS -> strip
+    PageLayoutMode.VERTICAL_CONTINUOUS, PageLayoutMode.HORIZONTAL_CONTINUOUS -> strip
     PageLayoutMode.FOUR_PAGE_GRID -> (index / 4 * 4).let { it..it + 3 }
   }
   return range.mapNotNullTo(mutableSetOf()) { pages.getOrNull(it)?.id }.apply {

@@ -70,6 +70,7 @@ data class ActivePdfTextEditSession(
 data class PdfOutlinePageSlice(
   val page: PageMeta,
   val topYDp: Float,
+  val leftXDp: Float = 0f,
   val paragraphs: List<ExtractedPdfParagraph>,
   val edits: List<PdfDirectEditRecord>,
 )
@@ -88,6 +89,7 @@ fun PdfInlineEditOverlay(
   session: ActivePdfTextEditSession?,
   activeSessionPage: PageMeta?,
   activeSessionPageTopYDp: Float,
+  activeSessionPageLeftXDp: Float = 0f,
   camera: CanvasCamera,
   isRebuildingPreview: Boolean,
   onDraftTextChange: (String) -> Unit,
@@ -111,7 +113,7 @@ fun PdfInlineEditOverlay(
         pageSlices.forEach { slice ->
           val page = slice.page
           if (page.pdfPageIndex == null || slice.paragraphs.isEmpty()) return@forEach
-          val pageCamera = VerticalStripLayout.pageCameraFor(camera, slice.topYDp, density)
+          val pageCamera = VerticalStripLayout.pageCameraFor(camera, slice.topYDp, density, slice.leftXDp)
           val editedIds = slice.edits.map { it.blockId }.toSet()
 
           slice.paragraphs.forEach { para ->
@@ -145,7 +147,7 @@ fun PdfInlineEditOverlay(
       val para = session.paragraph
       val sx = activeSessionPage.effectiveWidthDp / para.pageWidthPt.coerceAtLeast(1f)
       val sy = activeSessionPage.effectiveHeightDp / para.pageHeightPt.coerceAtLeast(1f)
-      val pageCamera = VerticalStripLayout.pageCameraFor(camera, activeSessionPageTopYDp, density)
+      val pageCamera = VerticalStripLayout.pageCameraFor(camera, activeSessionPageTopYDp, density, activeSessionPageLeftXDp)
 
       val worldLeft = activeSessionPage.margin.leftDp + session.boxLeftPt * sx
       val worldTop = activeSessionPage.margin.topDp + session.boxTopPt * sy

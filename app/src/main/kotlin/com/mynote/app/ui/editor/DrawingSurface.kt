@@ -93,6 +93,8 @@ data class StripPageStrokeLayer(
   val topYDp: Float,
   val layers: List<LayerRenderData>,
   val pageHeightDp: Float = 1123f,
+  val leftXDp: Float = 0f,
+  val pageWidthDp: Float = Float.MAX_VALUE,
 )
 
 /**
@@ -130,7 +132,7 @@ fun DrawingSurface(
   onTapeStart: (worldPos: Offset) -> Unit,
   onTapeDrag: (worldPos: Offset) -> Unit,
   onTapeEnd: () -> Unit,
-  onVerticalSpaceStart: (worldY: Float) -> Unit,
+  onVerticalSpaceStart: (world: Offset) -> Unit,
   onVerticalSpaceDrag: (deltaYDp: Float) -> Unit,
   onVerticalSpaceEnd: () -> Unit,
   onLaserPoint: (worldPos: Offset) -> Unit,
@@ -169,6 +171,7 @@ fun DrawingSurface(
   nudgeRadiusDp: Float = 36f,
   onNudgeDrag: (worldPos: Offset, deltaWorld: Offset, radiusDp: Float) -> Unit = { _, _, _ -> },
   onNudgeEnd: () -> Unit = {},
+  onSwipePage: ((Int) -> Unit)? = null,
 ) {
   val density = LocalDensity.current.density
   val hostView = LocalView.current
@@ -204,6 +207,7 @@ fun DrawingSurface(
   val dimmedPaint = remember { Paint().apply { alpha = 0.22f } }
 
   val currentBrushState by rememberUpdatedState(currentBrush)
+  val currentSwipePage by rememberUpdatedState(onSwipePage)
   val currentCamera by rememberUpdatedState(camera)
   val currentStylusOnly by rememberUpdatedState(stylusOnlyDrawing)
   val currentFingerMode by rememberUpdatedState(fingerTouchMode)
@@ -513,7 +517,7 @@ fun DrawingSurface(
 
       if (!hideAllAnnotations && stripPages.isNotEmpty()) {
         stripPages.fastForEach { pageEntry ->
-          val pageMatrix = VerticalStripLayout.pageCameraFor(camera, pageEntry.topYDp, density)
+          val pageMatrix = VerticalStripLayout.pageCameraFor(camera, pageEntry.topYDp, density, pageEntry.leftXDp)
             .worldToScreenAndroidMatrix(density)
           pageEntry.layers.fastForEach { layer ->
             if (!layer.isVisible || layer.strokes.isEmpty()) return@fastForEach
@@ -708,7 +712,7 @@ fun DrawingSurface(
               detectDragGestures(
                 onDragStart = { start ->
                   val world = currentCamera.screenToWorldPoint(start, density)
-                  currentOnVerticalSpaceStart(world.y)
+                  currentOnVerticalSpaceStart(world)
                 },
                 onDragEnd = { currentOnVerticalSpaceEnd() },
                 onDragCancel = { currentOnVerticalSpaceEnd() },
@@ -819,6 +823,7 @@ fun DrawingSurface(
         .fillMaxSize()
         .pointerInputWithSiblingFallthrough(key1 = Unit) {
           awaitPointerEventScope {
+            var pageDrag = Offset.Zero
             var gestureActive = false
             var maxTouchPointers = 0
             var hadNonTouchPointer = false
@@ -854,6 +859,10 @@ fun DrawingSurface(
                     currentOnLassoEnd()
                   }
                   firedStylusOneShot = false
+                  if (event.type == PointerEventType.Release && !currentCanvasLocked) {
+                    val step = pageSwipeStep(pageDrag, currentDensity, maxTouchPointers, hadNonTouchPointer)
+                    if (step != 0) currentSwipePage?.invoke(step)
+                  }
                   val elapsed = System.currentTimeMillis() - startTime
                   if (!hadNonTouchPointer && elapsed < 380L && totalMovement < 28f) {
                     if (maxTouchPointers >= 4) currentOnFourFingerTap()
@@ -902,6 +911,7 @@ fun DrawingSurface(
 
               if (!gestureActive) {
                 gestureActive = true
+                pageDrag = Offset.Zero
                 if (hoverScreenPos != null) hoverScreenPos = null
                 maxTouchPointers = 0
                 hadNonTouchPointer = false
@@ -1082,7 +1092,11 @@ fun DrawingSurface(
                         val pan = tc.position - tc.previousPosition
                         totalMovement += abs(pan.x) + abs(pan.y)
                         if (!currentCanvasLocked && pan != Offset.Zero) {
-                          currentOnCameraTransform(tc.position, pan, 1f)
+                          if (currentSwipePage != null && maxTouchPointers == 1 && !hadNonTouchPointer) {
+                            pageDrag += pan
+                          } else {
+                            currentOnCameraTransform(tc.position, pan, 1f)
+                          }
                         }
                         tc.consume()
                       }
@@ -1143,6 +1157,11 @@ fun DrawingSurface(
   }
 }
 
+internal fun pageSwipeStep(drag: Offset, density: Float, fingers: Int, usedPen: Boolean): Int {
+  if (usedPen || fingers != 1 || abs(drag.x) < 48f * density || abs(drag.x) <= abs(drag.y) * 1.5f) return 0
+  return if (drag.x < 0f) 1 else -1
+}
+
 private fun findAudioSeekStrokeTimestamp(
   screenPos: Offset,
   camera: CanvasCamera,
@@ -1152,9 +1171,11 @@ private fun findAudioSeekStrokeTimestamp(
 ): Long? {
   val world = camera.screenToWorldPoint(screenPos, density)
   if (stripPages.isNotEmpty()) {
-    val targetStrip = stripPages.firstOrNull { world.y >= it.topYDp && world.y <= it.topYDp + it.pageHeightDp }
+    val targetStrip = stripPages.firstOrNull {
+      world.x in it.leftXDp..(it.leftXDp + it.pageWidthDp) && world.y in it.topYDp..(it.topYDp + it.pageHeightDp)
+    }
     if (targetStrip != null) {
-      val localPt = MutableVec(world.x, world.y - targetStrip.topYDp)
+      val localPt = MutableVec(world.x - targetStrip.leftXDp, world.y - targetStrip.topYDp)
       return targetStrip.layers
         .asReversed()
         .filter { it.isVisible }

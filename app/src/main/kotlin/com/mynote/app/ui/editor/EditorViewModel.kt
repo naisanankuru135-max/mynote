@@ -555,6 +555,9 @@ class EditorViewModel(
         it.copy(
           isLoading = false,
           meta = doc.meta,
+          pageLayoutMode = doc.meta.lastPageLayout.takeIf {
+            doc.meta.mode == NotebookMode.PAGED && (it.isContinuous || it == PageLayoutMode.SINGLE)
+          } ?: PageLayoutMode.VERTICAL_CONTINUOUS,
           pages = pages,
           deletedPages = doc.deletedPages,
           documentBlocks = doc.documentBlocks,
@@ -590,7 +593,7 @@ class EditorViewModel(
       resetPageHistory(startPage, firstLayerId, loadedStrokes, loadedObjects)
       refreshHyperlinksForPage(doc.meta, startPage)
       prefetchAdjacentPdfPages(doc.meta, pages, targetIndex)
-      if (doc.meta.mode == NotebookMode.PAGED && _uiState.value.pageLayoutMode == PageLayoutMode.VERTICAL_CONTINUOUS) {
+      if (doc.meta.mode == NotebookMode.PAGED && _uiState.value.pageLayoutMode.isContinuous) {
         loadStripRangeAsync(doc.meta, pages, initRange)
       }
     }
@@ -630,7 +633,7 @@ class EditorViewModel(
       PageLayoutMode.SINGLE -> 1
       PageLayoutMode.TWO_PAGE_SPREAD -> 2
       PageLayoutMode.FOUR_PAGE_GRID -> 4
-      PageLayoutMode.VERTICAL_CONTINUOUS -> 3
+      PageLayoutMode.VERTICAL_CONTINUOUS, PageLayoutMode.HORIZONTAL_CONTINUOUS -> 3
     },
   ): Bitmap? {
     if (page.pdfPageIndex == null) return null
@@ -722,28 +725,30 @@ class EditorViewModel(
   private var measuredPages: List<PageMeta>? = null
   private var measuredStrip = emptyList<PageStripMetric>()
 
-  @Synchronized private fun metricsFor(pages: List<PageMeta>): List<PageStripMetric> {
-    if (measuredPages !== pages) {
-      measuredStrip = VerticalStripLayout.computeMetrics(pages)
+  @Synchronized private fun metricsFor(pages: List<PageMeta>, mode: PageLayoutMode): List<PageStripMetric> {
+    val horizontal = mode == PageLayoutMode.HORIZONTAL_CONTINUOUS
+    if (measuredPages !== pages || measuredStrip.firstOrNull()?.horizontal != horizontal) {
+      measuredStrip = VerticalStripLayout.computeMetrics(pages, horizontal = horizontal)
       measuredPages = pages
     }
     return measuredStrip
   }
 
-  private fun isVerticalStrip(state: EditorUiState): Boolean =
-    state.pageLayoutMode == PageLayoutMode.VERTICAL_CONTINUOUS && state.meta?.mode == NotebookMode.PAGED
+  private fun isContinuousStrip(state: EditorUiState): Boolean =
+    state.pageLayoutMode.isContinuous && state.meta?.mode == NotebookMode.PAGED && state.foldComparePageIndex == null
 
-  private fun stripOffsetYDp(state: EditorUiState, pageIndex: Int = state.currentPageIndex): Float {
-    if (!isVerticalStrip(state)) return 0f
-    return metricsFor(state.pages).getOrNull(pageIndex)?.topYDp ?: 0f
+  private fun stripOrigin(state: EditorUiState, index: Int = state.currentPageIndex): Offset {
+    if (!isContinuousStrip(state)) return Offset.Zero
+    return metricsFor(state.pages, state.pageLayoutMode).getOrNull(index)?.origin ?: Offset.Zero
   }
 
   private fun activateLoadedStripPage(targetIndex: Int): PageMeta? {
     val state = _uiState.value
     val targetPage = state.pages.getOrNull(targetIndex) ?: return state.currentPage
     if (targetIndex == state.currentPageIndex) return targetPage
-    val cachedStrokes = state.stripLayerStrokes[targetPage.id] ?: emptyMap()
-    val cachedObjects = state.stripPageObjects[targetPage.id] ?: PageObjects()
+    // Never overwrite a page still being loaded with an empty layer or object list.
+    val cachedStrokes = state.stripLayerStrokes[targetPage.id] ?: return null
+    val cachedObjects = state.stripPageObjects[targetPage.id] ?: return null
     val cachedBmp = state.stripPdfBitmaps[targetPage.id]
     val nextLayerId = targetPage.layers.firstOrNull { it.id == state.activeLayerId }?.id
       ?: targetPage.layers.firstOrNull()?.id.orEmpty()
@@ -761,10 +766,10 @@ class EditorViewModel(
     return targetPage
   }
 
-  private fun pageIndexAtStripY(state: EditorUiState, stripWorldY: Float): Int {
-    if (!isVerticalStrip(state)) return state.currentPageIndex
-    val metrics = metricsFor(state.pages)
-    return VerticalStripLayout.findPageIndexAtY(metrics, stripWorldY)
+  private fun stripPageAt(state: EditorUiState, point: Offset): Int {
+    if (!isContinuousStrip(state)) return state.currentPageIndex
+    val axis = if (state.pageLayoutMode == PageLayoutMode.HORIZONTAL_CONTINUOUS) point.x else point.y
+    return VerticalStripLayout.findPageIndexAtY(metricsFor(state.pages, state.pageLayoutMode), axis)
   }
 
   private fun loadStripRangeAsync(
@@ -808,6 +813,8 @@ class EditorViewModel(
           )
         }
       }
+      // A fast pan can finish before the new center page has been read.
+      if (isContinuousStrip(_uiState.value)) updateVerticalViewportIfKnown()
       if (_uiState.value.activeTool == EditorTool.PDF_TEXT_EDIT) {
         ensureExtractedPdfParagraphsForVisiblePages()
       }
@@ -819,14 +826,15 @@ class EditorViewModel(
     lastViewportMetrics = Triple(viewportWidthPx, viewportHeightPx, density)
     val state = _uiState.value
     val meta = state.meta ?: return
-    if (!isVerticalStrip(state) || state.pages.isEmpty()) return
+    if (!isContinuousStrip(state) || state.pages.isEmpty()) return
 
-    val metrics = metricsFor(state.pages)
+    val metrics = metricsFor(state.pages, state.pageLayoutMode)
     val scale = (state.camera.zoom * density).coerceAtLeast(1e-4f)
-    val visTop = -state.camera.panY / scale
-    val visBottom = (viewportHeightPx - state.camera.panY) / scale
-    val newRange = VerticalStripLayout.visiblePageIndices(metrics, visTop, visBottom, bufferPages = 1)
-    val centerIdx = VerticalStripLayout.centerPageIndex(metrics, (visTop + visBottom) / 2f)
+    val horizontal = state.pageLayoutMode == PageLayoutMode.HORIZONTAL_CONTINUOUS
+    val start = -(if (horizontal) state.camera.panX else state.camera.panY) / scale
+    val end = start + (if (horizontal) viewportWidthPx else viewportHeightPx) / scale
+    val newRange = VerticalStripLayout.visiblePageIndices(metrics, start, end, bufferPages = 1)
+    val centerIdx = VerticalStripLayout.centerPageIndex(metrics, (start + end) / 2f)
 
     val rangeChanged = newRange != state.visibleStripRange
     val noInFlightGesture = eraseWorkingStrokes == null &&
@@ -940,7 +948,7 @@ class EditorViewModel(
         centroid = centroid,
         panDelta = panDelta,
         zoomChange = if (st.isZoomLocked) 1f else zoomChange,
-        leftHandedMode = st.settings.leftHandedMode,
+        leftHandedMode = st.settings.leftHandedMode && st.pageLayoutMode != PageLayoutMode.HORIZONTAL_CONTINUOUS,
         viewportWidthPx = metrics?.first ?: 0f,
         pageWidthDp = st.currentPage?.totalWidthDp ?: PageMeta.DEFAULT_PAGE_WIDTH_DP,
         density = metrics?.third ?: 0f,
@@ -1165,29 +1173,39 @@ class EditorViewModel(
     _uiState.update { it.copy(zoomBoxWorldRect = next) }
   }
 
+  private fun fitDisplayPage(page: PageMeta): CanvasCamera? = lastViewportMetrics?.let { (w, h, density) ->
+    CanvasCamera.fitPageToViewport(w, h, page.totalWidthDp, page.totalHeightDp, density, 48f * density)
+  }
+
   fun setPageLayoutMode(mode: PageLayoutMode) {
     val state = _uiState.value
     val prevMode = state.pageLayoutMode
-    if (prevMode == mode) return
+    if (prevMode == mode && state.foldComparePageIndex == null) return
     val density = lastViewportMetrics?.third ?: 2.5f
-    val metrics = metricsFor(state.pages)
-    val pageTop = metrics.getOrNull(state.currentPageIndex)?.topYDp ?: 0f
-    val shiftPx = pageTop * state.camera.zoom * density
-
-    val nextCamera = if (state.meta?.mode == NotebookMode.PAGED) {
-      when {
-        prevMode != PageLayoutMode.VERTICAL_CONTINUOUS && mode == PageLayoutMode.VERTICAL_CONTINUOUS ->
-          state.camera.copy(panY = state.camera.panY - shiftPx)
-        prevMode == PageLayoutMode.VERTICAL_CONTINUOUS && mode != PageLayoutMode.VERTICAL_CONTINUOUS ->
-          state.camera.copy(panY = state.camera.panY + shiftPx)
-        else -> state.camera
-      }
-    } else state.camera
+    val origin = stripOrigin(state)
+    val fitted = if (state.meta?.mode == NotebookMode.PAGED) state.currentPage?.let(::fitDisplayPage) else null
+    val localCamera = fitted ?: VerticalStripLayout.pageCameraFor(state.camera, origin.y, density, origin.x)
+    val nextCamera = if (mode.isContinuous && state.meta?.mode == NotebookMode.PAGED) {
+      localCamera.inStrip(metricsFor(state.pages, mode).getOrNull(state.currentPageIndex), density)
+    } else localCamera
 
     stripLoadJob?.cancel()
     pageLoadJob?.cancel()
-    _uiState.update { it.copy(pageLayoutMode = mode, camera = nextCamera, spreadNextPdfBitmap = null) }
-    if (mode == PageLayoutMode.VERTICAL_CONTINUOUS) {
+    _uiState.update { current ->
+      val remembered = if (mode.isContinuous || mode == PageLayoutMode.SINGLE) current.meta?.copy(lastPageLayout = mode) else current.meta
+      current.copy(meta = remembered, pageLayoutMode = mode, camera = nextCamera, spreadNextPdfBitmap = null,
+        foldComparePageIndex = null, foldComparePdfBitmap = null)
+    }
+    if (mode == PageLayoutMode.SINGLE) {
+      _uiState.update { cur ->
+        val id = cur.currentPage?.id
+        cur.copy(stripLayerStrokes = cur.stripLayerStrokes.filterKeys { it == id },
+          stripPageObjects = cur.stripPageObjects.filterKeys { it == id },
+          stripPdfBitmaps = cur.stripPdfBitmaps.filterKeys { it == id })
+      }
+    }
+    if (state.meta?.mode == NotebookMode.PAGED && (mode.isContinuous || mode == PageLayoutMode.SINGLE)) scheduleDeferredMetaFlush()
+    if (mode.isContinuous) {
       updateVerticalViewportIfKnown()
       state.meta?.let { m ->
         val visRange = _uiState.value.visibleStripRange
@@ -1353,18 +1371,18 @@ class EditorViewModel(
       return
     }
     var state = _uiState.value
-    if (!isPageLocalCoordinates && isVerticalStrip(state)) {
+    if (!isPageLocalCoordinates && isContinuousStrip(state)) {
       val firstBox = newStrokes.first().shape.computeBoundingBox()
-      val centerY = if (firstBox != null) (firstBox.yMin + firstBox.yMax) / 2f else 0f
-      val targetIdx = pageIndexAtStripY(state, centerY)
+      val center = firstBox?.let { Offset((it.xMin + it.xMax) / 2f, (it.yMin + it.yMax) / 2f) } ?: Offset.Zero
+      val targetIdx = stripPageAt(state, center)
       if (targetIdx != state.currentPageIndex) {
-        activateLoadedStripPage(targetIdx)
+        activateLoadedStripPage(targetIdx) ?: return reportStatus("ページの読み込み中です。もう一度お試しください")
         state = _uiState.value
       }
     }
-    val offsetY = if (isPageLocalCoordinates) 0f else stripOffsetYDp(state, state.currentPageIndex)
-    val localizedStrokes = if (offsetY != 0f) {
-      newStrokes.map { StrokeTransform.transform(TimedStroke(it), dx = 0f, dy = -offsetY).stroke }
+    val origin = if (isPageLocalCoordinates) Offset.Zero else stripOrigin(state)
+    val localizedStrokes = if (origin != Offset.Zero) {
+      newStrokes.map { StrokeTransform.transform(TimedStroke(it), dx = -origin.x, dy = -origin.y).stroke }
     } else {
       newStrokes
     }
@@ -2257,10 +2275,17 @@ class EditorViewModel(
     var state = _uiState.value
     val prev = previousErasePoint
     val currentVec = MutableVec(screenX, screenY)
+    if (prev == null && isContinuousStrip(state)) {
+      val hit = stripPageAt(state, state.camera.screenToWorldPoint(Offset(screenX, screenY), density))
+      if (hit != state.currentPageIndex) {
+        activateLoadedStripPage(hit) ?: return
+        state = _uiState.value
+      }
+    }
     val effFilter = state.eraserFilter
     val curPageId = state.currentPage?.id
     if (curPageId != null && ((effFilter == EraserFilter.ALL && state.eraserMode == EraserMode.STROKE_ALL) || effFilter == EraserFilter.SHAPES_ONLY) && state.pageObjects.fillRegions.isNotEmpty()) {
-      val pageCamForFill = VerticalStripLayout.pageCameraFor(state.camera, stripOffsetYDp(state), density)
+      val pageCamForFill = stripOrigin(state).let { VerticalStripLayout.pageCameraFor(state.camera, it.y, density, it.x) }
       val wp = pageCamForFill.screenToWorldPoint(Offset(screenX, screenY), density)
       val hitIds = state.pageObjects.fillRegions.filter { region ->
         region.points.size >= 3 && StrokeTransform.isPointInPolygon(wp.x, wp.y, region.points.map { it.x to it.y })
@@ -2273,14 +2298,6 @@ class EditorViewModel(
     }
 
     if (prev == null) {
-      if (isVerticalStrip(state)) {
-        val worldPt = state.camera.screenToWorldPoint(Offset(screenX, screenY), density)
-        val hitIdx = pageIndexAtStripY(state, worldPt.y)
-        if (hitIdx != state.currentPageIndex) {
-          activateLoadedStripPage(hitIdx)
-          state = _uiState.value
-        }
-      }
       previousErasePoint = currentVec
       eraseWorkingStrokes = state.layerStrokes[state.activeLayerId].orEmpty()
       if (state.eraserMode != EraserMode.PARTIAL_SEGMENT) return
@@ -2291,7 +2308,7 @@ class EditorViewModel(
     if (layerId.isEmpty() || state.activeLayer?.isLocked == true) return
 
     val working = eraseWorkingStrokes ?: state.layerStrokes[layerId].orEmpty()
-    val pageCam = VerticalStripLayout.pageCameraFor(state.camera, stripOffsetYDp(state), density)
+    val pageCam = stripOrigin(state).let { VerticalStripLayout.pageCameraFor(state.camera, it.y, density, it.x) }
     val worldToScreen: AndroidMatrix = pageCam.worldToScreenAndroidMatrix(density)
     val meshToEraser: AffineTransform = createAffineTransform(worldToScreen) ?: AffineTransform.IDENTITY
     val from = prev ?: currentVec
@@ -2462,14 +2479,14 @@ class EditorViewModel(
 
   fun startLasso(worldPos: Offset) {
     var state = _uiState.value
-    if (isVerticalStrip(state)) {
-      val hitIdx = pageIndexAtStripY(state, worldPos.y)
+    if (isContinuousStrip(state)) {
+      val hitIdx = stripPageAt(state, worldPos)
       if (hitIdx != state.currentPageIndex) {
-        activateLoadedStripPage(hitIdx)
+        activateLoadedStripPage(hitIdx) ?: return
         state = _uiState.value
       }
     }
-    val local = Offset(worldPos.x, worldPos.y - stripOffsetYDp(state))
+    val local = worldPos - stripOrigin(state)
     _uiState.update {
       it.copy(
         lassoWorldPoints = listOf(local),
@@ -2481,7 +2498,7 @@ class EditorViewModel(
 
   fun dragLasso(worldPos: Offset) {
     val state = _uiState.value
-    val local = Offset(worldPos.x, worldPos.y - stripOffsetYDp(state))
+    val local = worldPos - stripOrigin(state)
     _uiState.update {
       it.copy(lassoWorldPoints = it.lassoWorldPoints + local)
     }
@@ -3079,16 +3096,16 @@ class EditorViewModel(
 
   // --- Insert Vertical Space ---
 
-  fun startVerticalSpace(worldYDp: Float) {
+  fun startVerticalSpace(world: Offset) {
     var state = _uiState.value
-    if (isVerticalStrip(state)) {
-      val hitIdx = pageIndexAtStripY(state, worldYDp)
+    if (isContinuousStrip(state)) {
+      val hitIdx = stripPageAt(state, world)
       if (hitIdx != state.currentPageIndex) {
-        activateLoadedStripPage(hitIdx)
+        activateLoadedStripPage(hitIdx) ?: return
         state = _uiState.value
       }
     }
-    val localY = worldYDp - stripOffsetYDp(state)
+    val localY = world.y - stripOrigin(state).y
     _uiState.update {
       it.copy(verticalSpaceGuideYDp = localY, verticalSpaceDeltaYDp = 0f)
     }
@@ -3138,14 +3155,14 @@ class EditorViewModel(
 
   fun startShape(worldPos: Offset) {
     var state = _uiState.value
-    if (isVerticalStrip(state)) {
-      val hitIdx = pageIndexAtStripY(state, worldPos.y)
+    if (isContinuousStrip(state)) {
+      val hitIdx = stripPageAt(state, worldPos)
       if (hitIdx != state.currentPageIndex) {
-        activateLoadedStripPage(hitIdx)
+        activateLoadedStripPage(hitIdx) ?: return
         state = _uiState.value
       }
     }
-    val local = Offset(worldPos.x, worldPos.y - stripOffsetYDp(state))
+    val local = worldPos - stripOrigin(state)
     shapeStartWorld = local
     val slot = state.currentSlot
     _uiState.update {
@@ -3169,7 +3186,7 @@ class EditorViewModel(
     val start = shapeStartWorld ?: return
     val state = _uiState.value
     val preview = state.previewShape ?: return
-    val local = Offset(worldPos.x, worldPos.y - stripOffsetYDp(state))
+    val local = worldPos - stripOrigin(state)
     var endX = local.x
     var endY = local.y
     if (preview.type == ShapeType.LINE || preview.type == ShapeType.ARROW) {
@@ -3281,14 +3298,14 @@ class EditorViewModel(
 
   fun startTape(worldPos: Offset) {
     var state = _uiState.value
-    if (isVerticalStrip(state)) {
-      val hitIdx = pageIndexAtStripY(state, worldPos.y)
+    if (isContinuousStrip(state)) {
+      val hitIdx = stripPageAt(state, worldPos)
       if (hitIdx != state.currentPageIndex) {
-        activateLoadedStripPage(hitIdx)
+        activateLoadedStripPage(hitIdx) ?: return
         state = _uiState.value
       }
     }
-    val local = Offset(worldPos.x, worldPos.y - stripOffsetYDp(state))
+    val local = worldPos - stripOrigin(state)
     tapeStartWorld = local
     _uiState.update {
       it.copy(previewTape = Rect(local.x, local.y, local.x, local.y))
@@ -3298,7 +3315,7 @@ class EditorViewModel(
   fun dragTape(worldPos: Offset) {
     val start = tapeStartWorld ?: return
     val state = _uiState.value
-    val local = Offset(worldPos.x, worldPos.y - stripOffsetYDp(state))
+    val local = worldPos - stripOrigin(state)
     _uiState.update {
       it.copy(
         previewTape = Rect(
@@ -3466,7 +3483,7 @@ class EditorViewModel(
   fun pushLaserPoint(worldPos: Offset) {
     val now = System.currentTimeMillis()
     val state = _uiState.value
-    val local = Offset(worldPos.x, worldPos.y - stripOffsetYDp(state))
+    val local = worldPos - stripOrigin(state)
     val duration = state.settings.laserDurationMs
     val filtered = state.laserPoints.filter { now - it.createdAtMs < duration }
     _uiState.update {
@@ -4153,6 +4170,18 @@ class EditorViewModel(
     persistDocument()
   }
 
+  private fun jumpOrigin(state: EditorUiState): JumpOrigin {
+    val offset = stripOrigin(state)
+    val local = VerticalStripLayout.pageCameraFor(state.camera, offset.y, lastViewportMetrics?.third ?: 1f, offset.x)
+    return JumpOrigin(state.currentPageIndex, local)
+  }
+
+  private fun jumpCamera(state: EditorUiState, target: JumpOrigin): CanvasCamera {
+    if (!isContinuousStrip(state)) return target.camera
+    return target.camera.inStrip(metricsFor(state.pages, state.pageLayoutMode).getOrNull(target.pageIndex),
+      lastViewportMetrics?.third ?: 1f)
+  }
+
   fun jumpToBookmark(
     bookmark: ExcerptBookmark,
     viewportWidthPx: Float,
@@ -4160,10 +4189,10 @@ class EditorViewModel(
     density: Float,
   ) {
     val state = _uiState.value
-    val origin = JumpOrigin(pageIndex = state.currentPageIndex, camera = state.camera)
+    val origin = jumpOrigin(state)
     val nextStack = (state.jumpBackStack + origin).takeLast(12)
     val targetCamera = state.camera.centerOnWorldPoint(
-      world = Offset(bookmark.worldX, bookmark.worldY),
+      world = Offset(bookmark.worldX, bookmark.worldY) + stripOrigin(state, bookmark.pageIndex),
       viewportWidthPx = viewportWidthPx,
       viewportHeightPx = viewportHeightPx,
       density = density,
@@ -4180,17 +4209,17 @@ class EditorViewModel(
     val state = _uiState.value
     val target = state.jumpBackStack.lastOrNull() ?: return
     val remainingStack = state.jumpBackStack.dropLast(1)
-    val currentOrigin = JumpOrigin(pageIndex = state.currentPageIndex, camera = state.camera)
+    val currentOrigin = jumpOrigin(state)
     val nextFwd = (state.jumpForwardStack + currentOrigin).takeLast(12)
     if (target.pageIndex != state.currentPageIndex) {
       _uiState.update { it.copy(jumpBackStack = remainingStack, jumpForwardStack = nextFwd) }
-      selectPage(target.pageIndex, targetCamera = target.camera)
+      selectPage(target.pageIndex, targetCamera = jumpCamera(state, target))
     } else {
       _uiState.update {
         it.copy(
           jumpBackStack = remainingStack,
           jumpForwardStack = nextFwd,
-          camera = target.camera,
+          camera = jumpCamera(state, target),
         )
       }
     }
@@ -4200,17 +4229,17 @@ class EditorViewModel(
     val state = _uiState.value
     val target = state.jumpForwardStack.lastOrNull() ?: return
     val remainingFwd = state.jumpForwardStack.dropLast(1)
-    val currentOrigin = JumpOrigin(pageIndex = state.currentPageIndex, camera = state.camera)
+    val currentOrigin = jumpOrigin(state)
     val nextBack = (state.jumpBackStack + currentOrigin).takeLast(12)
     if (target.pageIndex != state.currentPageIndex) {
       _uiState.update { it.copy(jumpBackStack = nextBack, jumpForwardStack = remainingFwd) }
-      selectPage(target.pageIndex, targetCamera = target.camera)
+      selectPage(target.pageIndex, targetCamera = jumpCamera(state, target))
     } else {
       _uiState.update {
         it.copy(
           jumpBackStack = nextBack,
           jumpForwardStack = remainingFwd,
-          camera = target.camera,
+          camera = jumpCamera(state, target),
         )
       }
     }
@@ -4438,12 +4467,11 @@ class EditorViewModel(
     val emptyStrokes = mapOf(layerId to emptyList<TimedStroke>())
     val emptyObjects = PageObjects()
 
-    val isStrip = isVerticalStrip(state)
-    val metrics = if (isStrip) VerticalStripLayout.computeMetrics(updatedPages) else emptyList()
+    val isStrip = isContinuousStrip(state)
+    val metrics = if (isStrip) metricsFor(updatedPages, state.pageLayoutMode) else emptyList()
     val density = lastViewportMetrics?.third ?: 2.5f
     val nextCamera = if (isStrip) {
-      val topDp = metrics.getOrNull(insertIndex)?.topYDp ?: 0f
-      state.camera.copy(panY = 48f * density - topDp * state.camera.zoom * density)
+      cameraForPage(state.camera, metrics[insertIndex], density)
     } else state.camera
     val visRange = if (isStrip) {
       (insertIndex - 1).coerceAtLeast(0)..(insertIndex + 1).coerceAtMost(updatedPages.lastIndex)
@@ -4545,6 +4573,7 @@ class EditorViewModel(
       remapped.copy(
         pages = updatedPages,
         currentPageIndex = 0,
+        camera = fitDisplayPage(coverPage) ?: CanvasCamera(),
         activeLayerId = layerId,
         layerStrokes = emptyStrokes,
         stripLayerStrokes = cur.stripLayerStrokes + (coverPage.id to emptyStrokes),
@@ -4634,20 +4663,29 @@ class EditorViewModel(
     val newIndex = moved.mapIndexed { i, page -> page.id to i }.toMap()
     val oldToNew = state.pages.indices.associateWith { newIndex.getValue(state.pages[it].id) }
     val newCurIdx = oldToNew[state.currentPageIndex] ?: return
-    val shift = if (isVerticalStrip(state)) {
-      val before = metricsFor(state.pages)[state.currentPageIndex].topYDp
-      val after = VerticalStripLayout.computeMetrics(moved)[newCurIdx].topYDp
-      (before - after) * state.camera.zoom * (lastViewportMetrics?.third ?: 1f)
-    } else 0f
+    val shift = if (isContinuousStrip(state)) {
+      val before = stripOrigin(state)
+      val after = metricsFor(moved, state.pageLayoutMode)[newCurIdx].origin
+      (before - after) * (state.camera.zoom * (lastViewportMetrics?.third ?: 1f))
+    } else Offset.Zero
     _uiState.update { cur ->
       remapPageIndicesInState(cur, oldToNew).copy(
         pages = moved, currentPageIndex = newCurIdx,
-        camera = cur.camera.copy(panY = cur.camera.panY + shift),
+        camera = cur.camera.copy(panX = cur.camera.panX + shift.x, panY = cur.camera.panY + shift.y),
         foldComparePageIndex = cur.foldComparePageIndex?.let { oldToNew[it] },
         statusMessage = "${ids.size}ページを移動しました",
       )
     }
     persistDocument()
+  }
+
+  private fun cameraForPage(camera: CanvasCamera, metric: PageStripMetric, density: Float): CanvasCamera {
+    val scale = camera.zoom * density
+    val viewport = lastViewportMetrics
+    return if (metric.horizontal) {
+      val inset = viewport?.let { (it.first - metric.widthDp * scale) / 2f } ?: 48f * density
+      camera.copy(panX = inset.coerceAtLeast(0f) - metric.leftXDp * scale)
+    } else camera.copy(panY = 48f * density - metric.topYDp * scale)
   }
 
   fun selectPage(
@@ -4659,15 +4697,13 @@ class EditorViewModel(
     val state = _uiState.value
     val meta = state.meta ?: return
     if (index !in state.pages.indices) return
-    val isStrip = isVerticalStrip(state)
-    val metrics = if (isStrip) metricsFor(state.pages) else emptyList()
+    val isStrip = isContinuousStrip(state)
+    val metrics = if (isStrip) metricsFor(state.pages, state.pageLayoutMode) else emptyList()
     val density = lastViewportMetrics?.third ?: 2.5f
     val computedTargetCamera = when {
       targetCamera != null -> targetCamera
-      isStrip -> {
-        val topDp = metrics.getOrNull(index)?.topYDp ?: 0f
-        state.camera.copy(panY = 48f * density - topDp * state.camera.zoom * density)
-      }
+      isStrip -> cameraForPage(state.camera, metrics[index], density)
+      state.pageLayoutMode == PageLayoutMode.SINGLE && meta.mode == NotebookMode.PAGED && index != state.currentPageIndex -> fitDisplayPage(state.pages[index])
       else -> null
     }
     if (!forceReload && index == state.currentPageIndex) {
@@ -5777,7 +5813,9 @@ class EditorViewModel(
     val meta = state.meta ?: return null
     val persistedMeta = meta.copy(
       lastViewedPageIndex = state.currentPageIndex.coerceIn(0, (state.pages.size - 1).coerceAtLeast(0)),
-      lastScrollYDp = state.camera.panY,
+      lastScrollYDp = if (state.pageLayoutMode == PageLayoutMode.VERTICAL_CONTINUOUS) state.camera.panY else 0f,
+      lastPageLayout = if (state.pageLayoutMode.isContinuous || state.pageLayoutMode == PageLayoutMode.SINGLE)
+        state.pageLayoutMode else meta.lastPageLayout,
     )
     return NotebookDocument(
       meta = persistedMeta,
@@ -5856,7 +5894,7 @@ class EditorViewModel(
   private fun ensureExtractedPdfParagraphsForVisiblePages() {
     val state = _uiState.value
     val meta = state.meta ?: return
-    val indicesToLoad = if (isVerticalStrip(state)) state.visibleStripRange.toList() else listOf(state.currentPageIndex)
+    val indicesToLoad = if (isContinuousStrip(state)) state.visibleStripRange.toList() else listOf(state.currentPageIndex)
     val pagesNeedingExtract = indicesToLoad.mapNotNull { idx -> state.pages.getOrNull(idx) }
       .filter { p -> (meta.hasPdf || p.pdfSourceFileName != null) && p.pdfPageIndex != null && p.id !in state.extractedPdfParagraphsByPage }
     if (pagesNeedingExtract.isEmpty()) return
@@ -5884,17 +5922,17 @@ class EditorViewModel(
   fun onPdfCanvasTap(stripWorldPos: Offset) {
     val state = _uiState.value
     val meta = state.meta ?: return
-    val targetIdx = if (isVerticalStrip(state)) pageIndexAtStripY(state, stripWorldPos.y) else state.currentPageIndex
+    val targetIdx = if (isContinuousStrip(state)) stripPageAt(state, stripWorldPos) else state.currentPageIndex
     val page = state.pages.getOrNull(targetIdx) ?: return
     val pdfIdx = page.pdfPageIndex ?: return
     if (!meta.hasPdf && page.pdfSourceFileName == null) return
 
     if (targetIdx != state.currentPageIndex) {
-      activateLoadedStripPage(targetIdx)
+      activateLoadedStripPage(targetIdx) ?: return
     }
-    val offsetY = stripOffsetYDp(state, targetIdx)
-    val localX = stripWorldPos.x
-    val localY = stripWorldPos.y - offsetY
+    val local = stripWorldPos - stripOrigin(state, targetIdx)
+    val localX = local.x
+    val localY = local.y
 
     viewModelScope.launch {
       var paragraphs = _uiState.value.extractedPdfParagraphsByPage[page.id]
@@ -6247,13 +6285,11 @@ class EditorViewModel(
     )
     val zoomScale = fitted.zoom * density.coerceAtLeast(1f)
     val desiredScreenY = viewportHeightPx * 0.35f
-    val targetPanY = if (isVerticalStrip(state)) {
-      val topDp = metricsFor(state.pages).getOrNull(pageIndex)?.topYDp ?: 0f
-      desiredScreenY - (topDp + worldY) * zoomScale
-    } else {
-      desiredScreenY - worldY * zoomScale
-    }
-    val nextCamera = fitted.copy(panY = targetPanY)
+    val origin = stripOrigin(state, pageIndex)
+    val nextCamera = fitted.copy(
+      panX = fitted.panX - origin.x * zoomScale,
+      panY = desiredScreenY - (origin.y + worldY) * zoomScale,
+    )
     selectPage(pageIndex, targetCamera = nextCamera)
     viewModelScope.launch {
       _uiState.update { it.copy(snapGuideYWorld = worldY) }
@@ -6928,12 +6964,16 @@ class EditorViewModel(
         pageObjects = emptyObjects,
         stripPageObjects = it.stripPageObjects + (newPage.id to emptyObjects),
         pdfBitmap = null,
+        camera = if (isContinuousStrip(state)) {
+          cameraForPage(state.camera, metricsFor(updatedPages, state.pageLayoutMode)[insertIndex], lastViewportMetrics?.third ?: 1f)
+        } else fitDisplayPage(newPage) ?: state.camera,
         statusMessage = "P.${insertIndex + 1} に新規ページを挿入しました",
       )
     }
     clearLassoSelection()
     resetPageHistory(newPage, layerId, emptyStrokes, emptyObjects)
     persistDocument()
+    updateVerticalViewportIfKnown()
   }
 
   private suspend fun loadPageContentPair(page: PageMeta): Pair<Map<String, List<TimedStroke>>, PageObjects> {
@@ -8420,6 +8460,11 @@ class EditorViewModel(
 
   fun floodFillAtWorldPoint(worldPos: Offset) {
     val st = _uiState.value
+    if (isContinuousStrip(st)) {
+      val index = stripPageAt(st, worldPos)
+      floodFillAtWorldPointForPage(index, worldPos - stripOrigin(st, index))
+      return
+    }
     val page = st.currentPage ?: return
     val allStrokes = st.layerStrokes.values.flatten()
     val fillColor = st.currentSlot.colorHex
@@ -8451,6 +8496,10 @@ class EditorViewModel(
 
   fun deleteFillRegionAtWorldPoint(worldPos: Offset): Boolean {
     val st = _uiState.value
+    if (isContinuousStrip(st)) {
+      val index = stripPageAt(st, worldPos)
+      return deleteFillRegionAtWorldPointForPage(index, worldPos - stripOrigin(st, index))
+    }
     val hit = st.pageObjects.fillRegions.asReversed().firstOrNull { region ->
       region.points.size >= 3 && StrokeTransform.isPointInPolygon(worldPos.x, worldPos.y, region.points.map { it.x to it.y })
     } ?: return false
@@ -8476,7 +8525,8 @@ class EditorViewModel(
       if (nextIdx != st.currentPageIndex) selectPage(nextIdx)
     } else {
       val cam = st.camera
-      _uiState.update { it.copy(camera = cam.copy(panY = cam.panY - deltaY * 68f)) }
+      setCamera(if (st.pageLayoutMode == PageLayoutMode.HORIZONTAL_CONTINUOUS)
+        cam.copy(panX = cam.panX - deltaY * 68f) else cam.copy(panY = cam.panY - deltaY * 68f))
     }
   }
 
@@ -9204,7 +9254,7 @@ class EditorViewModel(
     val working = nudgeWorkingStrokes ?: st.layerStrokes[layerId].orEmpty()
     var changed = false
     val nextList = working.map { item ->
-      val nudged = com.mynote.app.data.StrokePostEditEngine.nudgeTimedStroke(item, worldPos, deltaWorld, radiusDp)
+      val nudged = com.mynote.app.data.StrokePostEditEngine.nudgeTimedStroke(item, worldPos - stripOrigin(st), deltaWorld, radiusDp)
       if (nudged != null) {
         changed = true
         nudged

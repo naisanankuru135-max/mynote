@@ -40,6 +40,7 @@ import kotlin.math.roundToInt
 data class StripSheetRenderItem(
   val pageId: String,
   val topYDp: Float,
+  val leftXDp: Float = 0f,
   val template: PaperTemplate,
   val pageWidthDp: Float,
   val pageHeightDp: Float,
@@ -99,7 +100,7 @@ fun VerticalStripPaperCanvas(
     drawRect(color = if (firstDark) Color(0xFF121417) else Color(0xFFE7EAEE))
 
     visibleSheets.fastForEach { sheet ->
-      val pageCamera = VerticalStripLayout.pageCameraFor(camera, sheet.topYDp, density)
+      val pageCamera = VerticalStripLayout.pageCameraFor(camera, sheet.topYDp, density, sheet.leftXDp)
       drawSingleSheet(
         template = sheet.template,
         pageCamera = pageCamera,

@@ -1,5 +1,6 @@
 package com.mynote.app.ui.editor
 
+import androidx.compose.ui.geometry.Offset
 import com.mynote.app.data.PageMeta
 
 data class PageStripMetric(
@@ -8,15 +9,23 @@ data class PageStripMetric(
   val topYDp: Float,
   val widthDp: Float,
   val heightDp: Float,
+  val leftXDp: Float = 0f,
+  val horizontal: Boolean = false,
 ) {
+  val origin: Offset get() = Offset(leftXDp, topYDp)
+  val start: Float get() = if (horizontal) leftXDp else topYDp
+  val end: Float get() = if (horizontal) leftXDp + widthDp else bottomYDp
   val bottomYDp: Float get() = topYDp + heightDp
 }
 
-/**
- * Pure coordinate math for [com.mynote.app.data.PageLayoutMode.VERTICAL_CONTINUOUS]:
- * connects fixed-size pages vertically in one virtual canvas while preserving per-page
- * on-disk persistence and backward compatibility.
- */
+/** Convert page-local coordinates without rotating ink, objects or PDF content. */
+internal fun CanvasCamera.inStrip(metric: PageStripMetric?, density: Float): CanvasCamera {
+  if (metric == null) return this
+  val scale = zoom * density
+  return copy(panX = panX - metric.leftXDp * scale, panY = panY - metric.topYDp * scale)
+}
+
+/** Shared page geometry. The vertical API defaults keep existing callers and notebooks compatible. */
 object VerticalStripLayout {
 
   const val PAGE_GAP_DP = 24f
@@ -24,20 +33,23 @@ object VerticalStripLayout {
   fun computeMetrics(
     pages: List<PageMeta>,
     gapDp: Float = PAGE_GAP_DP,
+    horizontal: Boolean = false,
   ): List<PageStripMetric> {
     if (pages.isEmpty()) return emptyList()
-    var cursorY = 0f
+    var cursor = 0f
     return pages.mapIndexed { idx, page ->
       val w = page.totalWidthDp.coerceAtLeast(160f)
       val h = page.totalHeightDp.coerceAtLeast(160f)
       val metric = PageStripMetric(
         pageIndex = idx,
         pageId = page.id,
-        topYDp = cursorY,
+        topYDp = if (horizontal) 0f else cursor,
+        leftXDp = if (horizontal) cursor else 0f,
+        horizontal = horizontal,
         widthDp = w,
         heightDp = h,
       )
-      cursorY += h + gapDp
+      cursor += (if (horizontal) w else h) + gapDp
       metric
     }
   }
@@ -52,8 +64,8 @@ object VerticalStripLayout {
     bufferPages: Int = 1,
   ): IntRange {
     if (metrics.isEmpty()) return IntRange.EMPTY
-    var first = lowerBound(metrics) { it.bottomYDp >= visibleTopWorldY }
-    var last = lowerBound(metrics) { it.topYDp > visibleBottomWorldY } - 1
+    var first = lowerBound(metrics) { it.end >= visibleTopWorldY }
+    var last = lowerBound(metrics) { it.start > visibleBottomWorldY } - 1
     if (first > last) {
       val nearest = findPageIndexAtY(metrics, (visibleTopWorldY + visibleBottomWorldY) / 2f)
       first = nearest
@@ -67,8 +79,9 @@ object VerticalStripLayout {
     worldY: Float,
   ): Int {
     if (metrics.isEmpty()) return 0
-    return lowerBound(metrics) { worldY <= it.bottomYDp + PAGE_GAP_DP * 0.5f }
-      .coerceAtMost(metrics.lastIndex)
+    val next = lowerBound(metrics) { worldY <= it.end }
+    if (next == 0 || next == metrics.size) return next.coerceAtMost(metrics.lastIndex)
+    return if (worldY <= (metrics[next - 1].end + metrics[next].start) / 2f) next - 1 else next
   }
 
   private inline fun lowerBound(metrics: List<PageStripMetric>, matches: (PageStripMetric) -> Boolean): Int {
@@ -90,8 +103,9 @@ object VerticalStripLayout {
     stripCamera: CanvasCamera,
     pageTopYDp: Float,
     density: Float,
+    pageLeftXDp: Float = 0f,
   ): CanvasCamera {
     val scale = stripCamera.zoom * density
-    return stripCamera.copy(panY = stripCamera.panY + pageTopYDp * scale)
+    return stripCamera.copy(panX = stripCamera.panX + pageLeftXDp * scale, panY = stripCamera.panY + pageTopYDp * scale)
   }
 }
