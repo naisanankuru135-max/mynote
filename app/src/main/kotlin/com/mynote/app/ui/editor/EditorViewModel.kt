@@ -28,6 +28,7 @@ import androidx.ink.geometry.MutableSegment
 import androidx.ink.geometry.MutableVec
 import androidx.ink.geometry.createAffineTransform
 import androidx.ink.strokes.Stroke
+import com.mynote.app.data.canPreview
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -189,6 +190,8 @@ data class InNoteSearchHit(
   val pageIndex: Int,
   val sourceLabel: String,
   val snippet: String,
+  val editable: Boolean = sourceLabel in listOf("テキスト", "付箋", "表"),
+  val exactCase: Boolean = true,
 )
 
 data class PomodoroState(
@@ -415,6 +418,7 @@ class EditorViewModel(
   private val liveSpeechTranscriber = LiveSpeechTranscriber(application.applicationContext)
   val penFeedbackManager = PenFeedbackManager()
   private val immersiveReaderManager = ImmersiveReaderManager(application.applicationContext)
+  fun historyHint(delta: Int) = historyManager.describe(delta)
   private val historyManager = EditorHistoryManager(maxHistorySize = 25)
   private var liveMathJob: Job? = null
 
@@ -557,7 +561,8 @@ class EditorViewModel(
       val paperStylePresets = repository.loadPaperStylePresets()
       val fonts = repository.getFontDir().listFiles()?.map { it.name }?.sorted().orEmpty()
       val allNotebooks = repository.notebooks.firstOrNull().orEmpty()
-      val allOthers = allNotebooks.filter { it.id != notebookId }
+      val parentFolders = repository.folders.firstOrNull().orEmpty().associateBy { it.id }
+      val allOthers = allNotebooks.filter { it.id != notebookId && it.canPreview(parentFolders) }
 
       if (doc == null) {
         _uiState.update { it.copy(isLoading = false, errorMessage = "ノートが見つかりませんでした") }
@@ -1388,6 +1393,16 @@ class EditorViewModel(
     persistenceQueue.trySend { repository.savePenCases(next) }
   }
 
+  fun removeClipboard(entry: ClipboardEntry) {
+    viewModelScope.launch {
+      try {
+        repository.removeClipboardEntry(entry.id)
+        _uiState.update { state -> state.copy(clipboardHistory = state.clipboardHistory.filterNot { it.id == entry.id }) }
+      } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+      catch (_: Exception) { reportStatus("履歴から削除できませんでした") }
+    }
+  }
+
   fun setPageTemplate(template: PaperTemplate, currentPageOnly: Boolean) {
     val state = _uiState.value
     if (currentPageOnly) {
@@ -1460,15 +1475,20 @@ class EditorViewModel(
     persistenceQueue.trySend { repository.updateNotebookTags(notebookId, tags) }
   }
 
-  fun rotateCurrentPage() {
+  fun rotateCurrentPage() = rotatePage(_uiState.value.currentPageIndex)
+
+  fun rotatePage(idx: Int) {
     val state = _uiState.value
-    val idx = state.currentPageIndex
-    val page = state.currentPage ?: return
+    val page = state.pages.getOrNull(idx) ?: return
     val meta = state.meta ?: return
     val nextRot = (page.rotationDegrees + 90) % 360
     val rotatedPage = page.copy(rotationDegrees = nextRot)
     val updatedPages = state.pages.toMutableList().apply { set(idx, rotatedPage) }
-    _uiState.update { it.copy(pages = updatedPages, statusMessage = "ページを90°回転しました ($nextRot°)") }
+    _uiState.update { it.copy(pages = updatedPages, statusMessage = "${idx + 1}ページ目を $nextRot° に回転しました") }
+    if (idx != state.currentPageIndex) {
+      persistDocument()
+      return
+    }
     pushCurrentPageSnapshot()
     viewModelScope.launch {
       val freshPdf = loadPdfBitmapIfNeeded(meta, rotatedPage)
@@ -3725,12 +3745,17 @@ class EditorViewModel(
 
   // --- Images, SVG Stickers, Custom Polygons & Snap Guides ---
 
-  fun insertImageFromUri(context: Context, uri: Uri, centerWorld: Offset) {
+  fun insertImageFromUri(context: Context, uri: Uri, centerWorld: Offset) =
+    insertImages(context, listOf(uri), centerWorld, 1f)
+
+  fun insertImages(context: Context, images: List<Uri>, centerWorld: Offset, scale: Float) {
     val pageId = _uiState.value.currentPage?.id ?: return
     viewModelScope.launch {
-      val name = resolveUriFileName(context, uri)
+      val imported = mutableListOf<ImageItem>()
+      for (uri in images) {
+      val name = withContext(Dispatchers.IO) { runCatching { resolveUriFileName(context, uri) }.getOrDefault("画像") }
       val isSvg = name.endsWith(".svg", ignoreCase = true) ||
-        context.contentResolver.getType(uri)?.contains("svg", ignoreCase = true) == true
+        runCatching { context.contentResolver.getType(uri) }.getOrNull()?.contains("svg", ignoreCase = true) == true
       val ext = if (isSvg) "svg" else "png"
       val fileName = "img_${UUID.randomUUID()}.$ext"
       val dest = repository.getMediaFile(notebookId, fileName)
@@ -3759,22 +3784,25 @@ class EditorViewModel(
           false
         }
       }
-      if (!ok) {
-        _uiState.update { it.copy(statusMessage = "画像の読み込みに失敗しました") }
+      if (!ok) continue
+      imported += ImageItem(fileName = fileName, isSvg = isSvg, x = 0f, y = 0f,
+        widthDp = widthDp * scale, heightDp = heightDp * scale, caption = name)
+      }
+      if (imported.isEmpty() || pageId != _uiState.value.currentPage?.id) {
+        _uiState.update { it.copy(statusMessage = "画像を挿入できません。ページとファイルを確認してください") }
         return@launch
       }
-      val item = ImageItem(
-        fileName = fileName,
-        isSvg = isSvg,
-        x = (centerWorld.x - widthDp / 2f).coerceAtLeast(16f),
-        y = (centerWorld.y - heightDp / 2f).coerceAtLeast(16f),
-        widthDp = widthDp,
-        heightDp = heightDp,
-        caption = name,
-      )
-      val next = _uiState.value.pageObjects.copy(images = _uiState.value.pageObjects.images + item)
-      updateAndPersistObjects(pageId, next, selectObjectId = item.id)
-      _uiState.update { it.copy(statusMessage = "画像を挿入しました") }
+      val pageHeight = if (_uiState.value.meta?.mode == NotebookMode.INFINITE) Float.MAX_VALUE else _uiState.value.currentPage?.effectiveHeightDp ?: 1120f
+      val total = imported.sumOf { it.heightDp.toDouble() }.toFloat() + 8f * (imported.size - 1)
+      val fit = ((pageHeight - 40f) / total).coerceIn(.01f, 1f)
+      var y = (centerWorld.y - total * fit / 2).coerceIn(16f, (pageHeight - total * fit - 16f).coerceAtLeast(16f))
+      val placed = imported.map { item ->
+        item.copy(x = (centerWorld.x - item.widthDp * fit / 2f).coerceAtLeast(16f), y = y,
+          widthDp = item.widthDp * fit, heightDp = item.heightDp * fit).also { y += (item.heightDp + 8f) * fit }
+      }
+      val current = _uiState.value.pageObjects
+      updateAndPersistObjects(pageId, current.copy(images = current.images + placed), selectObjectId = placed.first().id)
+      _uiState.update { it.copy(statusMessage = "画像を ${placed.size} / ${images.size} 枚挿入しました") }
     }
   }
 
@@ -4734,23 +4762,23 @@ class EditorViewModel(
       _uiState.update { it.copy(statusMessage = "最後の1ページは削除できません") }
       return
     }
-    val removed = state.pages[index]
-    val nextPages = state.pages.toMutableList().apply { removeAt(index) }
-    val oldToNew = state.pages.indices.associateWith { oldIdx ->
-      when {
-        oldIdx == index -> null
-        oldIdx > index -> oldIdx - 1
-        else -> oldIdx
-      }
+    deletePages(setOf(state.pages[index].id))
+  }
+
+  fun deletePages(ids: Set<String>) {
+    val state = _uiState.value
+    val next = state.pages.filterNot { it.id in ids }
+    if (next.isEmpty() || ids.isEmpty() || ids.size > 20 || next.size + ids.size != state.pages.size) return
+    val removed = state.pages.mapIndexedNotNull { i, page ->
+      if (page.id in ids) page.copy(removedFrom = i, removedAt = System.currentTimeMillis()) else null
     }
-    val nextDeleted = (state.deletedPages + removed).takeLast(20)
-    val nextIdx = state.currentPageIndex.coerceAtMost(nextPages.lastIndex)
+    val positions = next.mapIndexed { i, page -> page.id to i }.toMap()
+    val mapping = state.pages.indices.associateWith { positions[state.pages[it].id] }
+    val nextIdx = mapping[state.currentPageIndex] ?: state.currentPageIndex.coerceAtMost(next.lastIndex)
     _uiState.update { cur ->
-      val remapped = remapPageIndicesInState(cur, oldToNew)
-      remapped.copy(
-        pages = nextPages,
-        deletedPages = nextDeleted,
-        statusMessage = "ページを削除しました（一覧から復元できます）",
+      remapPageIndicesInState(cur, mapping).copy(
+        pages = next, deletedPages = (cur.deletedPages + removed).takeLast(20),
+        statusMessage = "${removed.size}ページをゴミ箱に移しました",
       )
     }
     persistDocument()
@@ -4760,17 +4788,41 @@ class EditorViewModel(
   fun restoreDeletedPage(pageId: String) {
     val state = _uiState.value
     val target = state.deletedPages.firstOrNull { it.id == pageId } ?: return
-    val nextDeleted = state.deletedPages.filterNot { it.id == pageId }
-    val nextPages = state.pages + target
-    _uiState.update {
-      it.copy(
-        pages = nextPages,
-        deletedPages = nextDeleted,
-        statusMessage = "ページを復元しました",
+    val idx = (target.removedFrom ?: state.pages.size).coerceIn(0, state.pages.size)
+    val pages = state.pages.toMutableList().apply { add(idx, target.copy(removedFrom = null, removedAt = null)) }
+    val mapping = state.pages.indices.associateWith { if (it >= idx) it + 1 else it }
+    _uiState.update { cur ->
+      remapPageIndicesInState(cur, mapping).copy(
+        pages = pages, deletedPages = cur.deletedPages.filterNot { it.id == pageId },
+        statusMessage = "${idx + 1}ページ目に復元しました",
       )
     }
     persistDocument()
-    selectPage(nextPages.lastIndex, forceReload = true)
+    selectPage(idx, forceReload = true)
+  }
+
+  fun duplicatePages(ids: Set<String>) {
+    val sources = _uiState.value.pages.filter { it.id in ids }
+    if (sources.isEmpty()) return
+    viewModelScope.launch {
+      try {
+        val copies = sources.map { src ->
+          val copy = src.copy(id = UUID.randomUUID().toString(), isCoverPage = false,
+            layers = src.layers.map { it.copy(id = UUID.randomUUID().toString()) })
+          repository.copyPageAssets(notebookId, src, copy)
+          copy
+        }
+        val live = _uiState.value.pages
+        val at = live.indexOfLast { it.id == sources.last().id } + 1
+        if (at <= 0) return@launch
+        val mapping = live.indices.associateWith { if (it >= at) it + copies.size else it }
+        _uiState.update { cur -> remapPageIndicesInState(cur, mapping).copy(
+          pages = live.toMutableList().apply { addAll(at, copies) }, statusMessage = "${copies.size}ページを複製しました") }
+        persistDocument()
+        selectPage(at, forceReload = true)
+      } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+      catch (_: Exception) { reportStatus("複製できません。空き容量をご確認ください") }
+    }
   }
 
   fun duplicatePage(index: Int) {
@@ -5497,18 +5549,19 @@ class EditorViewModel(
       try {
         val hits = withContext(Dispatchers.IO) {
           val out = mutableListOf<InNoteSearchHit>()
-          fun match(index: Int, source: String, text: String) {
+          fun match(index: Int, source: String, text: String, fields: List<String> = listOf(text)) {
             val snippet = matchingExcerpt(text, clean) ?: return
-            out.add(InNoteSearchHit(index, source, snippet))
+            out.add(InNoteSearchHit(index, source, snippet, source in listOf("テキスト","付箋","表") && fields.any { it.contains(clean, true) },
+              fields.any { it.contains(clean) }))
           }
           state.pages.forEachIndexed { idx, p ->
             ensureActive()
             val objs = if (idx == state.currentPageIndex) state.pageObjects
               else state.stripPageObjects[p.id] ?: repository.loadPageObjects(notebookId, p.id)
             objs.textBoxes.forEach { match(idx, "テキスト", it.text) }
-            objs.stickyNotes.forEach { match(idx, "付箋", it.title + " " + it.body) }
+            objs.stickyNotes.forEach { match(idx, "付箋", it.title + " " + it.body, listOf(it.title, it.body)) }
             objs.tables.forEach { table ->
-              table.cells.firstOrNull { it.contains(clean, ignoreCase = true) }?.let { match(idx, "表", it) }
+              table.cells.forEach { match(idx, "表", it) }
             }
             objs.pdfHighlights.forEach { match(idx, "PDFのハイライト", it.extractedText) }
             objs.comments.forEach { match(idx, "コメント", it.body) }
@@ -5849,14 +5902,15 @@ class EditorViewModel(
 
   // --- Export ---
 
-  fun exportCurrentPagePng(outputStream: OutputStream, includeBg: Boolean, includeTapes: Boolean, onDone: (Boolean) -> Unit) {
+  fun exportCurrentPagePng(outputStream: OutputStream, includeBg: Boolean, includeTapes: Boolean, pageId: String? = null, onDone: (Boolean) -> Unit) {
     val state = _uiState.value
     val meta = state.meta ?: run {
       _uiState.update { it.copy(statusMessage = "PNGの書き出しに失敗しました") }
       onDone(false)
       return
     }
-    val page = state.currentPage ?: run {
+    val page = (if (pageId == null) state.currentPage else state.pages.find { it.id == pageId }) ?: run {
+      outputStream.close()
       _uiState.update { it.copy(statusMessage = "PNGの書き出しに失敗しました") }
       onDone(false)
       return
@@ -5883,7 +5937,14 @@ class EditorViewModel(
     options: PdfExportOptions,
     onDone: (Boolean) -> Unit,
   ) {
-    val doc = snapshotCurrentDocument() ?: run {
+    val doc = snapshotCurrentDocument()?.let { all ->
+      if (options.pageSelection.isEmpty()) all else {
+        val chosen = all.pages.filter { it.id in options.pageSelection }
+        if (chosen.size != options.pageSelection.size) null else
+          all.copy(pages = chosen, meta = all.meta.copy(pageIds = chosen.map { it.id }))
+      }
+    } ?: run {
+      outputStream.close()
       _uiState.update { it.copy(statusMessage = "PDFの書き出しに失敗しました") }
       onDone(false)
       return
@@ -8883,8 +8944,23 @@ class EditorViewModel(
     viewModelScope.launch {
       persistDocument()
       if (!drainInkForSnapshot()) return@launch
-      SnapshotHistoryManager.createSnapshot(repository.getNotebookDir(notebookId), reason = "手動保存")
-        .onSuccess {
+      repository.captureVersion(notebookId)
+        .onSuccess { version ->
+          val state = _uiState.value
+          val page = state.pages.firstOrNull()
+          val meta = state.meta
+          if (page != null && meta != null && maxOf(page.totalWidthDp, page.totalHeightDp) <= 3000f) {
+            withContext(Dispatchers.IO) {
+              try {
+                val bmp = PdfHelper.renderPageToBitmap(repository, notebookId, meta, page,
+                  256f / maxOf(page.totalWidthDp, page.totalHeightDp))
+                val root = SnapshotHistoryManager.snapshotsDir(repository.getNotebookDir(notebookId))
+                java.io.File(root, "${version.id}/preview.png").outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+              } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+              catch (_: Exception) { /* The version is valid without a preview. */ }
+              catch (_: OutOfMemoryError) { /* Skip optional preview. */ }
+            }
+          }
           refreshSnapshots()
           reportStatus("スナップショットを保存しました")
         }
@@ -8895,13 +8971,15 @@ class EditorViewModel(
   fun restoreSnapshot(snapshotId: String) {
     viewModelScope.launch {
       if (!drainInkForSnapshot()) return@launch
-      SnapshotHistoryManager.restoreSnapshotInPlace(repository.getNotebookDir(notebookId), snapshotId)
+      repository.restoreVersion(notebookId, snapshotId)
         .onSuccess {
           val doc = repository.loadNotebookDocument(notebookId)
           if (doc != null) {
             val safeIdx = _uiState.value.currentPageIndex.coerceIn(0, (doc.pages.size - 1).coerceAtLeast(0))
-            _uiState.update { it.copy(meta = doc.meta, pages = doc.pages, bookmarks = doc.bookmarks, currentPageIndex = safeIdx, documentBlocks = doc.documentBlocks) }
-            selectPage(safeIdx)
+            _uiState.update { it.copy(meta = doc.meta, pages = doc.pages, deletedPages = doc.deletedPages,
+              bookmarks = doc.bookmarks, currentPageIndex = safeIdx, documentBlocks = doc.documentBlocks,
+              stripPageObjects = emptyMap()) }
+            selectPage(safeIdx, forceReload = true)
           }
           refreshSnapshots()
           reportStatus("スナップショット時点へ復元しました")

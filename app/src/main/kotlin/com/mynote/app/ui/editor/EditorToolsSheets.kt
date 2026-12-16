@@ -550,7 +550,17 @@ fun InsertAndPageToolsSheet(
         .padding(horizontal = 20.dp, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+      val recent = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("insert_actions", 0)
+      val actions = linkedMapOf("テキスト" to onAddTextBox, "付箋" to onAddStickyNote,
+        "PDF" to onInsertExternalPdf, "画像ページ" to onInsertExternalImage)
+      val last = recent.getString("last", "").orEmpty()
+      fun insert(label: String) {
+        recent.edit().putString("last", label).apply()
+        actions[label]?.invoke()
+      }
       Text("挿入・学習・ページ余白ツール", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      if (last in actions) TextButton({ onDismiss(); insert(last) }) { Text("前回の挿入　$last") }
+      Text("文字と資料を追加", style = MaterialTheme.typography.labelLarge)
 
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -559,7 +569,7 @@ fun InsertAndPageToolsSheet(
         FilledTonalButton(
           onClick = {
             onDismiss()
-            onAddTextBox()
+            insert("テキスト")
           },
           modifier = Modifier.weight(1f),
         ) {
@@ -570,7 +580,7 @@ fun InsertAndPageToolsSheet(
         FilledTonalButton(
           onClick = {
             onDismiss()
-            onAddStickyNote()
+            insert("付箋")
           },
           modifier = Modifier.weight(1f),
         ) {
@@ -587,7 +597,7 @@ fun InsertAndPageToolsSheet(
         OutlinedButton(
           onClick = {
             onDismiss()
-            onInsertExternalPdf()
+            insert("PDF")
           },
           modifier = Modifier.weight(1f),
         ) {
@@ -598,7 +608,7 @@ fun InsertAndPageToolsSheet(
         OutlinedButton(
           onClick = {
             onDismiss()
-            onInsertExternalImage()
+            insert("画像ページ")
           },
           modifier = Modifier.weight(1f),
         ) {
@@ -989,7 +999,7 @@ fun AudioAndAiSheet(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                   Text(clip.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                  Text("長さ: ${formatDuration(clip.durationMs)}", style = MaterialTheme.typography.labelSmall)
+                  Text("P.${clip.pageIndex + 1} · ${java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(clip.startedAtMs))} · ${formatDuration(clip.durationMs)}", style = MaterialTheme.typography.labelSmall)
                 }
                 TextButton(
                   onClick = { onTranscribeClip(clip) },
@@ -1329,6 +1339,7 @@ fun ExportSheet(
   layers: List<LayerMeta> = emptyList(),
   canSpread: Boolean = false,
 ) {
+  var output by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
   var asSpread by remember { mutableStateOf(false) }
   var includeBg by remember { mutableStateOf(true) }
   var includeTemplateLines by remember { mutableStateOf(true) }
@@ -1361,6 +1372,20 @@ fun ExportSheet(
     ) {
       Text("書き出し ＆ バックアップ", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
+      Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("PDF","PNG","編集用PDF","バックアップ","その他").forEachIndexed { index, label ->
+          FilterChip(output == index, { output = index }, label = { Text(label) })
+        }
+      }
+      Text(listOf("全ページ • PDF送信にも下記の設定が反映されます","表示中の1ページを画像にします",
+        "外部アプリで手書き注釈を編集できます","このノートのページと手書きをまとめて保存","文書・印刷・ミラー同期")[output],
+        style = MaterialTheme.typography.bodySmall)
+      if (output == 0) {
+      Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(8.dp)) {
+        Text("出力見本　" + (if (asSpread) "▯▯ 見開き" else "▯ 単ページ") +
+          (if (includeBg) " · 背景あり" else " · 背景なし") + (if (includeTapes) " · テープあり" else " · テープなし"),
+          Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
+      }
       if (canSpread) {
         SettingSwitch("通常PDFを見開きで書き出す", asSpread) { asSpread = !asSpread }
         if (asSpread) Text("見開きの綴じ方向と表紙設定を使います。PDFの元の文字は画像になります。", style = MaterialTheme.typography.bodySmall)
@@ -1373,7 +1398,7 @@ fun ExportSheet(
       SettingSwitch("白・明色ペンを白紙印刷時に自動黒反転", autoInvertWhiteInk) { autoInvertWhiteInk = !autoInvertWhiteInk }
 
       if (layers.size > 1) {
-        Text("出力するレイヤー", style = MaterialTheme.typography.labelLarge)
+        Text("現在のページで出力するレイヤー", style = MaterialTheme.typography.labelLarge)
         layers.forEach { layer ->
           val included = layer.id !in excludedLayerIds
           Row(
@@ -1412,7 +1437,8 @@ fun ExportSheet(
         Spacer(Modifier.width(6.dp))
         Text("ベクターPDFとして保存（全ページ）")
       }
-      OutlinedButton(
+      }
+      if (output == 2) OutlinedButton(
         onClick = {
           onDismiss()
           onExportEditableInkPdf()
@@ -1421,23 +1447,13 @@ fun ExportSheet(
       ) {
         Text("外部編集可能な/Ink注釈付きPDFで保存")
       }
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        FilledTonalButton(
-          onClick = {
-            onDismiss()
-            onExportPng(includeBg, includeTapes)
-          },
-          modifier = Modifier.weight(1f),
-        ) { Text("PNG画像保存") }
-        FilledTonalButton(
-          onClick = {
-            onDismiss()
-            onExportMarkdown()
-          },
-          modifier = Modifier.weight(1f),
-        ) { Text("Markdown (.md)") }
+      if (output == 1) {
+        SettingSwitch("背景を含める", includeBg) { includeBg = !includeBg }
+        SettingSwitch("暗記テープを含める", includeTapes) { includeTapes = !includeTapes }
+        Button({ onDismiss(); onExportPng(includeBg, includeTapes) }, Modifier.fillMaxWidth()) { Text("このページをPNGで保存") }
       }
-      OutlinedButton(
+      if (output == 4) FilledTonalButton({ onDismiss(); onExportMarkdown() }, Modifier.fillMaxWidth()) { Text("Markdown (.md)") }
+      if (output == 3)       OutlinedButton(
         onClick = {
           onDismiss()
           onExportBackup()
@@ -1446,7 +1462,7 @@ fun ExportSheet(
       ) {
         Text("ノート丸ごとバックアップ (.mynote.zip)")
       }
-      OutlinedButton(
+      if (output == 4) OutlinedButton(
         onClick = {
           onDismiss()
           onPrintNotebook()
@@ -1455,10 +1471,11 @@ fun ExportSheet(
       ) {
         Text("Wi-Fi / Android ダイレクト印刷 (PrintManager)")
       }
+      if (output == 0 || output == 3) {
       HorizontalDivider()
       Text("Google Drive へ直接送信", style = MaterialTheme.typography.labelLarge)
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        FilledTonalButton(
+        if (output == 0) FilledTonalButton(
           onClick = {
             val opts = buildOptions()
             onDismiss()
@@ -1470,7 +1487,7 @@ fun ExportSheet(
           Spacer(Modifier.width(4.dp))
           Text("PDF送信")
         }
-        FilledTonalButton(
+        if (output == 3) FilledTonalButton(
           onClick = {
             onDismiss()
             onShareBackupToDrive()
@@ -1482,7 +1499,8 @@ fun ExportSheet(
           Text("バックアップ送信")
         }
       }
-      OutlinedButton(
+      }
+      if (output == 4) OutlinedButton(
         onClick = {
           onDismiss()
           onMirrorPdfToDriveNow()

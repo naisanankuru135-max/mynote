@@ -54,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -121,8 +122,10 @@ fun QuickCreateTileSheet(
   onOpenCitationAsk: () -> Unit = {},
   onOpenEmailToNote: () -> Unit = {},
   onOpenEinkCompanion: () -> Unit = {},
+  destination: String = "マイノート",
 ) {
   ActionDialog(onDismiss) {
+    Text("作成先　$destination", Modifier.padding(horizontal = 16.dp), maxLines = 1)
     ActionPanel("作成・取り込み", "PDF、録音、フォルダなど",
       listOf(
         PanelAction("ノートを作成", "方眼にすぐ書く", Icons.Default.Draw, featured = true) { onDismiss(); onQuickCanvas() },
@@ -192,7 +195,7 @@ fun StudyDashboardSheet(
       modifier = Modifier
         .fillMaxWidth()
         .verticalScroll(rememberScrollState())
-        .padding(horizontal = 20.dp, vertical = 10.dp),
+        .padding(horizontal = 20.dp, vertical = 10.dp).padding(bottom = if (embedded) 90.dp else 0.dp),
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
       if (dueCount > 0) {
@@ -224,6 +227,7 @@ fun StudyDashboardSheet(
         Text("累計音声記録: ${totalRec}分", style = MaterialTheme.typography.labelMedium)
       }
 
+      Text("直近7日　筆記 ${gridDays.takeLast(7).sumOf { it.strokeCount }}本　集中 ${gridDays.takeLast(7).sumOf { it.focusMinutes }}分")
       Text("直近12週間の学習ヒートマップ", style = MaterialTheme.typography.labelLarge)
       Surface(
         shape = RoundedCornerShape(14.dp),
@@ -233,7 +237,7 @@ fun StudyDashboardSheet(
         Canvas(
           modifier = Modifier
             .fillMaxWidth()
-            .height(126.dp)
+            .height(if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 720) 210.dp else 146.dp)
             .padding(12.dp),
         ) {
           val cols = 12
@@ -254,7 +258,7 @@ fun StudyDashboardSheet(
               score < 250 -> primary.copy(alpha = 0.80f)
               else -> primary
             }
-            val left = col * (cellSize + gap)
+            val left = (size.width - cols * cellSize - gap * (cols - 1)) / 2 + col * (cellSize + gap)
             val top = row * (cellSize + gap)
             drawRoundRect(
               color = color,
@@ -266,6 +270,14 @@ fun StudyDashboardSheet(
         }
       }
 
+      Text("左から週ごと、右下が今日。濃いほど学習量が多い日です。", style = MaterialTheme.typography.bodySmall)
+      var daily by remember { mutableStateOf(false) }
+      TextButton({ daily = !daily }) { Text(if (daily) "日別の記録を閉じる" else "日別の記録を確認") }
+      if (daily) gridDays.asReversed().forEach { day ->
+        val date = java.time.LocalDate.parse(day.dateKey)
+        Text("${date.format(java.time.format.DateTimeFormatter.ofPattern("M/d（E）", Locale.JAPAN))}　筆記 ${day.strokeCount}本　集中 ${day.focusMinutes}分　復習 ${day.tapeReviewCount}回",
+          style = MaterialTheme.typography.bodySmall)
+      }
       Spacer(Modifier.height(12.dp))
     }
   }
@@ -704,6 +716,7 @@ fun FsrsReviewDialog(
   onJumpToPage: (notebookId: String, pageIndex: Int) -> Unit,
   onDismiss: () -> Unit,
   onGradeRating: ((DueTapeItem, FsrsRating) -> Unit)? = null,
+  preview: (suspend (DueTapeItem, Boolean) -> android.graphics.Bitmap?)? = null,
 ) {
   val current = dueTapes.firstOrNull()
   var answerRevealed by remember(current?.tape?.id) { mutableStateOf(false) }
@@ -715,7 +728,17 @@ fun FsrsReviewDialog(
       if (current == null) {
         Text("本日の復習予定テープはすべて完了しました！")
       } else {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          if (preview != null) androidx.compose.runtime.key(current.pageId, current.tape.id, answerRevealed) {
+            val image by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null) {
+              try { value = preview(current, answerRevealed) }
+              catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+              catch (_: Exception) { value = null }
+              catch (_: OutOfMemoryError) { value = null }
+            }
+            image?.let { androidx.compose.foundation.Image(it.asImageBitmap(), if (answerRevealed) "解答" else "暗記テープの周辺",
+              Modifier.fillMaxWidth().height(138.dp)) }
+          }
           Text(
             "${current.notebookTitle} — P.${current.pageIndex + 1}",
             style = MaterialTheme.typography.labelLarge,
@@ -751,13 +774,12 @@ fun FsrsReviewDialog(
               }
             }
             TextButton(onClick = {
-              onDismiss()
               onJumpToPage(current.notebookId, current.pageIndex)
             }) {
               Text("ノートで開く")
             }
           }
-          if (onGradeRating != null) {
+          if (answerRevealed && onGradeRating != null) {
             FsrsFourRatingRow(
               retrievabilityFraction = FsrsScheduler.retrievability(current.tape),
               onRate = { rating -> onGradeRating(current, rating) },
@@ -767,7 +789,7 @@ fun FsrsReviewDialog(
       }
     },
     confirmButton = {
-      if (current != null && onGradeRating == null) {
+      if (current != null && answerRevealed && onGradeRating == null) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           FilledTonalButton(onClick = { onGrade(current, false) }) {
             Text("もう一度 (×)")
@@ -937,6 +959,9 @@ fun CreateDigitalDiaryDialog(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.verticalScroll(rememberScrollState()),
       ) {
+        val start = java.time.YearMonth.of(year, month)
+        val weekly = if (includeWeekly) (0 until monthCount).sumOf { (start.plusMonths(it.toLong()).lengthOfMonth() + 6) / 7 } else 0
+        Text("$start 〜 ${start.plusMonths(monthCount - 1L)}　合計${1 + monthCount + weekly}ページ")
         Text("開始年・月・期間を選ぶと年間・月間・週間ページが相互リンク付きで生成されます。", style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           FilterChip(selected = false, onClick = { year = (year - 1).coerceAtLeast(2024) }, label = { Text("${year - 1}年") })

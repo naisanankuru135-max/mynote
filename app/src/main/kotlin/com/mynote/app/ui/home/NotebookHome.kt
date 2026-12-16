@@ -1,5 +1,7 @@
 package com.mynote.app.ui.home
 
+import com.mynote.app.data.canPreview
+
 import android.content.Context
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -28,7 +30,7 @@ import kotlinx.coroutines.delay
 internal enum class ShelfTab { HOME, LIBRARY, STUDY }
 
 // Device-local, bounded history. Renaming, starring and sync must not change reading order.
-private fun history(context: Context) = context.getSharedPreferences("recent_reading", 0)
+internal fun history(context: Context) = context.getSharedPreferences("recent_reading", 0)
 
 internal fun recordRead(context: Context, id: String) {
   val prefs = history(context)
@@ -44,17 +46,7 @@ internal fun homeOrder(notes: List<NotebookMeta>, folders: List<NotebookFolder>,
   return notes.filter { it.canShowCover(parents) }.sortedWith(compareByDescending<NotebookMeta> { reads[it.id] as? Long ?: 0L }.thenByDescending { it.updatedAtMs })
 }
 
-internal fun NotebookMeta.canShowCover(parents: Map<String, NotebookFolder>): Boolean {
-  if (isLocked || deletedAtMs != null) return false
-  var next = folderId
-  var remaining = parents.size
-  while (next != null) {
-    val folder = parents[next] ?: return false
-    if (folder.isLocked || remaining-- <= 0) return false
-    next = folder.parentId
-  }
-  return true
-}
+internal fun NotebookMeta.canShowCover(parents: Map<String, NotebookFolder>) = canPreview(parents)
 
 internal fun since(ms: Long): String = when (val minutes = ms.coerceAtLeast(0L) / 60000L) {
   0L -> "たった今"
@@ -99,12 +91,13 @@ internal fun NotebookHome(
   val reads = remember(context, notes) { history(context).all }
   val ordered = remember(notes, folders, reads) { homeOrder(notes, folders, reads) }
   val latest = ordered.firstOrNull()
-  val stars = remember(ordered) { ordered.filter { it.isPinned } }
+  val stars = remember(notes, ordered) { val visible = ordered.mapTo(mutableSetOf()) { it.id }; notes.filter { it.isPinned && it.id in visible } }
+  val single = ordered.size == 1 && "続きから" in sections
   LazyColumn(Modifier.fillMaxSize().testTag("drive_shelf_grid"),
-    contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    contentPadding = PaddingValues(bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
     if (latest == null || sections.none { it != "お知らせ" }) item {
       Text(when {
-        notes.isEmpty() -> "右上の＋から最初のノートを作成するか、PDFを取り込めます。"
+        notes.isEmpty() -> "右下の＋から最初のノートを作成するか、PDFを取り込めます。"
         latest == null -> "ロックしたノートはライブラリから開けます。"
         else -> "ホームの項目は右上の設定から再表示できます。"
       }, Modifier.padding(vertical = 16.dp))
@@ -123,8 +116,8 @@ internal fun NotebookHome(
             color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(20.dp)) {
             Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-              Cover(latest, Modifier.size(52.dp, 70.dp), cover)
-              Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Cover(latest, Modifier.size(62.dp, 82.dp), cover)
+              Column(Modifier.weight(1f, fill = false).widthIn(max = 520.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                   Text(latest.title, Modifier.weight(1f).padding(end = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -139,15 +132,16 @@ internal fun NotebookHome(
                   Text("開く →", style = MaterialTheme.typography.labelLarge)
                 }
               }
+              if (single) FavoriteKey(latest, pin)
             }
           }
         }
       }
       "ピン留め" -> if (latest != null) item("favorites") {
-        ShelfRow("お気に入り", cover, stars, open, pin, favorites, true, if ("最近使ったノート" in sections) "最近使ったノートの ☆ を押すと、ここに並びます。" else "ライブラリで ☆ を押すと、ここに並びます。")
+        ShelfRow("お気に入り", cover, if (single) emptyList() else stars, open, pin, favorites, true, if (single) (if (latest.isPinned) "「続きから」のノートを登録中です。" else "「続きから」の ☆ で登録できます。") else if ("最近使ったノート" in sections) "最近使ったノートの ☆ を押すと、ここに並びます。" else "ライブラリで ☆ を押すと、ここに並びます。")
       }
       "最近使ったノート" -> if (ordered.isNotEmpty()) item("recent") {
-        ShelfRow(section, cover, ordered.take(12), open, pin, library, false, "")
+        ShelfRow(section, cover, if (single) emptyList() else ordered.take(12), open, pin, library, false, "直近の1冊は「続きから」に表示中です。")
       }
       "お知らせ" -> if (notices != null) item("notices") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { notices() } }
     }
@@ -167,37 +161,26 @@ private fun ShelfRow(title: String, cover: suspend (NotebookMeta) -> androidx.co
       Heading(title, Modifier.weight(1f).padding(vertical = 8.dp))
       if (books.isNotEmpty()) TextButton(all, Modifier.semantics { contentDescription = "${title}をすべて見る" }) { Text("すべて見る") }
     }
+    val reads = history(LocalContext.current)
     if (books.isEmpty()) {
       Text(hint, Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
     } else BoxWithConstraints(Modifier.fillMaxWidth()) {
       val columns = (maxWidth.value / 116).toInt().coerceIn(3, 7)
-      val width = ((maxWidth - 10.dp * (columns-1)) / columns).coerceIn(if (compact) 86.dp else 134.dp, 184.dp)
+      val width = ((maxWidth - 10.dp * (columns-1)) / columns).coerceIn(154.dp, 198.dp)
       LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         items(books, key = { it.id }) { note ->
-          if (compact) {
-            Surface(onClick = { open(note) }, modifier = Modifier.width(width).heightIn(min = 60.dp),
-              shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-              Row(Modifier.padding(end = 8.dp).height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
-                if (note.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) {
-                  Cover(note, Modifier.width(32.dp).height(44.dp), cover)
-                } else Spacer(Modifier.fillMaxHeight().width(6.dp).background(Color(note.coverColorHex)))
-                Text(note.title, Modifier.padding(start = 8.dp, top = 12.dp, bottom = 12.dp),
-                  style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-              }
-            }
-          } else {
+          run {
             Surface(onClick = { open(note) }, shape = RoundedCornerShape(14.dp),
               color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.width(width)) {
               Column {
-                Cover(note, Modifier.fillMaxWidth().height(96.dp), cover)
+                Cover(note, Modifier.fillMaxWidth().height(if (compact) 72.dp else 96.dp), cover)
                 Row(Modifier.fillMaxWidth().padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                  Text(note.title, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                  IconToggleButton(note.isPinned, { pin(note) }, Modifier.size(48.dp)) {
-                    Icon(if (note.isPinned) Icons.Default.Star else Icons.Default.StarBorder,
-                      note.title + if (note.isPinned) "をお気に入りから外す" else "をお気に入りに追加",
-                      Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+                  Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+                    Text(note.title, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text((if (reads.contains(note.id)) "" else "未閲覧 · ") + java.text.SimpleDateFormat("M/d HH:mm", java.util.Locale.getDefault()).format(java.util.Date(note.updatedAtMs)),
+                      style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                   }
+                  FavoriteKey(note, pin)
                 }
               }
             }
@@ -209,14 +192,25 @@ private fun ShelfRow(title: String, cover: suspend (NotebookMeta) -> androidx.co
 }
 
 @Composable
-internal fun PageCover(sample: androidx.compose.ui.graphics.ImageBitmap?, modifier: Modifier) {
+private fun FavoriteKey(note: NotebookMeta, pin: (NotebookMeta) -> Unit) {
+  IconToggleButton(note.isPinned, { pin(note) }, Modifier.size(48.dp)) {
+    Icon(if (note.isPinned) Icons.Default.Star else Icons.Default.StarBorder,
+      note.title + if (note.isPinned) "をお気に入りから外す" else "をお気に入りに追加",
+      Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+  }
+}
+
+@Composable
+internal fun PageCover(sample: androidx.compose.ui.graphics.ImageBitmap?, modifier: Modifier, locked: Boolean = false, pending: Boolean = false) {
   val colors = MaterialTheme.colorScheme
   Box(modifier.background(colors.surfaceContainerHigh), contentAlignment = Alignment.Center) {
-    if (sample != null) {
+    if (locked) Icon(Icons.Default.Lock, "保護中", Modifier.size(22.dp), tint = colors.onSurfaceVariant)
+    else if (sample != null) {
       Image(sample, null, Modifier.aspectRatio(sample.width.toFloat() / sample.height)
         .border(1.dp, colors.outlineVariant), contentScale = ContentScale.Fit)
     } else {
-      Icon(Icons.Default.Description, null, Modifier.size(22.dp), tint = colors.onSurfaceVariant)
+      if (pending) Icon(Icons.Default.Description, "読み込み中", Modifier.size(22.dp), tint = colors.onSurfaceVariant)
+      else Text("プレビューなし", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 2)
     }
   }
 }
@@ -225,10 +219,12 @@ internal fun PageCover(sample: androidx.compose.ui.graphics.ImageBitmap?, modifi
 private fun Cover(note: NotebookMeta, modifier: Modifier, preview: suspend (NotebookMeta) -> androidx.compose.ui.graphics.ImageBitmap?) {
   if (note.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) {
     key(note.id, note.updatedAtMs, note.isLocked) {
+      var pending by remember { mutableStateOf(true) }
       val sample by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null) {
         if (!note.isLocked) value = preview(note)
+        pending = false
       }
-      PageCover(sample, modifier)
+      PageCover(sample, modifier, note.isLocked, pending)
     }
     return
   }
@@ -263,7 +259,8 @@ private fun Cover(note: NotebookMeta, modifier: Modifier, preview: suspend (Note
     }
     if (!note.isLocked && note.coverStyle == CoverStyle.PHOTO) {
       key(note.id, note.updatedAtMs, note.coverStyle) {
-        val sample by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null) {
+        var pending by remember { mutableStateOf(true) }
+      val sample by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null) {
           delay(200)
           value = preview(note)
         }

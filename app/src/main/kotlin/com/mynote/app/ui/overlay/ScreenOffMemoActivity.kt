@@ -37,6 +37,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -96,11 +98,27 @@ class ScreenOffMemoActivity : ComponentActivity() {
     val repository = FileNotebookRepository.getInstance(applicationContext)
     setContent {
       MaterialTheme(colorScheme = darkColorScheme()) {
+        var failed by remember { androidx.compose.runtime.mutableStateOf(false) }
+        var saving by remember { androidx.compose.runtime.mutableStateOf(false) }
+        androidx.activity.compose.BackHandler(saving) {}
         ScreenOffMemoScreen(
-          onSaveAndClose = { paths, colorLong ->
-            saveQuickInkMemo(repository, paths, colorLong) {
-              Toast.makeText(this, "オフ画面メモを保存しました", Toast.LENGTH_SHORT).show()
-              finish()
+          saving = saving,
+          failed = failed,
+          onSaveAndClose = { paths, alternate ->
+            if (!saving) {
+              saving = true
+              activityScope.launch {
+                try {
+                  saveQuickInkMemo(repository, paths, alternate)
+                  Toast.makeText(this@ScreenOffMemoActivity, "新しいページに保存しました", Toast.LENGTH_SHORT).show()
+                  finish()
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                  throw cancel
+                } catch (_: Exception) {
+                  failed = true
+                  Toast.makeText(this@ScreenOffMemoActivity, "保存できません。メモを残しました。再試行してください", Toast.LENGTH_LONG).show()
+                } finally { saving = false }
+              }
             }
           },
           onCancel = { finish() },
@@ -109,34 +127,24 @@ class ScreenOffMemoActivity : ComponentActivity() {
     }
   }
 
-  private fun saveQuickInkMemo(
+  private suspend fun saveQuickInkMemo(
     repository: FileNotebookRepository,
     strokePaths: List<Pair<Long, List<Offset>>>,
-    @Suppress("UNUSED_PARAMETER") lastColor: Long,
-    onDone: () -> Unit,
+    alternate: Boolean,
   ) {
-    if (strokePaths.isEmpty()) {
-      onDone()
-      return
-    }
     val density = resources.displayMetrics.density.coerceAtLeast(1f)
-    activityScope.launch {
       val settings = repository.loadSettings()
       val preferredId = settings.screenOffMemoDefaultNotebookId
       val all = repository.listNotebooks()
-      val targetMeta = (preferredId.takeIf { it.isNotBlank() }?.let { pid -> all.firstOrNull { it.id == pid } })
+      val found = if (alternate) null else (preferredId.takeIf { it.isNotBlank() }?.let { pid -> all.firstOrNull { it.id == pid } })
         ?: all.firstOrNull { it.title == "オフ画面メモ" }
-        ?: repository.createNotebook(
-          title = "オフ画面メモ",
+      val targetMeta = found ?: repository.createNotebook(
+          title = if (alternate) "救出メモ ${System.currentTimeMillis()}" else "オフ画面メモ",
           mode = NotebookMode.PAGED,
           template = PaperTemplate.DARK_GRID,
           coverColorHex = 0xFF1E293BL,
         )
-      val doc = repository.loadDocument(targetMeta.id) ?: run { onDone(); return@launch }
-      val page = doc.pages.lastOrNull() ?: run { onDone(); return@launch }
-      val layerId = page.layers.firstOrNull()?.id ?: run { onDone(); return@launch }
-      val existing = repository.loadLayerStrokes(targetMeta.id, page.id, layerId)
-
+      val page = checkNotNull(repository.loadDocument(targetMeta.id)?.pages?.lastOrNull())
       val newTimed = strokePaths.mapNotNull { (argb, pts) ->
         if (pts.size < 2) return@mapNotNull null
         val brush = Brush.createWithComposeColor(
@@ -161,10 +169,14 @@ class ScreenOffMemoActivity : ComponentActivity() {
           toolTypeOverride = PenToolType.FOUNTAIN_PEN,
         )
       }
-      repository.saveLayerStrokes(targetMeta.id, page.id, layerId, existing + newTimed)
-      repository.saveDocument(doc.copy(meta = doc.meta.copy(updatedAtMs = System.currentTimeMillis())))
-      onDone()
-    }
+      val recent = getSharedPreferences("recent_actions", 0)
+      try {
+        repository.appendMemo(targetMeta.id, found == null, newTimed)
+        recent.edit().putString("オフ画面メモ", "保存済み " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date())).apply()
+      } catch (error: Exception) {
+        recent.edit().putString("オフ画面メモ", "前回の保存に失敗").apply()
+        throw error
+      }
   }
 
   override fun onDestroy() {
@@ -175,10 +187,19 @@ class ScreenOffMemoActivity : ComponentActivity() {
 
 @Composable
 private fun ScreenOffMemoScreen(
-  onSaveAndClose: (List<Pair<Long, List<Offset>>>, Long) -> Unit,
+  saving: Boolean,
+  failed: Boolean,
+  onSaveAndClose: (List<Pair<Long, List<Offset>>>, Boolean) -> Unit,
   onCancel: () -> Unit,
 ) {
   val strokes = remember { mutableStateListOf<Pair<Long, List<Offset>>>() }
+  var discard by remember { androidx.compose.runtime.mutableStateOf(false) }
+  fun exitMemo() { if (strokes.isEmpty()) onCancel() else discard = true }
+  androidx.activity.compose.BackHandler(!saving) { exitMemo() }
+  if (discard) androidx.compose.material3.AlertDialog(onDismissRequest = { discard = false },
+    title = { Text("未保存のメモを破棄しますか？") },
+    confirmButton = { OutlinedButton(onClick = onCancel) { Text("破棄して閉じる") } },
+    dismissButton = { Button(onClick = { discard = false }) { Text("編集を続ける") } })
   val activePts = remember { mutableStateListOf<Offset>() }
   var activeColor by remember { mutableLongStateOf(0xFFF8FAFC) }
   val scope = rememberCoroutineScope()
@@ -193,15 +214,9 @@ private fun ScreenOffMemoScreen(
       color = androidx.compose.ui.graphics.Color(0xFF0F172A),
       tonalElevation = 2.dp,
     ) {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 12.dp, vertical = 8.dp),
-      ) {
-        Icon(Icons.Default.Edit, contentDescription = null, tint = androidx.compose.ui.graphics.Color(0xFF38BDF8))
-        Text("オフ画面メモ", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+      Column {
+        if (failed) Button(enabled = !saving && strokes.isNotEmpty(), onClick = { onSaveAndClose(strokes.toList(), true) }) { Text("別の新規ノートに保存") }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
         listOf(0xFFF8FAFC, 0xFF38BDF8, 0xFFFDE047, 0xFFF87171).forEach { col ->
           FilledTonalIconButton(
             onClick = { activeColor = col },
@@ -210,20 +225,23 @@ private fun ScreenOffMemoScreen(
             ),
           ) {}
         }
-        Spacer(Modifier.width(4.dp))
-        OutlinedButton(onClick = { strokes.clear() }) {
-          Icon(Icons.Default.Delete, contentDescription = null)
         }
-        OutlinedButton(onClick = onCancel) {
-          Icon(Icons.Default.Close, contentDescription = null)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        OutlinedButton(enabled = !saving, onClick = { strokes.clear() }) {
+          Icon(Icons.Default.Delete, contentDescription = "すべて消す")
+        }
+        OutlinedButton(enabled = !saving, onClick = ::exitMemo) {
+          Icon(Icons.Default.Close, contentDescription = "保存せず閉じる")
         }
         Button(
-          onClick = { scope.launch { onSaveAndClose(strokes.toList(), activeColor) } },
+          enabled = !saving && strokes.isNotEmpty(),
+          onClick = { scope.launch { onSaveAndClose(strokes.toList(), false) } },
           colors = ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFF0284C7)),
         ) {
           Icon(Icons.Default.Check, contentDescription = null)
           Spacer(Modifier.width(4.dp))
-          Text("保存")
+          Text(if (saving) "保存中…" else if (failed) "再試行" else "保存")
+        }
         }
       }
     }
@@ -232,7 +250,8 @@ private fun ScreenOffMemoScreen(
       Canvas(
         modifier = Modifier
           .fillMaxSize()
-          .pointerInput(activeColor) {
+          .pointerInput(activeColor, saving) {
+            if (saving) return@pointerInput
             detectDragGestures(
               onDragStart = { start ->
                 activePts.clear()

@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -518,7 +519,11 @@ class HomeDriveShelfTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithText("すぐ書く").assertDoesNotExist()
     composeTestRule.onNodeWithText("PDF読込").assertDoesNotExist()
-    composeTestRule.onNodeWithContentDescription("作成").assertIsDisplayed().performClick()
+    val fab = composeTestRule.onNodeWithContentDescription("作成").assertIsDisplayed()
+    val bounds = fab.fetchSemanticsNode().boundsInRoot
+    val screen = composeTestRule.onRoot().fetchSemanticsNode().boundsInRoot
+    check(bounds.center.x > screen.center.x && bounds.center.y > screen.center.y)
+    fab.performClick()
     composeTestRule.onNodeWithText("方眼にすぐ書く").assertIsDisplayed().performClick()
     awaitHome { opened != null }
     val saved = runBlocking { repository.loadNotebookDocument(requireNotNull(opened)) }

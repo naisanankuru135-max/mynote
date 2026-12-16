@@ -70,6 +70,7 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WikipediaSidebarPanel(
+  pageNumber: Int = 1,
   initialQuery: String,
   onInsertCitedText: (title: String, excerpt: String, pageUrl: String) -> Unit,
   onInsertCitedImage: (bytes: ByteArray, caption: String) -> Unit,
@@ -148,6 +149,7 @@ fun WikipediaSidebarPanel(
         if (isBusy) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
         DockTools(onClose)
       }
+      Text("出典　${summary?.title ?: query}（Wikipedia） → ${pageNumber}ページ", maxLines = 2, style = MaterialTheme.typography.labelSmall)
 
       if (!reading) {
         Row(verticalAlignment = Alignment.CenterVertically) {

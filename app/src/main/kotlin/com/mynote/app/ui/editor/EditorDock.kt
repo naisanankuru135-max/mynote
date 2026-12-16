@@ -2,6 +2,8 @@ package com.mynote.app.ui.editor
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.Orientation
@@ -85,7 +87,7 @@ internal fun EditorWorkspace(
       }
       fun persist() { prefs.edit().putFloat("panel_ratio", ratio).apply() }
       BackHandler(enabled = !minimized) {
-        if (wide && expanded) expanded = false else close()
+        if (wide && expanded) expanded = false else minimize()
       }
       if (split) {
         Box(Modifier.align(Alignment.CenterEnd).padding(end = side.dp).fillMaxHeight().width(gutter)
@@ -168,8 +170,15 @@ internal fun QuickAccessPanel(bundle: SmartAccessBundle?, failed: Boolean, retry
     else {
       OutlinedTextField(search, { search = it }, label = { Text("ノート名・内容・種類で検索") },
         singleLine = true, modifier = Modifier.fillMaxWidth())
-      val filtered = remember(rows, search) { rows.filter { "${it.type} ${it.title} ${it.label}".contains(search.trim(), true) } }
-      if (filtered.isEmpty()) TextButton(onClick = { search = "" }) { Text("一致する項目がありません。すべて表示") }
+      var type by rememberSaveable { mutableStateOf("") }
+      Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        (listOf("") + rows.map { it.type }.distinct()).forEach { value ->
+          androidx.compose.material3.FilterChip(type == value, { type = value }, label = { Text(value.ifEmpty { "すべて" }) })
+        }
+      }
+      val filtered = remember(rows, search, type) { rows.filter { (type.isEmpty() || type == it.type) &&
+        "${it.type} ${it.title} ${it.label}".contains(search.trim(), true) } }
+      if (filtered.isEmpty()) TextButton(onClick = { search = ""; type = "" }) { Text("一致する項目がありません。すべて表示") }
       key(search) {
         LazyColumn(Modifier.weight(1f)) {
           items(filtered) { row ->

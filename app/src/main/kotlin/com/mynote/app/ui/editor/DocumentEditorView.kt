@@ -43,6 +43,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -76,8 +78,9 @@ fun DocumentEditorView(
   modifier: Modifier = Modifier,
   onExportMarkdown: (() -> Unit)? = null,
   onImportMarkdown: (() -> Unit)? = null,
+  documentId: String = title,
 ) {
-  val history = remember(title) { DocumentHistoryStack() }
+  val history = remember(documentId) { DocumentHistoryStack() }
   var historyEpoch by remember { mutableStateOf(0) }
 
   fun commitBlocks(nextBlocks: List<DocumentBlock>) {
@@ -179,7 +182,7 @@ fun DocumentEditorView(
             modifier = Modifier
               .fillMaxWidth()
               .clickable {
-                onUpdateBlocks(
+                commitBlocks(
                   listOf(
                     DocumentBlock(type = DocumentBlockType.HEADING_1, text = "新しいセクション"),
                     DocumentBlock(type = DocumentBlockType.PARAGRAPH, text = ""),
@@ -205,9 +208,8 @@ fun DocumentEditorView(
           onChange = { updated ->
             commitBlocks(blocks.toMutableList().apply { set(index, updated) })
           },
-          onCycleType = {
-            val all = DocumentBlockType.entries
-            val nextType = all[(all.indexOf(block.type) + 1) % all.size]
+          onInsert = { type -> commitBlocks(blocks.toMutableList().apply { add(index + 1, DocumentBlock(type = type, text = "")) }) },
+          onType = { nextType ->
             val migrated = if (nextType == DocumentBlockType.TABLE && block.tableRows.isEmpty()) {
               block.copy(
                 type = nextType,
@@ -293,7 +295,8 @@ private fun DocumentBlockRow(
   canMoveUp: Boolean,
   canMoveDown: Boolean,
   onChange: (DocumentBlock) -> Unit,
-  onCycleType: () -> Unit,
+  onType: (DocumentBlockType) -> Unit,
+  onInsert: (DocumentBlockType) -> Unit,
   onMoveUp: () -> Unit,
   onMoveDown: () -> Unit,
   onDelete: () -> Unit,
@@ -315,21 +318,20 @@ private fun DocumentBlockRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
       ) {
-        Surface(
-          color = MaterialTheme.colorScheme.secondaryContainer,
-          shape = RoundedCornerShape(6.dp),
-          modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .clickable(onClick = onCycleType),
-        ) {
-          Text(
-            block.type.displayName,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-          )
+        var menu by remember { mutableStateOf("") }
+        Box(Modifier.weight(1f)) {
+          androidx.compose.material3.TextButton({ menu = "type" }) {
+            Text(block.type.displayName + " ▾", maxLines = 1)
+          }
+          androidx.compose.material3.DropdownMenu(expanded = menu.isNotEmpty(), onDismissRequest = { menu = "" }) {
+            DocumentBlockType.entries.forEach { choice ->
+              androidx.compose.material3.DropdownMenuItem(text = {
+                Text((if (menu == "add") "下に追加　" else "") + choice.displayName)
+              }, onClick = { if (menu == "add") onInsert(choice) else onType(choice); menu = "" })
+            }
+          }
         }
-        Spacer(modifier = Modifier.weight(1f))
+        IconButton(onClick = { menu = "add" }) { Icon(Icons.Default.Add, "下に追加") }
         IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(48.dp)) {
           Icon(Icons.Default.ArrowUpward, contentDescription = "上へ", modifier = Modifier.size(16.dp))
         }
@@ -345,13 +347,13 @@ private fun DocumentBlockRow(
 
       if (block.type == DocumentBlockType.TABLE) {
         val rows = block.tableRows.ifEmpty { listOf(listOf("列1", "列2"), listOf("", "")) }
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.horizontalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
           rows.forEachIndexed { rIdx, rowCells ->
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
               rowCells.forEachIndexed { cIdx, cellText ->
                 Box(
                   modifier = Modifier
-                    .weight(1f)
+                    .width(144.dp)
                     .background(
                       if (rIdx == 0) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
                       else MaterialTheme.colorScheme.surfaceContainerLowest,

@@ -43,6 +43,20 @@ class EditorHistoryManager(private val maxHistorySize: Int = 50) {
   val canRedo: Boolean get() = historyIndex < history.size - 1
   val canRestoreLayer: Boolean get() = lastDeletedLayer != null
 
+  fun describe(delta: Int): String {
+    val a = current() ?: return ""
+    val b = history.getOrNull(historyIndex + delta) ?: return ""
+    return when {
+      a.pageMeta?.rotationDegrees != b.pageMeta?.rotationDegrees -> "ページの回転"
+      a.documentBlocks !== b.documentBlocks && a.documentBlocks != null -> "文書の編集"
+      a.layers != b.layers -> "レイヤーの編集"
+      a.pageMargin != b.pageMargin -> "ページ余白"
+      a.pageObjects !== b.pageObjects -> "ページ上の要素"
+      a.pageMeta !== b.pageMeta -> "用紙の変更"
+      else -> "手書きの編集"
+    }
+  }
+
   fun current(): PageUndoSnapshot? = history.getOrNull(historyIndex)
 
   fun attachCompanion(pageId: String, strokes: Map<String, List<TimedStroke>>) {

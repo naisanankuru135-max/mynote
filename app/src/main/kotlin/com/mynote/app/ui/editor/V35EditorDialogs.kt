@@ -36,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -109,6 +110,20 @@ fun FunctionGraphPlotterDialog(
           singleLine = true,
           modifier = Modifier.fillMaxWidth(),
         )
+        val preview by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null, exprInput, xRangeText) {
+          value = null
+          kotlinx.coroutines.delay(320)
+          val range = xRangeText.split("..").mapNotNull { it.trim().toDoubleOrNull() }
+          val expressions = exprInput.split(";").map { it.trim() }.filter { it.isNotBlank() }
+          if (exprInput.length <= 200 && expressions.size in 1..5 && range.size == 2 &&
+            range[0] < range[1] && (range[1] - range[0]).isFinite()) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+              runCatching { MathGraphHelper.renderGraphBitmap(expressions, range[0], range[1], -6.0, 6.0, 420, 260) }.getOrNull()
+            }
+          }
+        }
+        preview?.let { androidx.compose.foundation.Image(it.asImageBitmap(), "グラフの見本", Modifier.fillMaxWidth().height(142.dp)) }
+        Text("x　$xRangeText　　y　−6 〜 6", style = MaterialTheme.typography.labelSmall)
         previewError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
       }
     },
@@ -162,6 +177,7 @@ fun PdfFormAndSignatureDialog(
     title = { Text("✍ PDFフォーム入力 ＆ 電子署名", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+        Text("サインは現在のページに貼り付けます。書き込みを含む別ファイルは「書き出し」から保存します。", style = MaterialTheme.typography.bodySmall)
         Text("① 保存済み透過サインスタンプ（1タップ貼付）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         if (savedSignatures.isEmpty()) {
           Text("まだ署名スタンプがありません。下のパッドに手書きして保存できます。", style = MaterialTheme.typography.bodySmall)
@@ -262,6 +278,7 @@ fun PdfFormAndSignatureDialog(
 fun VersionHistoryDialog(
   snapshots: List<NotebookSnapshotMeta>,
   onCreateManualSnapshot: () -> Unit,
+  versionImage: (suspend (String) -> android.graphics.Bitmap?)? = null,
   onRestoreSnapshot: (String) -> Unit,
   onDeleteSnapshot: (String) -> Unit,
   onDismiss: () -> Unit,
@@ -272,8 +289,13 @@ fun VersionHistoryDialog(
   snapshots.firstOrNull { it.id == pending }?.let { snap ->
     AlertDialog(onDismissRequest = { pending = null },
       title = { Text(if (restore) "この時点に戻しますか？" else "この保存履歴を削除しますか？") },
-      text = { Text(snap.label + "　" + dateFmt.format(Date(snap.createdAtMs)) +
-        if (restore) "\n現在の内容が置き換わります。残す場合は先に保存してください。" else "\n削除した履歴は元に戻せません。") },
+      text = { Column {
+        if (versionImage != null) {
+          val image by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null, snap.id) { value = versionImage(snap.id) }
+          image?.let { androidx.compose.foundation.Image(it.asImageBitmap(), "保存時の先頭ページ", Modifier.fillMaxWidth().height(110.dp)) }
+        }
+        Text("${snap.pageCount}ページ　" + snap.label + "　" + dateFmt.format(Date(snap.createdAtMs)) +
+        if (restore) "\n現在の内容が置き換わります。残す場合は先に保存してください。" else "\n削除した履歴は元に戻せません。") } },
       confirmButton = { TextButton(onClick = {
         pending = null
         if (restore) { onRestoreSnapshot(snap.id); onDismiss() } else onDeleteSnapshot(snap.id)
@@ -334,6 +356,12 @@ fun AskNotesAndLatexDialog(
     title = { Text("🔎 Ask Your Notes ＆ 数式 LaTeX コピー", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+        var math by remember { mutableStateOf(false) }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          FilterChip(!math, { math = false }, label = { Text("全ノートに質問") })
+          FilterChip(math, { math = true }, label = { Text("数式をコピー") })
+        }
+        if (!math) {
         Text("① 全ノート横断 AI 質問（根拠ノート＆ページへ 1 タップジャンプ）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         OutlinedTextField(
           value = question,
@@ -362,8 +390,8 @@ fun AskNotesAndLatexDialog(
             }
           }
         }
-        HorizontalDivider()
-        Text("② 抽出された LaTeX 数式コード", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        } else {
+        Text("抽出された LaTeX 数式コード", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         OutlinedTextField(
           value = latexDraft,
           onValueChange = { latexDraft = it },
@@ -379,6 +407,7 @@ fun AskNotesAndLatexDialog(
           },
           modifier = Modifier.fillMaxWidth(),
         ) { Text(if (copiedToast) "コピーしました！" else "LaTeX をワンタップコピー") }
+        }
       }
     },
     confirmButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
@@ -398,6 +427,8 @@ fun InternalLinkPickerDialog(
   onJumpLink: (InternalLinkItem) -> Unit,
   onDeleteLink: (String) -> Unit,
   onDismiss: () -> Unit,
+  targetImage: (suspend (String, Int) -> android.graphics.Bitmap?)? = null,
+
 ) {
   var targetNbId by remember { mutableStateOf<String?>(null) }
   var pageNumText by remember { mutableStateOf("1") }
@@ -429,6 +460,16 @@ fun InternalLinkPickerDialog(
         OutlinedTextField(value = pageNumText, onValueChange = { pageNumText = it },
           label = { Text("ページ番号（全${total}ページ）") }, singleLine = true,
           isError = number == null || number !in 1..total, modifier = Modifier.fillMaxWidth())
+        if (targetImage != null && number != null && number in 1..total) {
+          val targetId = targetNbId ?: currentNotebookId
+          androidx.compose.runtime.key(targetId, number) {
+            val sample by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null) {
+              kotlinx.coroutines.delay(250)
+              value = targetImage(targetId, number - 1)
+            }
+            sample?.let { androidx.compose.foundation.Image(it.asImageBitmap(), "リンク先のページ", Modifier.fillMaxWidth().height(115.dp)) }
+          }
+        }
         OutlinedTextField(value = labelText, onValueChange = { labelText = it }, label = { Text("リンク表示名（任意）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Button(enabled = number != null && number in 1..total,
           onClick = {
@@ -514,6 +555,10 @@ fun CalendarSyncDialog(
           HorizontalDivider()
           Text("ノートのタスクをカレンダー予定へ登録", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
           OutlinedTextField(value = taskTitle, onValueChange = { taskTitle = it }, label = { Text("予定/締切タイトル") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+          calendars.firstOrNull { it.id == selectedCalId }?.let { calendar ->
+            val time = java.time.LocalDateTime.now().plusHours(1).format(java.time.format.DateTimeFormatter.ofPattern("M/d HH:mm"))
+            Text("予定の登録先　${calendar.displayName}　$time 頃", style = MaterialTheme.typography.bodySmall)
+          }
           FilledTonalButton(
             enabled = selectedCalId > 0L && taskTitle.isNotBlank(),
             onClick = { onPushTaskToCalendar(selectedCalId, taskTitle); taskTitle = "" },

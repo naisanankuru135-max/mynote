@@ -187,6 +187,8 @@ interface NotebookRepository {
   suspend fun checkpointInk(notebookId: String, pageId: String, layerId: String, strokes: List<TimedStroke>) =
     saveLayerStrokes(notebookId, pageId, layerId, strokes)
   suspend fun flushInk() {}
+  suspend fun captureVersion(id: String) = SnapshotHistoryManager.createSnapshot(getNotebookDir(id), reason = "手動保存")
+  suspend fun restoreVersion(id: String, version: String) = SnapshotHistoryManager.restoreSnapshotInPlace(getNotebookDir(id), version)
 
   suspend fun loadPageObjects(notebookId: String, pageId: String): PageObjects
   suspend fun savePageObjects(notebookId: String, pageId: String, objects: PageObjects)
@@ -220,6 +222,7 @@ interface NotebookRepository {
   suspend fun savePdfTextIndex(notebookId: String, pageTexts: Map<Int, String>) {}
   suspend fun loadOrBuildPdfTextIndex(notebookId: String): Map<Int, String> = emptyMap()
   suspend fun loadClipboardHistory(): List<ClipboardEntry>
+  suspend fun removeClipboardEntry(id: String) {}
   suspend fun pushClipboardEntry(text: String)
   suspend fun loadStudyStats(): List<DailyStudyMetric>
   suspend fun recordStudyActivity(
@@ -828,6 +831,32 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       }
     }
 
+  // The overlay can outlive a screen. Read the current document and append under one lock.
+  internal suspend fun appendMemo(id: String, fresh: Boolean, strokes: List<TimedStroke>) {
+    require(strokes.isNotEmpty())
+    val updated = withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        val doc = checkNotNull(readDocumentLocked(id))
+        val index = readIndexLocked()
+        check(index.any { it.id == id && it.deletedAtMs == null })
+        val last = checkNotNull(doc.pages.lastOrNull())
+        val page = if (fresh && doc.pages.size == 1) last else PageMeta(
+          widthDp = last.widthDp, heightDp = last.heightDp, backgroundColorHex = last.backgroundColorHex,
+          templateOverride = last.templateOverride)
+        val file = layerFile(id, page.id, page.layers.first().id)
+        check(!file.exists() || readJson<SerializedLayerStrokes>(file).strokes.isEmpty())
+        file.parentFile?.mkdirs()
+        layerDelta.save(file, strokes, StrokeSerialization::serialize) { write -> atomicStream(file, true, write) }
+        val pages = if (page === last) doc.pages else doc.pages + page
+        val meta = doc.meta.copy(updatedAtMs = System.currentTimeMillis(), pageIds = pages.map { it.id },
+          lastViewedPageIndex = pages.lastIndex)
+        writeDocumentLocked(doc.copy(meta = meta, pages = pages))
+        index.map { if (it.id == id) meta else it }.also { writeIndexLocked(it) }
+      }
+    }
+    publishIndex(updated)
+  }
+
   override suspend fun saveNotebookDocument(document: NotebookDocument) {
     val updatedMeta = document.meta.copy(
       updatedAtMs = System.currentTimeMillis(),
@@ -871,6 +900,27 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         container.strokes.mapNotNull { StrokeSerialization.deserialize(it) }
       } catch (_: Exception) {
         emptyList()
+      }
+    }
+  }
+
+  override suspend fun captureVersion(id: String) = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      inkTail.flush()
+      SnapshotHistoryManager.createSnapshot(getNotebookDir(id), reason = "手動保存")
+    }
+  }
+
+  override suspend fun restoreVersion(id: String, version: String) = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      inkTail.flush()
+      layerDelta.invalidateRestoredFiles()
+      SnapshotHistoryManager.restoreSnapshotInPlace(getNotebookDir(id), version).onSuccess {
+        val doc = checkNotNull(readDocumentLocked(id))
+        doc.pages.forEach { pageTextIndex.invalidate(objectsFile(id, it.id)) }
+        val changed = readIndexLocked().map { if (it.id == id) doc.meta else it }
+        writeIndexLocked(changed)
+        publishIndex(changed)
       }
     }
   }
@@ -1234,10 +1284,15 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     }
   }
 
+  private fun previewableNotebooksLocked(): List<NotebookMeta> {
+    val parents = readFoldersLocked().associateBy { it.id }
+    return readIndexLocked().filter { it.canPreview(parents) }
+  }
+
   override suspend fun loadDueFsrsTapes(nowMs: Long): List<DueTapeItem> = withContext(Dispatchers.IO) {
     val activeNotebooks = ioMutex.withLock {
       ensureRoot()
-      readIndexLocked().filter { it.deletedAtMs == null && !it.isLocked }
+      previewableNotebooksLocked()
     }
     val due = mutableListOf<DueTapeItem>()
     for (meta in activeNotebooks) {
@@ -1323,7 +1378,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     if (terms.isEmpty()) return@withContext emptySet()
     val metas = ioMutex.withLock {
       ensureRoot()
-      readIndexLocked().filter { it.deletedAtMs == null && !it.isLocked }
+      previewableNotebooksLocked()
     }
     val matches = HashSet<String>()
     for (meta in metas) {
@@ -1382,7 +1437,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     val tokens = tokenizeSearchQuery(cleanQuery)
     val active = ioMutex.withLock {
       ensureRoot()
-      readIndexLocked().filter { it.deletedAtMs == null && !it.isLocked }
+      previewableNotebooksLocked()
     }
     // Preload or lazily index cached PDF texts for active PDF notebooks before scoring
     val pdfTextsByNotebook = HashMap<String, Map<Int, String>>()
@@ -1450,6 +1505,17 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       ensureRoot()
       if (!clipboardFile.exists()) return@withLock emptyList()
       runCatching { json.decodeFromString<List<ClipboardEntry>>(clipboardFile.readText()) }.getOrDefault(emptyList())
+    }
+  }
+
+  override suspend fun removeClipboardEntry(id: String) {
+    withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        if (clipboardFile.exists()) {
+          val next = json.decodeFromString<List<ClipboardEntry>>(clipboardFile.readText()).filterNot { it.id == id }
+          atomicWrite(clipboardFile, json.encodeToString(next))
+        }
+      }
     }
   }
 
@@ -2914,7 +2980,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   override suspend fun collectSmartAccessBundle(): SmartAccessBundle = withContext(Dispatchers.IO) {
     ioMutex.withLock {
       ensureRoot()
-      val activeMetas = readIndexLocked().filter { it.deletedAtMs == null && !it.isLocked }
+      val activeMetas = previewableNotebooksLocked()
       val todos = mutableListOf<SmartTodoItem>()
       val photos = mutableListOf<SmartMediaItem>()
       val audios = mutableListOf<SmartAudioItem>()

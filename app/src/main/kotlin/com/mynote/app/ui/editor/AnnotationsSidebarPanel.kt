@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,6 +63,7 @@ private data class AnnotationRowEntry(
   val previewText: String,
   val accentColor: Color,
   val kind: AnnotationSidebarFilter,
+  val y: Float,
 )
 
 @Composable
@@ -76,6 +78,8 @@ fun AnnotationsSidebarPanel(
   onSummarizeHighlights: () -> Unit,
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
+  listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
+  locate: ((Int, Float) -> Unit)? = null,
 ) {
   var filter by remember { mutableStateOf(AnnotationSidebarFilter.ALL) }
 
@@ -107,7 +111,7 @@ fun AnnotationsSidebarPanel(
             kindLabel = hl.style.displayName,
             previewText = hl.extractedText.ifBlank { hl.translatedText }.ifBlank { "PDFハイライト" }.take(512),
             accentColor = Color(hl.colorHex),
-            kind = AnnotationSidebarFilter.HIGHLIGHTS,
+            kind = AnnotationSidebarFilter.HIGHLIGHTS, y = hl.rectTopDp,
           )
         }
         objs.stickyNotes.forEach { sn ->
@@ -116,7 +120,7 @@ fun AnnotationsSidebarPanel(
             kindLabel = "付箋",
             previewText = "${sn.title}　${sn.body}".trim(),
             accentColor = Color(sn.colorHex),
-            kind = AnnotationSidebarFilter.STICKIES,
+            kind = AnnotationSidebarFilter.STICKIES, y = sn.y,
           )
         }
         objs.tapes.forEach { tp ->
@@ -125,16 +129,16 @@ fun AnnotationsSidebarPanel(
             kindLabel = if (tp.isRevealed) "テープ(表示)" else "テープ（非表示）",
             previewText = tp.label.ifBlank { "暗記項目" },
             accentColor = Color(tp.colorHex),
-            kind = AnnotationSidebarFilter.TAPES,
+            kind = AnnotationSidebarFilter.TAPES, y = tp.y,
           )
         }
         objs.referenceLinks.forEach { rl ->
           list += AnnotationRowEntry(
-            pageIndex = idx,
+            pageIndex = rl.sourcePageIndex,
             kindLabel = "参照リンク",
             previewText = rl.label.ifBlank { rl.excerptText },
             accentColor = Color(0xFF2563EB),
-            kind = AnnotationSidebarFilter.LINKS,
+            kind = AnnotationSidebarFilter.LINKS, y = rl.sourceWorldY,
           )
         }
       }
@@ -235,7 +239,7 @@ fun AnnotationsSidebarPanel(
         } else {
           // A page is the destination. Group matching notes so the same page appears only once.
           val byPage = remember(entries) { entries.groupBy { it.pageIndex }.toList() }
-          LazyColumn(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          LazyColumn(Modifier.fillMaxWidth().weight(1f), state = listState, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(byPage, key = { it.first }) { (index, notes) ->
               androidx.compose.material3.OutlinedButton(
                 onClick = { onJumpToPage(index); onClose() },
@@ -246,7 +250,10 @@ fun AnnotationsSidebarPanel(
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                   Text("${index + 1}ページ　${notes.size}件", style = MaterialTheme.typography.labelLarge)
                   notes.forEach { row ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(modifier = if (locate == null) Modifier else Modifier.fillMaxWidth().clickable {
+                      locate(index, row.y)
+                      onClose()
+                    }, verticalAlignment = Alignment.CenterVertically) {
                       Box(Modifier.size(6.dp, 28.dp).background(row.accentColor, RoundedCornerShape(3.dp)))
                       Spacer(Modifier.width(8.dp))
                       Text("${row.kindLabel}　${row.previewText}", style = MaterialTheme.typography.bodySmall,

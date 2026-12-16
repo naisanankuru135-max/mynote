@@ -59,6 +59,8 @@ fun WebClipperDialog(
     title = { Text("🌐 Web Clipper（記事丸ごとノート化）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val host = android.net.Uri.parse(urlInput.trim()).host
+        if (!host.isNullOrBlank()) Text("出典　$host · このURLの本文のみ（リンク先は除外）")
         Text("Webページの広告・ナビゲーションを自動除去し、読みやすいPDFノートとして取り込みます。", style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(
           value = urlInput,
@@ -70,7 +72,7 @@ fun WebClipperDialog(
       }
     },
     confirmButton = {
-      Button(enabled = urlInput.length > 8 && !isBusy, onClick = { onClipUrl(urlInput); onDismiss() }) {
+      Button(enabled = android.net.Uri.parse(urlInput.trim()).let { it.scheme in listOf("https", "http") && !it.host.isNullOrBlank() } && !isBusy, onClick = { onClipUrl(urlInput.trim()); onDismiss() }) {
         Text(if (isBusy) "抽出・PDF化中..." else "記事をノートとして保存")
       }
     },
@@ -122,6 +124,7 @@ fun AudioOverviewDialog(
             Text(nb.title, style = MaterialTheme.typography.bodySmall, maxLines = 1)
           }
         }
+        Text("要約するノート　${selectedIds.size}冊")
         Button(
           enabled = selectedIds.isNotEmpty() && !isBusy,
           onClick = { onGenerateOverview(selectedIds.toSet()) },
@@ -178,6 +181,7 @@ fun AudioOverviewDialog(
  */
 @Composable
 fun WearVoiceSyncDialog(
+  retry: (() -> Unit)? = null,
   autoSyncEnabled: Boolean,
   onToggleAutoSync: (Boolean) -> Unit,
   onImportWatchAudioFile: () -> Unit,
@@ -196,6 +200,9 @@ fun WearVoiceSyncDialog(
           Text("コンパニオン受信の自動ノート保存", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
           Switch(checked = autoSyncEnabled, onCheckedChange = onToggleAutoSync)
         }
+        val last = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("recent_actions", 0).getLong("watch", 0)
+        Text(if (last == 0L) "音声ファイルの取込履歴なし" else "最終取込　" + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(last)))
+        if (retry != null) TextButton({ retry(); onDismiss() }) { Text("前回のファイルを再試行") }
         Text("Wear 端末の録音音声を取り込むと、日付見出し＋AI文字起こし付きで『Wear 音声メモ』へ保存されます。", style = MaterialTheme.typography.bodySmall)
         Button(onClick = { onImportWatchAudioFile(); onDismiss() }, modifier = Modifier.fillMaxWidth()) {
           Text("ウォッチ録音ファイルを手動取込")
@@ -238,6 +245,11 @@ fun ScreenOffAndOverlayControlDialog(
     title = { Text("📝 オフ画面メモ ＆ 透過フローティングミニ窓", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+        val recent = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("recent_actions", 0)
+        Text("各メモは指定ノートの新しいページに保存します。未保存の線は閉じる前に保存してください。")
+        listOf("オフ画面メモ", "フローティングメモ").forEach { key ->
+          Text("$key　" + recent.getString(key, "保存履歴なし"), style = MaterialTheme.typography.bodySmall)
+        }
         Text("① ロック画面対応 AMOLED オフ画面メモ", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         Button(onClick = { onLaunchScreenOffMemo(); onDismiss() }, modifier = Modifier.fillMaxWidth()) {
           Text("オフ画面メモ（黒画面即起動）を開く")

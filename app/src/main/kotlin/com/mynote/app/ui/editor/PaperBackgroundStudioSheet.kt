@@ -182,7 +182,7 @@ fun PaperBackgroundStudioSheet(
           fontWeight = FontWeight.Bold,
         )
         Text(
-          "このページ専用の色・グラデ・線画デコを設定し、通常筆記中は自動でロックします",
+          "適用先　このページのみ（${effectiveTemplate.displayName}） · 背景は筆記中に固定",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

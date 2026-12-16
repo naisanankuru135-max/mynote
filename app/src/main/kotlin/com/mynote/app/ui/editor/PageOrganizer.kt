@@ -52,6 +52,10 @@ internal fun PageOverviewSheet(
   onRestoreDeletedPage: (String) -> Unit,
   bookmarks: List<ExcerptBookmark> = emptyList(),
   readOnly: Boolean = false,
+  onDuplicateMany: ((Set<String>) -> Unit)? = null,
+  onDeleteMany: ((Set<String>) -> Unit)? = null,
+  onExportMany: ((Set<String>) -> Unit)? = null,
+  onBookmark: (() -> Unit)? = null,
   thumbnail: suspend (PageMeta) -> Bitmap? = { null },
 ) {
   val grid = rememberLazyGridState(initialFirstVisibleItemIndex = currentPageIndex.coerceAtLeast(0))
@@ -60,7 +64,9 @@ internal fun PageOverviewSheet(
   var input by remember { mutableStateOf("") }
   var selecting by remember { mutableStateOf(false) }
   var selected by remember { mutableStateOf(emptySet<String>()) }
-  var deleting by remember { mutableStateOf<String?>(null) }
+  var deleting by remember { mutableStateOf<Set<String>?>(null) }
+  var locating by remember(selected, selecting) { mutableStateOf(false) }
+  var undoId by remember { mutableStateOf<String?>(null) }
   var dragging by remember { mutableStateOf<String?>(null) }
   var target by remember { mutableStateOf<String?>(null) }
   val scope = rememberCoroutineScope()
@@ -90,6 +96,13 @@ internal fun PageOverviewSheet(
           }, label = { Text(label) })
         }
       }
+      if (mode == 1 || mode == 2) Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(if (mode == 1) "しおり・目次　画像" else "しおり・目次　一覧", Modifier.weight(1f))
+        if (!readOnly && onBookmark != null) TextButton(onClick = onBookmark) { Text("現在のページに追加") }
+      }
+      if (undoId != null && deletedPages.any { it.id == undoId }) {
+        TextButton(onClick = { undoId?.let(onRestoreDeletedPage); undoId = null }) { Text("削除を元に戻す") }
+      }
       if (mode < 2) {
         val maxPage = pages.size - (selected.size - 1).coerceAtLeast(0)
         val dest = input.toIntOrNull()?.takeIf { it in 1..maxPage }
@@ -98,6 +111,7 @@ internal fun PageOverviewSheet(
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
             label = { Text(if (selecting) "移動先（1〜$maxPage）" else "ページ（1〜$maxPage）") },
             isError = input.isNotBlank() && dest == null, modifier = Modifier.weight(1f))
+          if (selecting && selected.isNotEmpty()) TextButton({ locating = !locating }) { Text(if (locating) "中止" else "画像で指定") }
           Button(enabled = dest != null && (!selecting || selected.isNotEmpty()), onClick = {
             if (dest != null) {
               if (!selecting) open(dest - 1) else {
@@ -109,7 +123,8 @@ internal fun PageOverviewSheet(
           }) { Text(if (selecting) "まとめて移動" else "開く") }
         }
         Text(when {
-          visible.isEmpty() -> "しおりはありません。挿入メニューから追加できます。"
+          visible.isEmpty() -> "しおりはありません。"
+          locating -> "挿入先のページをタップしてください。選択したページをその前に移動します。"
           selecting -> "ページを選び、移動後の先頭番号を入力します。"
           readOnly -> "読みたいページをタップしてください。"
           mode == 1 -> "しおりのあるページを表示しています。"
@@ -123,15 +138,22 @@ internal fun PageOverviewSheet(
             val chosen = page.id in selected
             val active = index == currentPageIndex
             var menu by remember { mutableStateOf(false) }
-            val image by produceState<Bitmap?>(null, page) {
+            var retry by remember { mutableIntStateOf(0) }
+            var failed by remember(page) { mutableStateOf(false) }
+            val image by produceState<Bitmap?>(null, page, retry) {
+              failed = false
               kotlinx.coroutines.delay(90)
               value = try { permits.withPermit { thumbnail(page) } }
               catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
               catch (_: Exception) { null }
+              failed = value == null
             }
             val highlighted = if (dragging != null) target == page.id else if (selecting) chosen else active
             Surface(onClick = {
-              if (!selecting) open(index)
+              if (locating && !chosen) {
+                input = (pages.take(index).count { it.id !in selected } + 1).toString()
+                locating = false
+              } else if (!selecting) open(index)
               else selected = if (chosen) selected - page.id else selected + page.id
             }, shape = RoundedCornerShape(14.dp),
               color = if (highlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -178,17 +200,27 @@ internal fun PageOverviewSheet(
                       @Composable fun item(label: String, action: () -> Unit) {
                         DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; action() })
                       }
+                      if (failed) item("プレビューを再読み込み") { retry++ }
                       if (index > 0) item("前へ移動") { onMove(setOf(page.id), index - 1) }
                       if (index < pages.lastIndex) item("後ろへ移動") { onMove(setOf(page.id), index + 1) }
                       item("複製") { onDuplicatePage(index) }
-                      if (active) item("90度回転") { onRotatePage(index) }
-                      if (pages.size > 1) item("ゴミ箱に移動") { deleting = page.id }
+                      item("90度回転") { onRotatePage(index) }
+                      if (pages.size > 1) item("ゴミ箱に移動") { deleting = setOf(page.id) }
                     }
                   }
                 }
               }
             }
           }
+        }
+        if (selecting && selected.isNotEmpty()) {
+          Row(Modifier.horizontalScroll(rememberScrollState())) {
+            if (onDuplicateMany != null) TextButton({ onDuplicateMany(selected); reset() }) { Text("複製") }
+            if (onExportMany != null) TextButton({ onExportMany(selected) }) { Text("選択をPDFに") }
+            if (onDeleteMany != null) TextButton({ deleting = selected },
+              enabled = selected.size < pages.size && selected.size <= 20) { Text("ゴミ箱に移動") }
+          }
+          if (selected.size > 20 || selected.size == pages.size) Text("削除は一度に20枚まで。1ページ以上残してください。")
         }
       } else if (mode == 2) {
         OutlinedTextField(input, { input = it }, singleLine = true, label = { Text("目次・しおりを検索") }, modifier = Modifier.fillMaxWidth())
@@ -205,22 +237,44 @@ internal fun PageOverviewSheet(
           }
         }
       } else {
+        Text("直近20枚を保持　${deletedPages.size} / 20")
         if (deletedPages.isEmpty()) Text("削除したページはありません。")
         androidx.compose.foundation.lazy.LazyColumn(Modifier.weight(1f)) {
-          items(deletedPages.size) { i ->
-            OutlinedButton(onClick = { onRestoreDeletedPage(deletedPages[i].id) }, modifier = Modifier.fillMaxWidth()) {
-              Text("削除ページ ${i + 1} を復元")
+          items(deletedPages.size, key = { deletedPages[it].id }) { i ->
+            val entry = deletedPages[deletedPages.lastIndex - i]
+            val image by produceState<Bitmap?>(null, entry) {
+              kotlinx.coroutines.delay(120)
+              try { value = permits.withPermit { thumbnail(entry) } }
+              catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+              catch (_: Exception) { value = null }
+            }
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+              Box(Modifier.size(62.dp)) { image?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize()) } }
+              Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
+                Text(entry.removedFrom?.let { "元の${it + 1}ページ" } ?: "末尾に復元")
+                entry.removedAt?.let { Text(java.text.DateFormat.getDateTimeInstance(3,3).format(java.util.Date(it)), style = MaterialTheme.typography.labelSmall) }
+              }
+              TextButton({ onRestoreDeletedPage(entry.id) }) { Text("復元") }
             }
           }
         }
       }
     }
-    deleting?.let { id ->
+    deleting?.let { ids ->
       AlertDialog(onDismissRequest = { deleting = null }, title = { Text("ページをゴミ箱に移しますか？") },
-        text = { Text("ページ一覧のゴミ箱から復元できます。") },
+        text = {
+          val displaced = deletedPages.take((deletedPages.size + ids.size - 20).coerceAtLeast(0))
+          Text("${ids.size}枚を移動します。ゴミ箱には直近20枚を保持します。" +
+            if (displaced.isEmpty()) "残り${20 - deletedPages.size - ids.size}枚です。"
+            else "古い${displaced.size}枚（" + displaced.joinToString { it.removedFrom?.let { n -> "元${n + 1}ページ" } ?: "以前の削除分" } +
+              "）は復元できなくなります。必要なら先にキャンセルして復元してください。")
+        },
         confirmButton = { TextButton(onClick = {
-          val index = pages.indexOfFirst { it.id == id }
-          if (index >= 0 && pages.size > 1) onDeletePage(index)
+          if (ids.size == 1) {
+            val index = pages.indexOfFirst { it.id in ids }
+            if (index >= 0 && pages.size > 1) { undoId = ids.first(); onDeletePage(index) }
+          } else { undoId = null; onDeleteMany?.invoke(ids) }
+          reset()
           deleting = null
         }) { Text("移動する") } }, dismissButton = { TextButton(onClick = { deleting = null }) { Text("キャンセル") } })
     }

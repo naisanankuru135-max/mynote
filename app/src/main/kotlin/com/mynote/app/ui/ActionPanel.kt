@@ -32,7 +32,7 @@ internal data class PanelAction(
 internal fun filterActions(actions: List<PanelAction>, query: String): List<PanelAction> {
   val terms = notebookSearchTerms(query)
   return actions.filter { action ->
-    val key = notebookSearchKey(listOf(action.label, action.group, action.keywords).joinToString(" "))
+    val key = notebookSearchKey(listOf(action.label, action.group, action.keywords, creationCues[action.label].orEmpty()).joinToString(" "))
     terms.all { it in key }
   }
 }
@@ -93,7 +93,10 @@ internal fun ActionPanel(title: String, hint: String, actions: List<PanelAction>
                   Row(Modifier.heightIn(min = 56.dp).padding(12.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     action.icon?.let { Icon(it, null, Modifier.size(20.dp)) }
-                    Text(action.label, style = MaterialTheme.typography.labelLarge)
+                    Column {
+                      Text(action.label, style = MaterialTheme.typography.labelLarge)
+                      creationCues[action.label]?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    }
                   }
                 }
               }

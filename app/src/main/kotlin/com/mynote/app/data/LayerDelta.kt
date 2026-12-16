@@ -30,6 +30,8 @@ internal class LayerDelta(private val json: Json) {
   data class Prefix(val count: Int, val length: Long, val checksum: Long)
 
   // A journal may only depend on an unchanged contiguous prefix in the durable file.
+  fun invalidateRestoredFiles() { files.clear() }
+
   fun <T> prefixOf(file: File, items: List<T>): Prefix? {
     val old = files[file] ?: return null
     @Suppress("UNCHECKED_CAST")

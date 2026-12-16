@@ -30,7 +30,7 @@ internal fun pageSelection(raw: String, count: Int): List<Int>? {
 }
 
 @Composable
-internal fun ExtractDialog(vm: EditorViewModel, index: Int?, dismiss: () -> Unit, save: (List<Int>) -> Unit) {
+internal fun ExtractDialog(vm: EditorViewModel, index: Int?, dismiss: () -> Unit, annotated: (() -> Unit)? = null, save: (List<Int>) -> Unit) {
   var input by rememberSaveable { mutableStateOf(((index ?: 0) + 1).toString()) }
   val count by produceState(-1, vm, index) { value = vm.sourcePageCount() }
   val pages = remember(input, count) { pageSelection(input, count) }
@@ -50,7 +50,38 @@ internal fun ExtractDialog(vm: EditorViewModel, index: Int?, dismiss: () -> Unit
       }
     },
     confirmButton = { if (count > 0) Button(enabled = pages != null, onClick = { pages?.let(save) }) { Text("保存先を選ぶ") } },
-    dismissButton = { TextButton(onClick = dismiss) { Text("閉じる") } })
+    dismissButton = { Column {
+      if (annotated != null) TextButton(onClick = annotated) { Text("書き込み付きで書き出す") }
+      TextButton(onClick = dismiss) { Text("閉じる") }
+    } })
+}
+
+internal fun polygonPoints(sides: Int): List<com.mynote.app.data.NormalizedPoint> {
+  require(sides in 3..12)
+  return List(sides) { i ->
+    val a = 2 * Math.PI * i / sides - Math.PI / 2
+    com.mynote.app.data.NormalizedPoint(.5f + .45f * kotlin.math.cos(a).toFloat(), .5f + .45f * kotlin.math.sin(a).toFloat())
+  }
+}
+
+@Composable
+internal fun PolygonPicker(close: () -> Unit, add: (List<com.mynote.app.data.NormalizedPoint>) -> Unit) {
+  var sides by rememberSaveable { mutableIntStateOf(3) }
+  val vertices = polygonPoints(sides)
+  val ink = MaterialTheme.colorScheme.primary
+  AlertDialog(onDismissRequest = close, title = { Text("多角形を挿入") },
+    text = { Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+      androidx.compose.foundation.Canvas(Modifier.size(110.dp)) {
+        (vertices + vertices.first()).zipWithNext { a,b ->
+          drawLine(ink, androidx.compose.ui.geometry.Offset(a.x * size.width, a.y * size.height),
+            androidx.compose.ui.geometry.Offset(b.x * size.width, b.y * size.height), 3.dp.toPx())
+        }
+      }
+      Text("正${sides}角形")
+      Slider(sides.toFloat(), { sides = it.toInt() }, valueRange = 3f..12f, steps = 8)
+    } },
+    confirmButton = { Button({ add(vertices) }) { Text("画面中央に挿入") } },
+    dismissButton = { TextButton(close) { Text("キャンセル") } })
 }
 
 @Composable
@@ -66,7 +97,15 @@ internal fun AlignmentDialog(state: EditorUiState, vm: EditorViewModel) {
             pair.forEach { mode ->
               val distribute = mode == ObjectAlignMode.DISTRIBUTE_H || mode == ObjectAlignMode.DISTRIBUTE_V
               FilledTonalButton(enabled = count >= (if (distribute) 3 else 2),
-                onClick = { vm.alignPageObjects(mode) }, modifier = Modifier.weight(1f)) { Text(mode.label) }
+                onClick = { vm.alignPageObjects(mode) }, modifier = Modifier.weight(1f)) { Text(when (mode) {
+                  ObjectAlignMode.LEFT -> "⇤ "
+                  ObjectAlignMode.RIGHT -> "⇥ "
+                  ObjectAlignMode.TOP -> "↑ "
+                  ObjectAlignMode.BOTTOM -> "↓ "
+                  ObjectAlignMode.DISTRIBUTE_H -> "↔ "
+                  ObjectAlignMode.DISTRIBUTE_V -> "↕ "
+                  else -> "⊕ "
+                } + mode.label) }
             }
           }
         }
@@ -79,6 +118,7 @@ internal fun DiagramDialog(dismiss: () -> Unit, clean: () -> Unit, export: () ->
   AlertDialog(onDismissRequest = dismiss, title = { Text("図解とPowerPoint") },
     text = {
       Column(Modifier.verticalScroll(rememberScrollState())) {
+        Text("例　手描きの四角と矢印 → □ → □　図形と文字は個別に編集できます。")
         Text("清書するとページの図形が変わります。「元に戻す」で取り消せます。")
         FilledTonalButton(onClick = { dismiss(); clean() }) { Text("ページの図形を清書") }
         Text("今の図形とテキストをそのまま保存します。手書きの線は先に清書してください。")

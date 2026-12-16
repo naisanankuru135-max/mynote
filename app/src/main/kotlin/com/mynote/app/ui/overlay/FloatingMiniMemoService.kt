@@ -150,7 +150,15 @@ class FloatingMiniMemoService : Service() {
     val closeBtn = Button(this).apply {
       text = "✕"
       textSize = 12f
-      setOnClickListener { stopSelf() }
+      var lastClose = -5000L
+      setOnClickListener {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (padView.exportPaths().isEmpty() || now - lastClose < 3000L) stopSelf()
+        else {
+          lastClose = now
+          Toast.makeText(this@FloatingMiniMemoService, "未保存です。破棄するにはもう一度 × を押します", Toast.LENGTH_SHORT).show()
+        }
+      }
     }
     headerBar.addView(dragTitle)
     headerBar.addView(closeBtn)
@@ -176,7 +184,13 @@ class FloatingMiniMemoService : Service() {
       textSize = 12f
       setOnClickListener { padView.clearStrokes() }
     }
+    var failed = false
+    var alternate = false
     val saveBtn = Button(this).apply {
+      isEnabled = false
+      setOnLongClickListener {
+        if (failed) { alternate = true; performClick(); true } else false
+      }
       text = "ノートへ保存"
       textSize = 12f
       layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -186,9 +200,28 @@ class FloatingMiniMemoService : Service() {
           Toast.makeText(this@FloatingMiniMemoService, "メモを書いてから保存してください", Toast.LENGTH_SHORT).show()
           return@setOnClickListener
         }
-        saveOverlayStrokes(pts, density) {
-          padView.clearStrokes()
-          Toast.makeText(this@FloatingMiniMemoService, "MyNoteへ保存しました", Toast.LENGTH_SHORT).show()
+        isEnabled = false
+        clearBtn.isEnabled = false
+        closeBtn.isEnabled = false
+        text = "保存中…"
+        serviceScope.launch {
+          try {
+            saveOverlayStrokes(pts, density, alternate)
+            failed = false
+            padView.removeSaved(pts.size)
+            Toast.makeText(this@FloatingMiniMemoService, "新しいページに保存しました", Toast.LENGTH_SHORT).show()
+          } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+          } catch (_: Exception) {
+            failed = true
+            Toast.makeText(this@FloatingMiniMemoService, "未保存です。再試行を長押しすると別の新規ノートに保存します", Toast.LENGTH_LONG).show()
+          } finally {
+            alternate = false
+            text = if (failed) "再試行" else "ノートへ保存"
+            isEnabled = padView.exportPaths().isNotEmpty()
+            clearBtn.isEnabled = true
+            closeBtn.isEnabled = true
+          }
         }
       }
     }
@@ -197,6 +230,10 @@ class FloatingMiniMemoService : Service() {
 
     container.addView(headerBar)
     container.addView(opacityBar)
+    padView.changed = { hasInk ->
+      if (closeBtn.isEnabled) saveBtn.isEnabled = hasInk
+      dragTitle.text = if (hasInk) "☰ ミニメモ・未保存" else "☰ 透過ミニメモ"
+    }
     container.addView(padView)
     container.addView(actionBar)
 
@@ -204,22 +241,13 @@ class FloatingMiniMemoService : Service() {
     wm.addView(container, params)
   }
 
-  private fun saveOverlayStrokes(
-    paths: List<List<Pair<Float, Float>>>,
-    density: Float,
-    onDone: () -> Unit,
-  ) {
-    val repo = FileNotebookRepository.getInstance(applicationContext)
-    serviceScope.launch {
+  private suspend fun saveOverlayStrokes(paths: List<List<Pair<Float, Float>>>, density: Float, alternate: Boolean) {
+      val repo = FileNotebookRepository.getInstance(applicationContext)
       val all = repo.listNotebooks()
-      val meta = (targetNotebookId.takeIf { it.isNotBlank() }?.let { id -> all.firstOrNull { it.id == id } })
+      val found = if (alternate) null else targetNotebookId.takeIf { it.isNotBlank() }?.let { id -> all.firstOrNull { it.id == id } }
         ?: all.firstOrNull { it.title == "フローティングメモ" }
-        ?: repo.createNotebook("フローティングメモ", mode = NotebookMode.PAGED, template = PaperTemplate.RULED, coverColorHex = 0xFF3949ABL)
-      val doc = repo.loadDocument(meta.id) ?: run { onDone(); return@launch }
-      val page = doc.pages.lastOrNull() ?: run { onDone(); return@launch }
-      val layerId = page.layers.firstOrNull()?.id ?: run { onDone(); return@launch }
-      val existing = repo.loadLayerStrokes(meta.id, page.id, layerId)
-
+      val meta = found ?: repo.createNotebook(if (alternate) "救出メモ ${System.currentTimeMillis()}" else "フローティングメモ", mode = NotebookMode.PAGED, template = PaperTemplate.RULED, coverColorHex = 0xFF3949ABL)
+      val page = checkNotNull(repo.loadDocument(meta.id)?.pages?.lastOrNull())
       val brush = Brush.createWithComposeColor(
         family = StockBrushes.pressurePen(),
         color = androidx.compose.ui.graphics.Color(0xFF1A1C1E),
@@ -241,10 +269,14 @@ class FloatingMiniMemoService : Service() {
         }
         TimedStroke(Stroke(brush, batch), System.currentTimeMillis(), toolTypeOverride = PenToolType.FOUNTAIN_PEN)
       }
-      repo.saveLayerStrokes(meta.id, page.id, layerId, existing + newStrokes)
-      repo.saveDocument(doc.copy(meta = doc.meta.copy(updatedAtMs = System.currentTimeMillis())))
-      onDone()
-    }
+      val recent = getSharedPreferences("recent_actions", 0)
+      try {
+        repo.appendMemo(meta.id, found == null, newStrokes)
+        recent.edit().putString("フローティングメモ", "保存済み " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date())).apply()
+      } catch (error: Exception) {
+        recent.edit().putString("フローティングメモ", "前回の保存に失敗").apply()
+        throw error
+      }
   }
 
   override fun onDestroy() {
@@ -265,8 +297,16 @@ class FloatingMiniMemoService : Service() {
       strokeJoin = Paint.Join.ROUND
     }
 
+    var changed: (Boolean) -> Unit = {}
+    fun removeSaved(count: Int) {
+      finished.subList(0, count.coerceAtMost(finished.size)).clear()
+      changed(finished.isNotEmpty())
+      invalidate()
+    }
+
     fun clearStrokes() {
       finished.clear()
+      changed(false)
       active.clear()
       invalidate()
     }
@@ -288,6 +328,7 @@ class FloatingMiniMemoService : Service() {
         }
         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
           if (active.size >= 2) finished += active.toList()
+          changed(finished.isNotEmpty())
           active.clear()
           invalidate()
           return true

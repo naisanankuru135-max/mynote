@@ -183,6 +183,7 @@ fun FloatingCalculatorOverlay(
   var expr by remember { mutableStateOf("") }
   var degMode by remember { mutableStateOf(true) }
 
+  var pasteChoice by remember { mutableStateOf(false) }
   val evalResult = remember(expr, degMode) {
     if (expr.isBlank()) null else FloatingCalculatorEvaluator.evaluate(expr, degMode)
   }
@@ -291,6 +292,16 @@ fun FloatingCalculatorOverlay(
           }
         }
 
+        if (pasteChoice) {
+          val result = evalResult?.getOrNull()?.let { FloatingCalculatorEvaluator.formatResult(it) }.orEmpty()
+          val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+          androidx.compose.material3.AlertDialog(onDismissRequest = { pasteChoice = false }, title = { Text("$expr = $result") },
+            text = { Column {
+              androidx.compose.material3.TextButton({ onInsertResult(expr, result); expr = result; pasteChoice = false }) { Text("式と答えを画面中央に貼付") }
+              androidx.compose.material3.TextButton({ onInsertResult("", result); expr = result; pasteChoice = false }) { Text("答えだけ画面中央に貼付") }
+              androidx.compose.material3.TextButton({ clip.setText(androidx.compose.ui.text.AnnotatedString(result)); pasteChoice = false }) { Text("答えをコピー") }
+            } }, confirmButton = { androidx.compose.material3.TextButton({ pasteChoice = false }) { Text("閉じる") } })
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
           FilledTonalButton(
             onClick = { expr = "" },
@@ -307,8 +318,7 @@ fun FloatingCalculatorOverlay(
               val value = evalResult?.getOrNull()
               if (value != null) {
                 val formatted = FloatingCalculatorEvaluator.formatResult(value)
-                onInsertResult(expr, formatted)
-                expr = formatted
+                pasteChoice = true
               }
             },
             enabled = evalResult?.isSuccess == true,

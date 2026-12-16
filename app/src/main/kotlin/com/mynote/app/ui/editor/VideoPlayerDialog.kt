@@ -103,6 +103,7 @@ fun VideoLectureStudyDialog(
           FilledTonalButton(enabled = !isCapturing, onClick = onPickLocalVideo) { Text("ファイル") }
         }
 
+        if (lastPosMs > 0 && source == initialVideoUri) Text("前回のメモ　%d:%02d から再開".format(lastPosMs / 60000, lastPosMs / 1000 % 60))
         val youtube = videoInput.contains("youtube.com", true) || videoInput.contains("youtu.be", true)
         when {
           videoInput.isBlank() -> Text("端末の動画を選ぶと、再生位置を記録した画像を貼り付けられます。")
@@ -155,6 +156,7 @@ fun VideoLectureStudyDialog(
               onClick = {
                 val vv = videoViewRef
                 val posMs = (vv?.currentPosition?.toLong() ?: lastPosMs).coerceAtLeast(0L)
+                vv?.pause()
                 lastPosMs = posMs
                 problem = null
                 isCapturing = true

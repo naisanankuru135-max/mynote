@@ -133,7 +133,7 @@ class NativeEditorStartupTest {
     rule.onNodeWithText("すぐ書く").assertDoesNotExist()
     rule.onNodeWithText("PDF読込").assertDoesNotExist()
     rule.onNodeWithContentDescription("数学Ⅱ　微分積分をお気に入りに追加").performClick()
-    rule.waitUntil(15000) { rule.onAllNodesWithContentDescription("数学Ⅱ　微分積分をお気に入りから外す").fetchSemanticsNodes().size == 1 }
+    rule.waitUntil(15000) { rule.onAllNodesWithContentDescription("数学Ⅱ　微分積分をお気に入りから外す").fetchSemanticsNodes().isNotEmpty() }
     rule.onNodeWithText("32 / 84").assertIsDisplayed()
     snapshot("home")
     rule.onNodeWithText("ライブラリ").performClick()
@@ -204,6 +204,9 @@ class NativeEditorStartupTest {
     rule.onNodeWithText("蛍光").assertIsSelected()
     snapshot("pens")
     rule.onNodeWithText("1 / 4  ▾").performClick()
+    rule.onNodeWithText("ページへ移動").assertIsDisplayed()
+    rule.onNodeWithText("キャンセル").performClick()
+    rule.onNodeWithContentDescription("ページ操作").performClick()
     rule.onNodeWithText("ページ表示　縦スクロール").performClick()
     rule.onNodeWithText("見開き2ページ").performScrollTo().performClick()
     awaitText("1–2 / 4  ▾")

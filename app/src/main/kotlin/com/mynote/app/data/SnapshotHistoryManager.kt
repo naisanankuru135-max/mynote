@@ -41,9 +41,10 @@ object SnapshotHistoryManager {
     notebookDir: File,
     reason: String = "自動スナップショット",
     customLabel: String? = null,
+    prune: Boolean = true,
   ): Result<NotebookSnapshotMeta> = withContext(Dispatchers.IO) {
     runCatching {
-      val docFile = File(notebookDir, "document.json")
+      val docFile = File(notebookDir, "meta.json").takeIf { it.exists() } ?: File(notebookDir, "document.json")
       require(docFile.exists()) { "ノートデータが見つかりません" }
 
       val doc = json.decodeFromString<NotebookDocument>(docFile.readText())
@@ -56,21 +57,23 @@ object SnapshotHistoryManager {
       docFile.copyTo(File(snapDir, "document.json"), overwrite = true)
 
       val layerMap = mutableMapOf<String, List<String>>()
-      doc.pages.forEach { page ->
+      (doc.pages + doc.deletedPages).distinctBy { it.id }.forEach { page ->
+        require(safePart(page.id))
         val srcPageDir = File(pagesDir, page.id)
-        if (!srcPageDir.exists()) return@forEach
+        if (!srcPageDir.exists()) { layerMap[page.id] = emptyList(); return@forEach }
         val dstPageDir = File(snapPagesDir, page.id).apply { mkdirs() }
         val copiedFiles = mutableListOf<String>()
-        srcPageDir.listFiles()?.forEach { file ->
-          if (file.isFile && (file.extension == "json" || file.extension == "strokes")) {
-            file.copyTo(File(dstPageDir, file.name), overwrite = true)
-            copiedFiles += file.name
-            if (file.name.startsWith("layer_") && file.extension == "json") {
-              runCatching {
-                val parsed = json.decodeFromString<SerializedLayerStrokes>(file.readText())
-                strokeCount += parsed.strokes.size
-              }
-            }
+        val layerDir = File(srcPageDir, "layers")
+        val files = checkNotNull(srcPageDir.listFiles()).toList() +
+          if (layerDir.isDirectory) checkNotNull(layerDir.listFiles()).toList() else emptyList()
+        for (file in files) {
+          if (!file.isFile || file.extension !in setOf("json","strokes")) continue
+          val name = file.relativeTo(srcPageDir).invariantSeparatorsPath
+          file.copyTo(File(dstPageDir, name), overwrite = true)
+          copiedFiles += name
+          if ((file.parentFile == layerDir || file.name.startsWith("layer_")) && file.extension == "json" && file.length() <= 1024 * 1024) {
+            val parsed = json.decodeFromString<SerializedLayerStrokes>(file.readText())
+            strokeCount += parsed.strokes.size
           }
         }
         layerMap[page.id] = copiedFiles
@@ -88,7 +91,7 @@ object SnapshotHistoryManager {
         reason = reason,
       )
       File(snapDir, META_FILE).writeText(json.encodeToString(SnapshotIndexPayload(meta, layerMap)))
-      pruneOldSnapshots(notebookDir)
+      if (prune) pruneOldSnapshots(notebookDir)
       meta
     }
   }
@@ -107,44 +110,70 @@ object SnapshotHistoryManager {
       ?: emptyList()
   }
 
+  private fun safePart(id: String) = id.isNotBlank() && id != "." && id != ".." && '/' !in id && '\\' !in id
+
   suspend fun restoreSnapshotInPlace(
     notebookDir: File,
     snapshotId: String,
   ): Result<NotebookSnapshotMeta> = withContext(Dispatchers.IO) {
     runCatching {
+      require(safePart(snapshotId))
       val snapDir = File(snapshotsDir(notebookDir), snapshotId)
       val snapDoc = File(snapDir, "document.json")
       val metaFile = File(snapDir, META_FILE)
       require(snapDoc.exists() && metaFile.exists()) { "スナップショットが破損または存在しません" }
-      val meta = json.decodeFromString<SnapshotIndexPayload>(metaFile.readText()).meta
-
-      // Safety snapshot of current state right before rolling back
-      createSnapshot(notebookDir, reason = "復元前の退避").getOrNull()
-
-      snapDoc.copyTo(File(notebookDir, "document.json"), overwrite = true)
-      val livePagesDir = File(notebookDir, "pages").apply { mkdirs() }
-      val snapPagesDir = File(snapDir, "pages")
-      val restoredPageIds = snapPagesDir.listFiles()?.filter { it.isDirectory }?.map { it.name }?.toSet() ?: emptySet()
-
-      // Clear old page stroke/object files for restored pages and copy back snapshot contents
-      snapPagesDir.listFiles()?.filter { it.isDirectory }?.forEach { srcPageDir ->
-        val dstPageDir = File(livePagesDir, srcPageDir.name).apply { mkdirs() }
-        dstPageDir.listFiles()?.forEach { old ->
-          if (old.isFile && (old.extension == "json" || old.extension == "strokes")) old.delete()
+      val payload = json.decodeFromString<SnapshotIndexPayload>(metaFile.readText())
+      val meta = payload.meta
+      val live = File(notebookDir, "meta.json").takeIf { it.exists() } ?: File(notebookDir, "document.json")
+      val now = json.decodeFromString<NotebookDocument>(live.readText())
+      val doc = json.decodeFromString<NotebookDocument>(snapDoc.readText())
+      require(doc.meta.id == now.meta.id && doc.pages.isNotEmpty() && meta.id == snapshotId)
+      val restored = doc.copy(meta = doc.meta.copy(isLocked = now.meta.isLocked, folderId = now.meta.folderId,
+        deletedAtMs = now.meta.deletedAtMs, updatedAtMs = System.currentTimeMillis(), pageIds = doc.pages.map { it.id }))
+      val writes = mutableListOf<Pair<File, File?>>()
+      for (page in (doc.pages + doc.deletedPages).distinctBy { it.id }) {
+        require(safePart(page.id))
+        val source = File(snapDir, "pages/${page.id}")
+        val target = File(notebookDir, "pages/${page.id}")
+        val files = payload.pageLayerFiles[page.id].orEmpty()
+        val desired = files.toMutableSet()
+        if (live.name == "meta.json") {
+          desired += "objects.json"
+          for (layer in page.layers) {
+            require(safePart(layer.id))
+            desired += "layers/${layer.id}.json"
+          }
         }
-        srcPageDir.listFiles()?.forEach { f ->
-          if (f.isFile) f.copyTo(File(dstPageDir, f.name), overwrite = true)
+        for (name in desired) {
+          require(safePart(name.removePrefix("layers/")) && (name.endsWith(".json") || name.endsWith(".strokes")))
+          val selected = if (name in files) File(source, name).also { require(it.isFile) } else null
+          writes += File(target, name) to selected
         }
       }
-      // Remove pages that didn't exist at snapshot time
-      livePagesDir.listFiles()?.filter { it.isDirectory && it.name !in restoredPageIds }?.forEach { extraDir ->
-        extraDir.deleteRecursively()
-      }
+      // Avoid pruning the requested version while making the safety copy.
+      createSnapshot(notebookDir, reason = "復元前の退避", prune = false).getOrThrow()
+      val staged = mutableListOf<Pair<File, File>>()
+      try {
+        for ((target, source) in writes) {
+          target.parentFile?.mkdirs()
+          val tmp = File.createTempFile("restore", ".tmp", target.parentFile)
+          staged += target to tmp
+          if (source != null) source.copyTo(tmp, overwrite = true)
+          else tmp.writeText(if (target.name == "objects.json") "{}" else "{\"strokes\":[]}")
+        }
+        val manifest = File.createTempFile("restore", ".tmp", notebookDir)
+        staged += live to manifest
+        manifest.writeText(json.encodeToString(restored))
+        for ((target, tmp) in staged) java.nio.file.Files.move(tmp.toPath(), target.toPath(),
+          java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+      } finally { staged.forEach { it.second.delete() } }
+      pruneOldSnapshots(notebookDir)
       meta
     }
   }
 
   suspend fun deleteSnapshot(notebookDir: File, snapshotId: String): Boolean = withContext(Dispatchers.IO) {
+    if (!safePart(snapshotId)) return@withContext false
     val dir = File(snapshotsDir(notebookDir), snapshotId)
     if (dir.exists()) dir.deleteRecursively() else false
   }

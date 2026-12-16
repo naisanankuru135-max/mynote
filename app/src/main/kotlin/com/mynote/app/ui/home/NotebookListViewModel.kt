@@ -100,6 +100,9 @@ data class NotebookListUiState(
   val allTags: List<String> = emptyList(),
   val selectedTag: String? = null,
   val sortOrder: NotebookSortOrder = NotebookSortOrder.UPDATED_DESC,
+  val pinFirst: Boolean = true,
+  val folderOnly: Boolean = false,
+  val recent: Map<String, Long>? = null,
   val isListView: Boolean = false,
   val isSelectionMode: Boolean = false,
   val selectedNotebookIds: Set<String> = emptySet(),
@@ -180,6 +183,9 @@ internal fun computeHomeShelfSnapshot(
   selectedTag: String?,
   sortOrder: NotebookSortOrder,
   contentMatchedNotebookIds: Set<String> = emptySet(),
+  pinFirst: Boolean = true,
+  folderOnly: Boolean = false,
+  recent: Map<String, Long>? = null,
 ): HomeShelfSnapshot {
   val sortedFolders = folders.distinctBy { it.id }.sortedBy { it.sortOrder }
   val validFolderIds = sortedFolders.map { it.id }.toSet()
@@ -189,9 +195,10 @@ internal fun computeHomeShelfSnapshot(
     .mapNotNull { it.parentId?.takeIf { pid -> pid in validFolderIds } }
     .groupingBy { it }
     .eachCount()
-  val allTags = active.flatMap { it.tags }.distinct().sorted()
+  val parents = sortedFolders.associateBy { it.id }
+  val allTags = active.filter { it.canShowCover(parents) }.flatMap { it.tags }.distinct().sorted()
   val effectiveTag = selectedTag?.takeIf { it in allTags }
-  val isHierarchyMode = filter == NotebookFilter.ALL && query.isBlank() && effectiveTag == null
+  val isHierarchyMode = recent == null && filter == NotebookFilter.ALL && query.isBlank() && effectiveTag == null
 
   val visibleFolders = if (!isHierarchyMode) {
     emptyList()
@@ -204,7 +211,8 @@ internal fun computeHomeShelfSnapshot(
   val source = if (filter == NotebookFilter.TRASH) trashed else active
   val terms = searchTerms(query)
   val filtered = source.distinctBy { it.id }.filter { meta ->
-    val matchesFolder = if (isHierarchyMode) {
+    if (!isHierarchyMode && filter != NotebookFilter.TRASH && !meta.canShowCover(parents)) return@filter false
+    val matchesFolder = if (isHierarchyMode || (folderOnly && effectiveFolderId != null && filter != NotebookFilter.TRASH)) {
       if (effectiveFolderId == null) {
         meta.folderId == null || meta.folderId !in validFolderIds
       } else {
@@ -230,15 +238,15 @@ internal fun computeHomeShelfSnapshot(
     }
     matchesFolder && matchesTag && matchesQuery && matchesFilter
   }.let { list ->
-    when (sortOrder) {
+    if (recent != null) homeOrder(list, sortedFolders, recent) else when (sortOrder) {
       NotebookSortOrder.UPDATED_DESC -> list.sortedWith(
-        compareByDescending<NotebookMeta> { it.isPinned }.thenByDescending { it.updatedAtMs },
+        compareByDescending<NotebookMeta> { pinFirst && it.isPinned }.thenByDescending { it.updatedAtMs },
       )
       NotebookSortOrder.CREATED_DESC -> list.sortedWith(
-        compareByDescending<NotebookMeta> { it.isPinned }.thenByDescending { it.createdAtMs },
+        compareByDescending<NotebookMeta> { pinFirst && it.isPinned }.thenByDescending { it.createdAtMs },
       )
       NotebookSortOrder.TITLE_ASC -> list.sortedWith(
-        compareByDescending<NotebookMeta> { it.isPinned }.thenBy { it.title.lowercase(Locale.getDefault()) },
+        compareByDescending<NotebookMeta> { pinFirst && it.isPinned }.thenBy { it.title.lowercase(Locale.getDefault()) },
       )
     }
   }
@@ -290,6 +298,9 @@ private data class HomeFilterState(
   val selectedFolderId: String? = null,
   val selectedTag: String? = null,
   val sortOrder: NotebookSortOrder = NotebookSortOrder.UPDATED_DESC,
+  val pinFirst: Boolean = true,
+  val folderOnly: Boolean = false,
+  val recent: Map<String, Long>? = null,
   val isListView: Boolean = false,
   val isSelectionMode: Boolean = false,
   val selectedNotebookIds: Set<String> = emptySet(),
@@ -361,10 +372,12 @@ class NotebookListViewModel(
       query = fs.query,
       selectedFolderId = fs.selectedFolderId,
       selectedTag = fs.selectedTag,
-      sortOrder = fs.sortOrder,
+      sortOrder = fs.sortOrder, pinFirst = fs.pinFirst, folderOnly = fs.folderOnly, recent = fs.recent,
       contentMatchedNotebookIds = fs.contentMatchedNotebookIds,
     )
 
+    val parents = snap.sortedFolders.associateBy { it.id }
+    val allowed = if (rs.dueFsrsTapes.isEmpty()) emptySet() else active.filter { it.canShowCover(parents) }.mapTo(hashSetOf()) { it.id }
     NotebookListUiState(
       notebooks = snap.notebooks,
       allActiveNotebooks = active,
@@ -376,7 +389,7 @@ class NotebookListViewModel(
       selectedFolderId = snap.effectiveFolderId,
       allTags = snap.allTags,
       selectedTag = snap.effectiveTag,
-      sortOrder = fs.sortOrder,
+      sortOrder = fs.sortOrder, pinFirst = fs.pinFirst, folderOnly = fs.folderOnly, recent = fs.recent,
       isListView = fs.isListView,
       isSelectionMode = fs.isSelectionMode,
       selectedNotebookIds = fs.selectedNotebookIds,
@@ -392,7 +405,7 @@ class NotebookListViewModel(
       isGeneratingCover = rs.isGeneratingCover,
       studyStats = rs.studyStats,
       customFonts = rs.customFonts,
-      dueFsrsTapes = rs.dueFsrsTapes,
+      dueFsrsTapes = rs.dueFsrsTapes.filter { it.notebookId in allowed },
       customCsvStamps = rs.customCsvStamps,
       isAskingCrossAi = rs.isAskingCrossAi,
       crossAiAnswer = rs.crossAiAnswer,
@@ -503,10 +516,37 @@ class NotebookListViewModel(
 
   private var contentSearchJob: kotlinx.coroutines.Job? = null
 
+  private var previousLibrary: HomeFilterState? = null
+  fun leaveLibrary() {
+    val current = filterState.value
+    val folder = current.selectedFolderId
+    val parents = uiState.value.folders.associateBy { it.id }
+    previousLibrary = if (folder == null || NotebookMeta(title = "", folderId = folder).canShowCover(parents))
+      current.copy(isSelectionMode = false, selectedNotebookIds = emptySet()) else null
+    resetShelfFilters()
+    selectFolder(null)
+  }
+
+  fun enterLibrary(resume: Boolean) {
+    val saved = previousLibrary
+    previousLibrary = null
+    if (resume && saved != null) {
+      filterState.value = saved
+      if (saved.query.isNotEmpty()) onSearchQueryChange(saved.query)
+    } else { resetShelfFilters(); selectFolder(null) }
+  }
+
+  fun recentOrder(reads: Map<String, Long>) {
+    filterState.update { it.copy(recent = reads) }
+  }
+
+  fun togglePinFirst() { filterState.update { it.copy(pinFirst = !it.pinFirst, recent = null) } }
+  fun toggleScope() { filterState.update { it.copy(folderOnly = !it.folderOnly) } }
+
   fun resetShelfFilters() {
     contentSearchJob?.cancel()
     filterState.update {
-      it.copy(query = "", filter = NotebookFilter.ALL, selectedTag = null,
+      it.copy(query = "", filter = NotebookFilter.ALL, selectedTag = null, recent = null, folderOnly = false,
         searching = false, contentMatchedNotebookIds = emptySet(),
         isSelectionMode = false, selectedNotebookIds = emptySet())
     }
@@ -537,7 +577,7 @@ class NotebookListViewModel(
   fun onFilterSelected(filter: NotebookFilter) {
     filterState.update {
       it.copy(
-        filter = filter,
+        filter = filter, recent = null,
         selectedTag = if (filter == NotebookFilter.TRASH) null else it.selectedTag,
         selectedFolderId = if (filter == NotebookFilter.TRASH || filter == NotebookFilter.UNFILED) null else it.selectedFolderId,
         isSelectionMode = if (filter == NotebookFilter.TRASH) false else it.isSelectionMode,
@@ -553,7 +593,7 @@ class NotebookListViewModel(
   }
 
   fun setSortOrder(order: NotebookSortOrder) {
-    filterState.update { it.copy(sortOrder = order) }
+    filterState.update { it.copy(sortOrder = order, recent = null) }
   }
 
   fun toggleListView() {
@@ -641,6 +681,10 @@ class NotebookListViewModel(
       }
       st.copy(selectedNotebookIds = next)
     }
+  }
+
+  fun keepSelected(shown: Set<String>) {
+    filterState.update { it.copy(selectedNotebookIds = it.selectedNotebookIds.intersect(shown)) }
   }
 
   fun clearSelection() {
@@ -904,29 +948,41 @@ class NotebookListViewModel(
     importPdfs(context, listOf(uri), onImported)
   }
 
-  private fun importPdfs(context: Context, uris: List<Uri>, onImported: ((String) -> Unit)?) {
+  internal val importReport = androidx.compose.runtime.mutableStateOf<List<Triple<Uri, String, Boolean>>>(emptyList())
+  private var reportFolder: String? = null
+  fun dismissReport() { importReport.value = emptyList() }
+  fun retryPdf(context: Context) {
+    val pending = importReport.value.filterNot { it.third }.map { it.first }
+    dismissReport()
+    importPdfs(context, pending, null, reportFolder)
+  }
+  private fun importPdfs(context: Context, uris: List<Uri>, onImported: ((String) -> Unit)?,
+    folder: String? = uiState.value.selectedFolderId) {
     if (uris.isEmpty()) return
     if (remoteState.value.pdfProgress != null) {
       reportStatus("PDFを読み込み中です。完了後にもう一度選択してください")
       return
     }
-    val folder = uiState.value.selectedFolderId
+    val report = mutableListOf<Triple<Uri, String, Boolean>>()
     viewModelScope.launch {
       var count = 0
       var lastId: String? = null
       try {
         uris.forEachIndexed { index, uri ->
           remoteState.update { it.copy(pdfProgress = "PDFを読み込み中　${index + 1} / ${uris.size}") }
+          var file = "PDF ${index + 1}"
           val result = try {
             val title = withContext(Dispatchers.IO) {
               resolveFileName(context, uri).substringBeforeLast('.').ifBlank { "PDFノート" }
             }
+            file = title
             repository.importPdfNotebook(context, uri, title, folderId = folder)
           } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
           } catch (_: Exception) {
             null
           }
+          report.add(Triple(uri, file, result != null))
           if (result != null) {
             count++
             lastId = result.id
@@ -936,7 +992,10 @@ class NotebookListViewModel(
         remoteState.update { it.copy(pdfProgress = null) }
       }
       if (onImported != null && lastId != null) onImported(lastId!!)
-      else reportStatus(pdfImportSummary(count, uris.size))
+      else if (onImported == null) {
+        reportFolder = folder
+        importReport.value = report
+      } else reportStatus(pdfImportSummary(count, uris.size))
     }
   }
 
@@ -1533,6 +1592,7 @@ class NotebookListViewModel(
     updated: AppSettings,
     newPlainPin: String? = null,
     clearPin: Boolean = false,
+    widgetContext: Context? = null,
   ) {
     viewModelScope.launch {
       val nextPinHash = withContext(Dispatchers.Default) {
@@ -1543,6 +1603,7 @@ class NotebookListViewModel(
         }
       }
       repository.saveSettings(updated.copy(pinHashSha256 = nextPinHash))
+      widgetContext?.let { MyNoteHomeWidgetProvider.requestUpdate(it) }
       reportStatus("設定を保存しました")
     }
   }
@@ -1555,6 +1616,28 @@ class NotebookListViewModel(
   // --- v3.0 Gallery, FSRS Review, Cross-Notebook AI ---
 
   fun getFontDir(): File = repository.getFontDir()
+
+  suspend fun reviewImage(item: DueTapeItem, reveal: Boolean): Bitmap? = withContext(Dispatchers.IO) {
+    val meta = uiState.value.allActiveNotebooks.find { it.id == item.notebookId } ?: return@withContext null
+    if (!meta.canShowCover(uiState.value.folders.associateBy { it.id })) return@withContext null
+    val page = repository.loadNotebookDocument(meta.id)?.pages?.find { it.id == item.pageId } ?: return@withContext null
+    val edge = maxOf(page.totalWidthDp, page.totalHeightDp)
+    if (edge !in 1f..9000f) return@withContext null
+    val scale = 900f / edge
+    val bitmap = com.mynote.app.data.PdfHelper.renderPageToBitmap(repository, meta.id, meta, page, scale, includeTapes = false)
+    val canvas = android.graphics.Canvas(bitmap)
+    val paint = android.graphics.Paint().apply { color = android.graphics.Color.rgb(35, 122, 114) }
+    val tape = item.tape
+    for (t in repository.loadPageObjects(meta.id, page.id).tapes + tape) {
+      if (reveal && t.id == tape.id) continue
+      canvas.drawRect(t.x * scale - 1, t.y * scale - 1, (t.x + t.widthDp) * scale + 1,
+        (t.y + t.heightDp) * scale + 1, paint)
+    }
+    val x = ((tape.x - 130) * scale).toInt().coerceIn(0, bitmap.width - 1)
+    val y = ((tape.y - 80) * scale).toInt().coerceIn(0, bitmap.height - 1)
+    Bitmap.createBitmap(bitmap, x, y, ((tape.widthDp + 260) * scale).toInt().coerceIn(1, bitmap.width - x),
+      ((tape.heightDp + 160) * scale).toInt().coerceIn(1, bitmap.height - y))
+  }
 
   fun gradeFsrsTape(item: DueTapeItem, remembered: Boolean) {
     viewModelScope.launch {
@@ -1889,14 +1972,19 @@ class NotebookListViewModel(
     val folderId = uiState.value.selectedFolderId
     viewModelScope.launch {
       remoteState.update { it.copy(isV35Busy = true) }
-      val meta = repository.importOfficeOrEpubAsNotebook(
+      val meta = try {
+        repository.importOfficeOrEpubAsNotebook(
         context = context,
         uri = uri,
         title = baseTitle,
-        extensionLower = ext,
-        folderId = folderId,
-      )
-      remoteState.update { it.copy(isV35Busy = false) }
+          extensionLower = ext,
+          folderId = folderId,
+        )
+      } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+      catch (_: Exception) {
+        reportStatus("ファイルを読み込めません。接続と保存先を確認してください")
+        return@launch
+      } finally { remoteState.update { it.copy(isV35Busy = false) } }
       if (meta != null) {
         reportStatus("「${meta.title}」を取り込みました")
         onOpenNotebook(meta.id)
@@ -1911,15 +1999,29 @@ class NotebookListViewModel(
     val fallbackTitle = fileName.substringBeforeLast('.').ifBlank { "Markdownノート" }
     val folderId = uiState.value.selectedFolderId
     viewModelScope.launch {
-      val raw = withContext(Dispatchers.IO) {
-        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
-      }
-      val (parsedTitle, blocks) = DocumentMarkdownHelper.fromMarkdown(raw)
-      val meta = repository.createNotebookFromMarkdown(
-        title = parsedTitle?.takeIf { it.isNotBlank() } ?: fallbackTitle,
-        blocks = blocks,
-        folderId = folderId,
-      )
+      val meta = try {
+        withContext(Dispatchers.IO) {
+          val raw = checkNotNull(context.contentResolver.openInputStream(uri)).bufferedReader().use { reader ->
+            buildString {
+              val buffer = CharArray(8192)
+              while (true) {
+                val n = reader.read(buffer)
+                if (n < 0) break
+                require(length.toLong() + n <= Runtime.getRuntime().maxMemory() / 32)
+                append(buffer, 0, n)
+              }
+            }
+          }
+          require(raw.isNotBlank())
+          val (parsedTitle, blocks) = DocumentMarkdownHelper.fromMarkdown(raw)
+          repository.createNotebookFromMarkdown(
+            title = parsedTitle?.takeIf { it.isNotBlank() } ?: fallbackTitle, blocks = blocks, folderId = folderId)
+        }
+      } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+      catch (_: IllegalArgumentException) {
+        reportStatus("空の文書または大きすぎる文書です。内容を確認し、長い文書は分けてください")
+        return@launch
+      } catch (_: Exception) { null }
       if (meta != null) {
         reportStatus("Markdown「${meta.title}」を取り込みました")
         onOpenNotebook(meta.id)
@@ -2025,6 +2127,7 @@ class NotebookListViewModel(
     }
   }
 
+  internal val watchRetry = androidx.compose.runtime.mutableStateOf<Uri?>(null)
   fun importWearVoiceAudioFile(context: Context, uri: Uri) {
     val settings = uiState.value.settings
     val title = resolveFileName(context, uri).substringBeforeLast('.')
@@ -2039,9 +2142,12 @@ class NotebookListViewModel(
         geminiModel = settings.geminiModel,
       ).onSuccess {
         remoteState.update { it.copy(isV35Busy = false) }
+        watchRetry.value = null
+        context.getSharedPreferences("recent_actions", 0).edit().putLong("watch", System.currentTimeMillis()).apply()
         reportStatus("ウォッチ音声メモを「Wear 音声メモ」ノートへ取り込みました")
       }.onFailure { err ->
         remoteState.update { it.copy(isV35Busy = false) }
+        watchRetry.value = uri
         reportStatus(err.message ?: "音声取込に失敗しました")
       }
     }

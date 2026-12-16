@@ -248,9 +248,9 @@ fun NotebookListScreen(
   var showScreenOffOverlayDialog by remember { mutableStateOf(false) }
   var showEmailToNoteDialog by remember { mutableStateOf(false) }
   var showEinkCompanionDialog by remember { mutableStateOf(false) }
-  var showFsrsDialog by remember { mutableStateOf(false) }
+  var showFsrsDialog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
   var showCreateFolderDialog by remember { mutableStateOf(false) }
-  var showSettingsDialog by remember { mutableStateOf(false) }
+  var showSettingsDialog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
   var showGoogleDriveSheet by remember { mutableStateOf(false) }
   var showStudyDashboard by remember { mutableStateOf(false) }
   var showBundleBuilder by remember { mutableStateOf(false) }
@@ -268,7 +268,10 @@ fun NotebookListScreen(
   var pendingPinAction by remember { mutableStateOf<PendingPinAction?>(null) }
   var pendingPermanentDeleteTarget by remember { mutableStateOf<NotebookMeta?>(null) }
   var showEmptyTrashConfirm by remember { mutableStateOf(false) }
-  var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+  var pendingCameraUri by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Uri?>(null) }
+  var reviewUri by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Uri?>(null) }
+  var importKind by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(ImportKind.PDF) }
+  fun previewImport(uri: Uri, kind: ImportKind) { reviewUri = uri; importKind = kind }
 
   LaunchedEffect(startFsrsOnLaunch) {
     if (startFsrsOnLaunch) {
@@ -282,7 +285,7 @@ fun NotebookListScreen(
     ActivityResultContracts.OpenDocument(),
   ) { uri ->
     if (uri != null) {
-      viewModel.importPdf(context, uri, onOpenNotebook)
+      previewImport(uri, ImportKind.PDF)
     }
   }
 
@@ -320,7 +323,7 @@ fun NotebookListScreen(
     val uri = pendingCameraUri
     pendingCameraUri = null
     if (ok && uri != null) {
-      viewModel.importImageAsNotebook(context, uri, onOpenNotebook)
+      previewImport(uri, ImportKind.PHOTO)
     }
   }
 
@@ -331,7 +334,7 @@ fun NotebookListScreen(
       val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
       val pdfUri = scanResult?.pdf?.uri
       if (pdfUri != null) {
-        viewModel.importPdf(context, pdfUri, onOpenNotebook)
+        previewImport(pdfUri, ImportKind.SCAN)
       } else {
         val imgUri = scanResult?.pages?.firstOrNull()?.imageUri
         if (imgUri != null) {
@@ -378,13 +381,13 @@ fun NotebookListScreen(
   val officeEpubPickerLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.OpenDocument(),
   ) { uri ->
-    if (uri != null) viewModel.importOfficeOrEpub(context, uri, onOpenNotebook)
+    if (uri != null) previewImport(uri, ImportKind.OFFICE)
   }
 
   val markdownPickerLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.OpenDocument(),
   ) { uri ->
-    if (uri != null) viewModel.importMarkdownAsNotebook(context, uri, onOpenNotebook)
+    if (uri != null) previewImport(uri, ImportKind.MARKDOWN)
   }
 
   val wearAudioPickerLauncher = rememberLauncherForActivityResult(
@@ -487,12 +490,22 @@ fun NotebookListScreen(
   var focusSearch by remember { mutableStateOf(false) }
   val searchFocus = remember { androidx.compose.ui.focus.FocusRequester() }
   val library = tab == ShelfTab.LIBRARY
-  fun navigate(next: ShelfTab) {
+  var trashInfo by remember { mutableStateOf<NotebookMeta?>(null) }
+  var reviewSelection by remember { mutableStateOf<(() -> Unit)?>(null) }
+  val libraryGrid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+  val filteredGrid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+  val hiddenCount = remember(uiState.selectedNotebookIds, uiState.notebooks) {
+    if (uiState.selectedNotebookIds.isEmpty()) 0 else
+      uiState.selectedNotebookIds.size - uiState.notebooks.count { it.id in uiState.selectedNotebookIds }
+  }
+  fun reviewOrRun(action: () -> Unit) {
+    if (hiddenCount > 0) reviewSelection = action else action()
+  }
+  fun recent() = viewModel.recentOrder(history(context).all.mapValues { it.value as? Long ?: 0L })
+  fun navigate(next: ShelfTab, resume: Boolean = true) {
     focusSearch = false
-    if (next != ShelfTab.LIBRARY || tab != ShelfTab.LIBRARY) {
-      viewModel.resetShelfFilters()
-      viewModel.selectFolder(null)
-    }
+    if (tab != next && tab == ShelfTab.LIBRARY) viewModel.leaveLibrary()
+    if (tab != next && next == ShelfTab.LIBRARY) viewModel.enterLibrary(resume)
     if (next == ShelfTab.STUDY) viewModel.refreshStatsAndFonts()
     tab = next
   }
@@ -507,6 +520,13 @@ fun NotebookListScreen(
   Scaffold(
     modifier = modifier.fillMaxSize(),
     snackbarHost = { SnackbarHost(snackbarHostState) },
+    floatingActionButtonPosition = androidx.compose.material3.FabPosition.End,
+    floatingActionButton = {
+      if (!uiState.isSelectionMode && (!library || uiState.filter != NotebookFilter.TRASH) &&
+        !uiState.isLoading && !uiState.shelfLoadFailed) {
+        CreateNoteButton { showQuickCreateSheet = true }
+      }
+    },
     topBar = {
       TopAppBar(
         title = {
@@ -538,11 +558,8 @@ fun NotebookListScreen(
         },
         actions = {
           if (!library) {
-            IconButton(onClick = { navigate(ShelfTab.LIBRARY); focusSearch = true }) { Icon(Icons.Default.Search, "検索") }
+            IconButton(onClick = { navigate(ShelfTab.LIBRARY, false); focusSearch = true }) { Icon(Icons.Default.Search, "検索") }
             IconButton(onClick = { showSettingsDialog = true }) { Icon(Icons.Default.Settings, "設定") }
-          }
-          if (!uiState.isSelectionMode && uiState.filter != NotebookFilter.TRASH && !uiState.isLoading && !uiState.shelfLoadFailed) {
-            CreateNoteButton { showQuickCreateSheet = true }
           }
           if (uiState.isSelectionMode) {
             TextButton(onClick = viewModel::clearSelection) { Text("終了") }
@@ -562,7 +579,7 @@ fun NotebookListScreen(
               }
               if (uiState.filter != NotebookFilter.TRASH) {
                 action("ホームの表示・フォルダの順序", Icons.Default.GridView) { arrange = true }
-                action("並び替え", Icons.AutoMirrored.Filled.Sort) { showSortMenu = true }
+                action("並び替え　${uiState.sortOrder.displayName}", Icons.AutoMirrored.Filled.Sort) { showSortMenu = true }
                 action(
                   if (uiState.isListView || uiState.settings.compactHomeListMode) "グリッド表示" else "リスト表示",
                   if (uiState.isListView || uiState.settings.compactHomeListMode) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
@@ -587,9 +604,13 @@ fun NotebookListScreen(
               action("無料素材ギャラリー", Icons.Default.Palette) { showAssetGallery = true }
             }
             DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+              DropdownMenuItem(text = { Text((if (uiState.pinFirst) "✓ " else "") + "お気に入りを先頭に固定") },
+                onClick = { viewModel.togglePinFirst(); showSortMenu = false })
+              DropdownMenuItem(text = { Text(if (uiState.recent != null) "✓ 最近開いた順" else "最近開いた順") },
+                onClick = { recent(); showSortMenu = false })
               NotebookSortOrder.entries.forEach { order ->
                 DropdownMenuItem(
-                  text = { Text(if (uiState.sortOrder == order) "✓ " + order.displayName else order.displayName) },
+                  text = { Text(if (uiState.sortOrder == order && uiState.recent == null) "✓ " + order.displayName else order.displayName) },
                   onClick = { showSortMenu = false; viewModel.setSortOrder(order) },
                 )
               }
@@ -599,7 +620,7 @@ fun NotebookListScreen(
       )
     },
     bottomBar = {
-      if (!uiState.isSelectionMode) ShelfNavigation(tab, uiState.dueFsrsTapes.size, ::navigate)
+      if (!uiState.isSelectionMode) ShelfNavigation(tab, uiState.dueFsrsTapes.size) { navigate(it) }
     },
   ) { innerPadding ->
     Box(
@@ -635,7 +656,7 @@ fun NotebookListScreen(
               label = { Text(if (specific) "${uiState.filter.label} ▾" else "絞り込み ▾") })
             DropdownMenu(expanded = showFilters, onDismissRequest = { showFilters = false }) {
               NotebookFilter.entries.forEach { filter ->
-                DropdownMenuItem(text = { Text(if (filter == uiState.filter) "✓ ${filter.label}" else filter.label) },
+                DropdownMenuItem(text = { Text(if (filter == uiState.filter && (filter != NotebookFilter.ALL || uiState.isHierarchyMode)) "✓ ${filter.label}" else filter.label) },
                   onClick = { showFilters = false; viewModel.onFilterSelected(filter) })
               }
             }
@@ -671,12 +692,25 @@ fun NotebookListScreen(
           }
         }
 
+        if (library && !uiState.isHierarchyMode) {
+          Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            if (activeFolder != null && uiState.filter != NotebookFilter.TRASH) {
+              TextButton(onClick = viewModel::toggleScope) {
+                Text(if (uiState.folderOnly) "このフォルダ ▾" else "全ノート ▾")
+              }
+            }
+            Text((if (uiState.recent != null) "最近開いた順　" else "") + "${uiState.notebooks.size}件" +
+              if (uiState.searching) "　本文を検索中…" else "", style = MaterialTheme.typography.labelMedium)
+            TextButton(onClick = viewModel::resetShelfFilters) { Text("条件を解除") }
+          }
+        }
         uiState.pdfProgress?.let { progress ->
           Text(progress, style = MaterialTheme.typography.bodyMedium)
           androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
         DriveHomeShelfContent(
           modifier = Modifier.weight(1f),
+          retainedGrid = if (uiState.isHierarchyMode) libraryGrid else filteredGrid,
           visibleFolders = uiState.visibleFolders,
           allFolders = uiState.folders,
           notebooks = uiState.notebooks,
@@ -691,12 +725,12 @@ fun NotebookListScreen(
           loadFailed = uiState.shelfLoadFailed,
           onRetry = viewModel::reloadShelf,
           searching = uiState.searching,
-          filtered = uiState.searchQuery.isNotBlank() || uiState.selectedTag != null ||
+          filtered = uiState.recent != null || uiState.searchQuery.isNotBlank() || uiState.selectedTag != null ||
             uiState.filter !in listOf(NotebookFilter.ALL, NotebookFilter.TRASH),
           onResetFilters = viewModel::resetShelfFilters,
           homeNotes = if (library) null else uiState.allActiveNotebooks,
-          onLibrary = { navigate(ShelfTab.LIBRARY) },
-          onFavorites = { navigate(ShelfTab.LIBRARY); viewModel.onFilterSelected(NotebookFilter.PINNED) },
+          onLibrary = { navigate(ShelfTab.LIBRARY, false); recent() },
+          onFavorites = { navigate(ShelfTab.LIBRARY, false); viewModel.onFilterSelected(NotebookFilter.PINNED) },
           sections = shelfOrder.filterNot { it in hiddenShelves },
           notices = if (uiState.isHierarchyMode && !uiState.isSelectionMode &&
             (firstVisit || uiState.dueFsrsTapes.isNotEmpty() || (uiState.showBackupWarningBanner && !dismissBackupBanner))) {
@@ -705,7 +739,7 @@ fun NotebookListScreen(
                 Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.primaryContainer) {
                   Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("最初の1ページ", style = MaterialTheme.typography.titleMedium)
-                    Text("右上の＋で方眼ノートやPDFを開けます。",
+                    Text("右下の＋で方眼ノートやPDFを開けます。",
                       style = MaterialTheme.typography.bodyMedium)
                     if (uiState.settings.stylusOnlyDrawing) Text("指で書くときは、編集画面の「＋」または「道具」から「指で描く」を選びます。",
                       style = MaterialTheme.typography.bodySmall)
@@ -797,7 +831,8 @@ fun NotebookListScreen(
           onArrangeFolders = { arrange = true },
           onReorderFolders = viewModel::reorderFolders,
           onOpenNotebookClick = { meta ->
-            if (uiState.filter != NotebookFilter.TRASH) {
+            if (uiState.filter == NotebookFilter.TRASH) trashInfo = meta
+            else {
               if (uiState.isSelectionMode) {
                 viewModel.toggleNotebookSelection(meta.id)
               } else if (meta.isLocked &&
@@ -888,13 +923,14 @@ fun NotebookListScreen(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
           ) {
             Text(
-              text = "${uiState.selectedNotebookIds.size}件",
+              text = "${uiState.selectedNotebookIds.size}件" + if (hiddenCount > 0) "（表示外 $hiddenCount 件）" else "",
+              modifier = Modifier.clickable { reviewSelection = {} },
               style = MaterialTheme.typography.titleSmall,
               fontWeight = FontWeight.Bold,
             )
             Button(
               enabled = uiState.selectedNotebookIds.isNotEmpty(),
-              onClick = { showBatchMoveDialog = true },
+              onClick = { reviewOrRun { showBatchMoveDialog = true } },
             ) {
               Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(4.dp))
@@ -902,7 +938,7 @@ fun NotebookListScreen(
             }
             OutlinedButton(
               enabled = uiState.selectedNotebookIds.isNotEmpty(),
-              onClick = { showBatchTagDialog = true },
+              onClick = { reviewOrRun { showBatchTagDialog = true } },
             ) {
               Icon(Icons.AutoMirrored.Filled.Label, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(4.dp))
@@ -910,13 +946,13 @@ fun NotebookListScreen(
             }
             OutlinedButton(
               enabled = uiState.selectedNotebookIds.isNotEmpty(),
-              onClick = { bulkPdfExportLauncher.launch("mynote_selected_pdfs.zip") },
+              onClick = { reviewOrRun { bulkPdfExportLauncher.launch("mynote_selected_pdfs.zip") } },
             ) {
               Text("PDF書出")
             }
             OutlinedButton(
               enabled = uiState.selectedNotebookIds.isNotEmpty(),
-              onClick = viewModel::bulkMoveSelectedToTrash,
+              onClick = { reviewOrRun(viewModel::bulkMoveSelectedToTrash) },
             ) {
               Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(4.dp))
@@ -929,6 +965,31 @@ fun NotebookListScreen(
         }
       }
     }
+  }
+
+  reviewSelection?.let { proceed ->
+    val shown = uiState.notebooks.mapTo(hashSetOf()) { it.id }
+    val selected = uiState.allActiveNotebooks.filter { it.id in uiState.selectedNotebookIds }
+    AlertDialog(onDismissRequest = { reviewSelection = null },
+      title = { Text("選択中 ${selected.size}件　表示外 $hiddenCount 件") },
+      text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+        selected.forEach { Text((if (it.id in shown) "" else "表示外 • ") + it.title, Modifier.padding(vertical = 4.dp)) }
+      } },
+      confirmButton = { TextButton({ reviewSelection = null; proceed() }) { Text("全件で続ける") } },
+      dismissButton = { Row {
+        if (hiddenCount > 0) TextButton({
+          viewModel.keepSelected(shown)
+          reviewSelection = null
+        }) { Text("表示中だけ残す") }
+        TextButton({ reviewSelection = null }) { Text("戻る") }
+      } })
+  }
+  trashInfo?.let { meta ->
+    val folder = meta.folderId?.let { folderMap[it]?.name } ?: "マイノート"
+    AlertDialog(onDismissRequest = { trashInfo = null }, title = { Text(meta.title) },
+      text = { Text("復元先　$folder") },
+      confirmButton = { TextButton({ viewModel.restoreFromTrash(meta.id); trashInfo = null }) { Text("復元") } },
+      dismissButton = { TextButton({ trashInfo = null }) { Text("閉じる") } })
   }
 
   if (showBatchTagDialog) {
@@ -985,8 +1046,37 @@ fun NotebookListScreen(
     )
   }
 
+  val destination = remember(uiState.selectedFolderId, uiState.folders) {
+    (listOf("マイノート") + buildFolderBreadcrumb(uiState.selectedFolderId, uiState.folders).map { it.name }).joinToString(" › ")
+  }
+  reviewUri?.let { uri ->
+    ImportReview(uri, importKind, destination, { reviewUri = null }, {
+      reviewUri = null
+      if (importKind == ImportKind.PHOTO) launchCameraCapture() else launchDocumentScanner()
+    }) {
+      reviewUri = null
+      when (importKind) {
+        ImportKind.PDF, ImportKind.SCAN -> viewModel.importPdf(context, uri, onOpenNotebook)
+        ImportKind.PHOTO -> viewModel.importImageAsNotebook(context, uri, onOpenNotebook)
+        ImportKind.OFFICE -> viewModel.importOfficeOrEpub(context, uri, onOpenNotebook)
+        ImportKind.MARKDOWN -> viewModel.importMarkdownAsNotebook(context, uri, onOpenNotebook)
+      }
+    }
+  }
+  val reports = viewModel.importReport.value
+  if (reports.isNotEmpty()) {
+    val failures = reports.filterNot { it.third }
+    AlertDialog(onDismissRequest = viewModel::dismissReport, title = { Text("PDFの取り込み結果") },
+      text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+        reports.forEach { Text((if (it.third) "完了　" else "失敗　") + it.second, Modifier.padding(vertical = 4.dp)) }
+      } },
+      confirmButton = { TextButton(viewModel::dismissReport) { Text("閉じる") } },
+      dismissButton = { if (failures.isNotEmpty()) TextButton({ viewModel.retryPdf(context) }) { Text("失敗した${failures.size}件を再試行") } })
+  }
+
   if (showQuickCreateSheet) {
     QuickCreateTileSheet(
+      destination = destination,
       onDismiss = { showQuickCreateSheet = false },
       onQuickCanvas = { viewModel.quickWrite(onOpenNotebook) },
       onQuickDocument = {
@@ -1003,7 +1093,7 @@ fun NotebookListScreen(
       onImportPdf = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
       onDocumentScan = { launchDocumentScanner() },
       onTakePhoto = { launchCameraCapture() },
-      onCreateFolder = { navigate(ShelfTab.LIBRARY); showCreateFolderDialog = true },
+      onCreateFolder = { navigate(ShelfTab.LIBRARY, false); showCreateFolderDialog = true },
       onImportMultiPdf = { multiPdfPickerLauncher.launch(arrayOf("application/pdf")) },
       onCreateDiary = { showCreateDiaryDialog = true },
       onOpenSmartViews = {
@@ -1128,6 +1218,7 @@ fun NotebookListScreen(
       onGrade = { item, remembered -> viewModel.gradeFsrsTape(item, remembered) },
       onJumpToPage = { notebookId, pageIndex -> onOpenNotebookAtPage(notebookId, pageIndex) },
       onDismiss = { showFsrsDialog = false },
+      preview = viewModel::reviewImage,
       onGradeRating = { item, rating -> viewModel.gradeFsrsTapeWithRating(item, rating) },
     )
   }
@@ -1145,7 +1236,7 @@ fun NotebookListScreen(
 
   if (showAudioOverviewDialog) {
     AudioOverviewDialog(
-      notebooks = uiState.allActiveNotebooks,
+      notebooks = uiState.allActiveNotebooks.filter { it.canShowCover(folderMap) },
       isBusy = uiState.isV35Busy,
       generatedScript = uiState.audioOverviewScript,
       generatedWavFile = uiState.audioOverviewWavFile,
@@ -1156,6 +1247,7 @@ fun NotebookListScreen(
 
   if (showWearVoiceDialog) {
     WearVoiceSyncDialog(
+      retry = viewModel.watchRetry.value?.let { uri -> { viewModel.importWearVoiceAudioFile(context, uri) } },
       autoSyncEnabled = uiState.settings.wearSyncAutoCreateNotebook,
       onToggleAutoSync = viewModel::toggleWearVoiceAutoSync,
       onImportWatchAudioFile = { wearAudioPickerLauncher.launch(arrayOf("audio/*")) },
@@ -1259,7 +1351,7 @@ fun NotebookListScreen(
 
   if (showBundleBuilder) {
     StudyBundleBuilderDialog(
-      notebooks = uiState.allActiveNotebooks,
+      notebooks = uiState.allActiveNotebooks.filter { it.canShowCover(folderMap) },
       loadDocument = viewModel::loadNotebookDocForBundle,
       onDismiss = { showBundleBuilder = false },
       onCreateBundle = { title, selections ->
@@ -1284,6 +1376,7 @@ fun NotebookListScreen(
   if (showCreateFolderDialog) {
     FolderFormDialog(
       title = "新規フォルダ作成",
+      parentPath = destination,
       initialName = "",
       initialColorHex = COVER_COLOR_PRESETS.first(),
       initialEmoji = "📁",
@@ -1429,7 +1522,7 @@ fun NotebookListScreen(
       onSaveExamCountdown = { title, dateMs -> viewModel.saveExamCountdown(context, title, dateMs) },
       onSave = { updated, newPlainPin, clearPin ->
         showSettingsDialog = false
-        viewModel.saveSettingsWithPin(updated, newPlainPin, clearPin)
+        viewModel.saveSettingsWithPin(updated, newPlainPin, clearPin, context.applicationContext)
       },
     )
   }
@@ -1561,6 +1654,7 @@ internal fun DriveHomeShelfContent(
   isListView: Boolean,
   modifier: Modifier = Modifier,
   compactHomeListMode: Boolean = false,
+  retainedGrid: androidx.compose.foundation.lazy.grid.LazyGridState? = null,
   isTrash: Boolean = false,
   isLoading: Boolean = false,
   loadFailed: Boolean = false,
@@ -1658,11 +1752,11 @@ internal fun DriveHomeShelfContent(
         )
       }
       else -> {
-        val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+        val gridState = retainedGrid ?: androidx.compose.foundation.lazy.grid.rememberLazyGridState()
         LazyVerticalGrid(
           state = gridState,
-          columns = if (useListLayout) GridCells.Fixed(1) else GridCells.Adaptive(minSize = 185.dp),
-          contentPadding = PaddingValues(bottom = if (isSelectionMode) 104.dp else 16.dp),
+          columns = if (useListLayout) GridCells.Fixed(1) else GridCells.Adaptive(minSize = if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp in 360..413) 158.dp else 185.dp),
+          contentPadding = PaddingValues(bottom = if (isSelectionMode) 104.dp else 96.dp),
           horizontalArrangement = Arrangement.spacedBy(12.dp),
           verticalArrangement = Arrangement.spacedBy(if (useListLayout) 6.dp else 12.dp),
           modifier = Modifier
@@ -2415,6 +2509,7 @@ private fun DriveStyleNotebookListRow(
   val dateLabel = remember(meta.updatedAtMs) {
     SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()).format(Date(meta.updatedAtMs))
   }
+  var loadingCover by remember(meta.id, meta.updatedAtMs, showCover, meta.isLocked) { mutableStateOf(true) }
   val coverBmp by produceState<ImageBitmap?>(
     initialValue = coverImageFile?.let { f -> UiBitmapCache.getCached("file:${f.absolutePath}:${f.lastModified()}:320") },
     coverImageFile?.absolutePath,
@@ -2426,8 +2521,10 @@ private fun DriveStyleNotebookListRow(
     meta.updatedAtMs,
   ) {
     value = null
+    if (!showCover || meta.isLocked) return@produceState
     value = coverImageFile?.let { UiBitmapCache.loadFileBitmap(it, 320) }
       ?: if (showCover && !meta.isLocked && meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) onLoadFirstPagePreview(meta)?.asImageBitmap() else null
+    loadingCover = false
   }
   val pageSummary = "${if (meta.hasPdf) "PDF" else meta.template.displayName}・${meta.pageIds.size.coerceAtLeast(1)}P・$dateLabel"
   val subtitleText = buildString {
@@ -2477,7 +2574,7 @@ private fun DriveStyleNotebookListRow(
       ) {
         val currentCoverBmp = if (meta.isLocked || !showCover) null else coverBmp
         if (meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) {
-          PageCover(currentCoverBmp, Modifier.fillMaxSize())
+          PageCover(currentCoverBmp, Modifier.fillMaxSize(), !showCover || meta.isLocked, loadingCover)
         } else if (currentCoverBmp != null) {
           Image(
             bitmap = currentCoverBmp,
@@ -2623,6 +2720,7 @@ private fun NotebookCard(
   val dateLabel = remember(meta.updatedAtMs) {
     SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()).format(Date(meta.updatedAtMs))
   }
+  var loadingCover by remember(meta.id, meta.updatedAtMs, showCover, meta.isLocked) { mutableStateOf(true) }
   val coverBmp by produceState<ImageBitmap?>(
     initialValue = coverImageFile?.let { f -> UiBitmapCache.getCached("file:${f.absolutePath}:${f.lastModified()}:320") },
     coverImageFile?.absolutePath,
@@ -2634,8 +2732,10 @@ private fun NotebookCard(
     meta.updatedAtMs,
   ) {
     value = null
+    if (!showCover || meta.isLocked) return@produceState
     value = coverImageFile?.let { UiBitmapCache.loadFileBitmap(it, 320) }
       ?: if (showCover && !meta.isLocked && meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) onLoadFirstPagePreview(meta)?.asImageBitmap() else null
+    loadingCover = false
   }
 
   ElevatedCard(
@@ -2671,7 +2771,7 @@ private fun NotebookCard(
       ) {
         val currentCoverBmp = if (meta.isLocked || !showCover) null else coverBmp
         if (meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) {
-          PageCover(currentCoverBmp, Modifier.fillMaxSize())
+          PageCover(currentCoverBmp, Modifier.fillMaxSize(), !showCover || meta.isLocked, loadingCover)
         } else if (currentCoverBmp != null) {
           Image(
             bitmap = currentCoverBmp,
@@ -2809,6 +2909,7 @@ private fun NotebookCard(
 @Composable
 private fun FolderFormDialog(
   title: String,
+  parentPath: String? = null,
   initialName: String,
   initialColorHex: Long = COVER_COLOR_PRESETS.first(),
   initialEmoji: String = "📁",
@@ -2825,6 +2926,7 @@ private fun FolderFormDialog(
     title = { Text(title) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (parentPath != null) Text("作成先　$parentPath", style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(
           value = name,
           onValueChange = { name = it },
@@ -3214,7 +3316,9 @@ private fun CreateNotebookDialog(
   var title by remember { mutableStateOf("") }
   var tagsCsv by remember { mutableStateOf("") }
   var mode by remember { mutableStateOf(NotebookMode.PAGED) }
-  var template by remember { mutableStateOf(PaperTemplate.GRID) }
+  val paperPrefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("new_paper", 0)
+  val recentPaper = remember { PaperTemplate.entries.find { it.name == paperPrefs.getString("template", "") } }
+  var template by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(recentPaper ?: PaperTemplate.GRID) }
   var paperSize by remember { mutableStateOf(PaperSize.A4) }
   var orientation by remember { mutableStateOf(PaperOrientation.PORTRAIT) }
   var paperBgColor by remember { mutableLongStateOf(PAPER_BG_COLOR_PRESETS.first()) }
@@ -3415,6 +3519,7 @@ private fun CreateNotebookDialog(
       TextButton(
         enabled = coverStyle != CoverStyle.PHOTO || coverPhotoUri != null || aiCoverBytes != null,
         onClick = {
+          paperPrefs.edit().putString("template", template.name).apply()
           onCreate(
             CreateNotebookRequest(
               title = title.trim().ifEmpty { "新しいノート" },
@@ -3470,38 +3575,50 @@ private fun AppSettingsDialog(
   var model by remember(settings) { mutableStateOf(settings.geminiModel) }
   var imageGenModel by remember(settings) { mutableStateOf(settings.imageGenModel) }
   val defaults = remember { AppSettings() }
-  var themePreset by remember(settings.themePreset) { mutableStateOf(settings.themePreset) }
-  var compact by remember(settings.compactHomeListMode) { mutableStateOf(settings.compactHomeListMode) }
+  var themePreset by androidx.compose.runtime.saveable.rememberSaveable(settings.themePreset) { mutableStateOf(settings.themePreset) }
+  var compact by androidx.compose.runtime.saveable.rememberSaveable(settings.compactHomeListMode) { mutableStateOf(settings.compactHomeListMode) }
   var accentError by remember { mutableStateOf<String?>(null) }
-  var accent by remember(settings.accentRgb) { mutableStateOf(settings.accentRgb?.let { "%06X".format(it) }.orEmpty()) }
+  var accent by androidx.compose.runtime.saveable.rememberSaveable(settings.accentRgb) { mutableStateOf(settings.accentRgb?.let { "%06X".format(it) }.orEmpty()) }
   var currentPin by remember { mutableStateOf("") }
   var newPin by remember { mutableStateOf("") }
   var clearPin by remember { mutableStateOf(false) }
   var pinError by remember { mutableStateOf<String?>(null) }
   var isSaving by remember { mutableStateOf(false) }
-  var syncDark by remember(settings.syncSmartInversionWithOs) { mutableStateOf(settings.syncSmartInversionWithOs) }
-  var stylusOnly by remember(settings.stylusOnlyDrawing) { mutableStateOf(settings.stylusOnlyDrawing) }
-  var holdToShape by remember(settings.holdToShapeEnabled) { mutableStateOf(settings.holdToShapeEnabled) }
-  var autoStraighten by remember(settings.autoStraightenHighlighter) { mutableStateOf(settings.autoStraightenHighlighter) }
-  var scratchOut by remember(settings.scratchOutToErase) { mutableStateOf(settings.scratchOutToErase) }
-  var drivePdfAutoMirror by remember(settings.drivePdfAutoMirror) { mutableStateOf(settings.drivePdfAutoMirror) }
-  var laserMs by remember(settings.laserDurationMs) { mutableFloatStateOf(settings.laserDurationMs.toFloat()) }
+  var syncDark by androidx.compose.runtime.saveable.rememberSaveable(settings.syncSmartInversionWithOs) { mutableStateOf(settings.syncSmartInversionWithOs) }
+  var stylusOnly by androidx.compose.runtime.saveable.rememberSaveable(settings.stylusOnlyDrawing) { mutableStateOf(settings.stylusOnlyDrawing) }
+  var holdToShape by androidx.compose.runtime.saveable.rememberSaveable(settings.holdToShapeEnabled) { mutableStateOf(settings.holdToShapeEnabled) }
+  var autoStraighten by androidx.compose.runtime.saveable.rememberSaveable(settings.autoStraightenHighlighter) { mutableStateOf(settings.autoStraightenHighlighter) }
+  var scratchOut by androidx.compose.runtime.saveable.rememberSaveable(settings.scratchOutToErase) { mutableStateOf(settings.scratchOutToErase) }
+  var drivePdfAutoMirror by androidx.compose.runtime.saveable.rememberSaveable(settings.drivePdfAutoMirror) { mutableStateOf(settings.drivePdfAutoMirror) }
+  var laserMs by androidx.compose.runtime.saveable.rememberSaveable(settings.laserDurationMs) { mutableFloatStateOf(settings.laserDurationMs.toFloat()) }
 
   val hasExistingPin = settings.pinHashSha256 != null
   val modelSuggestions = remember(availableModels) {
     (RECOMMENDED_GEMINI_MODELS + availableModels).distinct()
   }
 
-  var examTitle by remember(settings.examCountdownTitle) { mutableStateOf(settings.examCountdownTitle) }
-  var examDaysInput by remember(settings.examCountdownDateMs) {
+  var examTitle by androidx.compose.runtime.saveable.rememberSaveable(settings.examCountdownTitle) { mutableStateOf(settings.examCountdownTitle) }
+  var examDaysInput by androidx.compose.runtime.saveable.rememberSaveable(settings.examCountdownDateMs) {
     mutableStateOf(
-      if (settings.examCountdownDateMs > System.currentTimeMillis()) {
-        ((settings.examCountdownDateMs - System.currentTimeMillis()) / 86_400_000L).coerceAtLeast(1L).toString()
-      } else "",
+      com.mynote.app.data.examDays(settings.examCountdownDateMs, System.currentTimeMillis()).takeIf { it >= 0 }?.toString().orEmpty(),
     )
   }
+  var discard by remember { mutableStateOf(false) }
+  val dirty = themePreset != settings.themePreset || compact != settings.compactHomeListMode ||
+    accent != settings.accentRgb?.let { "%06X".format(it) }.orEmpty() || newPin.isNotEmpty() || clearPin ||
+    syncDark != settings.syncSmartInversionWithOs || stylusOnly != settings.stylusOnlyDrawing ||
+    holdToShape != settings.holdToShapeEnabled || autoStraighten != settings.autoStraightenHighlighter ||
+    scratchOut != settings.scratchOutToErase || drivePdfAutoMirror != settings.drivePdfAutoMirror ||
+    laserMs.toLong() != settings.laserDurationMs || apiKey != settings.geminiApiKey ||
+    model != settings.geminiModel || imageGenModel != settings.imageGenModel ||
+    examTitle != settings.examCountdownTitle || examDaysInput != com.mynote.app.data.examDays(
+      settings.examCountdownDateMs, System.currentTimeMillis()).takeIf { it >= 0 }?.toString().orEmpty()
+  fun leaveSettings() { if (!isSaving) { if (dirty) discard = true else onDismiss() } }
+  if (discard) AlertDialog(onDismissRequest = { discard = false }, title = { Text("未保存の変更を破棄しますか？") },
+    confirmButton = { TextButton(onDismiss) { Text("破棄") } },
+    dismissButton = { TextButton({ discard = false }) { Text("編集を続ける") } })
   AlertDialog(
-    onDismissRequest = onDismiss,
+    onDismissRequest = ::leaveSettings,
     title = { Text("MyNote 設定") },
     text = {
       Column(
@@ -3603,7 +3720,7 @@ private fun AppSettingsDialog(
             }
           }
         }
-        OptionSection("ファイルと同期", "Google Drive・WebDAV・ノートパック") {
+        OptionSection("ファイルと同期", "連携・ファイル操作はすぐ反映") {
           val isDriveLinked = settings.isGoogleDriveLinked || settings.googleDriveAccessToken.isNotBlank()
           Row(
             modifier = Modifier.fillMaxWidth(),
@@ -3645,22 +3762,24 @@ private fun AppSettingsDialog(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
           )
-          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-              value = examDaysInput,
-              onValueChange = { s -> if (s.length <= 4 && s.all(Char::isDigit)) examDaysInput = s },
-              label = { Text("残り日数") },
-              singleLine = true,
-              modifier = Modifier.weight(1f),
-            )
-            FilledTonalButton(onClick = {
-              val days = examDaysInput.toLongOrNull() ?: 0L
-              val targetMs = if (days > 0L) System.currentTimeMillis() + days * 86_400_000L else 0L
-              onSaveExamCountdown(examTitle, targetMs)
-            }) { Text("ウィジェット反映") }
+          val today = java.time.LocalDate.now()
+          val day = today.plusDays(examDaysInput.toLongOrNull() ?: 0L)
+          val dateContext = androidx.compose.ui.platform.LocalContext.current
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(examDaysInput, { if (it.length <= 4 && it.all(Char::isDigit)) examDaysInput = it },
+              label = { Text("残り日数") }, singleLine = true, modifier = Modifier.weight(1f))
+            TextButton({
+              android.app.DatePickerDialog(dateContext, { _, y, m, d ->
+                examDaysInput = java.time.temporal.ChronoUnit.DAYS.between(today,
+                  java.time.LocalDate.of(y, m + 1, d)).coerceAtLeast(0).toString()
+              }, day.year, day.monthValue - 1, day.dayOfMonth).apply {
+                datePicker.minDate = com.mynote.app.data.examTarget(0, System.currentTimeMillis())
+              }.show()
+            }) { Text(if (examDaysInput.isEmpty()) "試験日を選ぶ" else if (day == today) "今日" else day.toString()) }
           }
+          TextButton({ examTitle = ""; examDaysInput = "" }) { Text("カウントダウンを解除") }
         }
-        OptionSection("文字起こし", "オフライン日本語モデル") {
+        OptionSection("文字起こし", "モデルの取得・削除はすぐ反映") {
           Text("オフライン日本語文字起こし（Kanaria v1.0）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
           val totalMb = (kanariaModelState.totalBytes / (1024f * 1024f)).roundToInt()
           val downloadedMb = (kanariaModelState.downloadedBytes / (1024f * 1024f)).roundToInt()
@@ -3792,6 +3911,8 @@ private fun AppSettingsDialog(
             return@TextButton
           }
           val baseUpdated = settings.copy(
+            examCountdownTitle = examTitle.trim(),
+            examCountdownDateMs = examDaysInput.toLongOrNull()?.let { com.mynote.app.data.examTarget(it, System.currentTimeMillis()) } ?: 0L,
             geminiApiKey = apiKey,
             geminiModel = model.ifBlank { RECOMMENDED_GEMINI_MODELS.first() },
             imageGenModel = imageGenModel.ifBlank { RECOMMENDED_IMAGE_GEN_MODELS.first() },
@@ -3828,7 +3949,7 @@ private fun AppSettingsDialog(
       ) { Text("保存") }
     },
     dismissButton = {
-      TextButton(enabled = !isSaving, onClick = onDismiss) { Text("キャンセル") }
+      TextButton(enabled = !isSaving, onClick = ::leaveSettings) { Text("キャンセル") }
     },
   )
 }
@@ -3939,7 +4060,10 @@ private fun RenameNotebookDialog(
 
 @Composable
 internal fun CreateNoteButton(create: () -> Unit) {
-  androidx.compose.material3.FilledIconButton(onClick = create) { Icon(Icons.Default.Add, "作成") }
+  androidx.compose.material3.FloatingActionButton(
+    onClick = create, modifier = Modifier.testTag("create_fab").size(60.dp),
+    shape = RoundedCornerShape(18.dp), containerColor = MaterialTheme.colorScheme.primary,
+  ) { Icon(Icons.Default.Add, "作成", Modifier.size(30.dp)) }
 }
 @Composable
 internal fun OptionSection(

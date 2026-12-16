@@ -151,10 +151,10 @@ class MyNoteHomeWidgetProvider : AppWidgetProvider() {
     val settings = File(rootDir, "settings.json").takeIf { it.exists() }?.let { f ->
       runCatching { json.decodeFromString<AppSettings>(f.readText()) }.getOrNull()
     }
-    val countdownText = if (settings != null && settings.examCountdownDateMs > now) {
-      val daysLeft = TimeUnit.MILLISECONDS.toDays(settings.examCountdownDateMs - now) + 1L
+    val daysLeft = settings?.let { com.mynote.app.data.examDays(it.examCountdownDateMs, now) } ?: -1L
+    val countdownText = if (settings != null && daysLeft >= 0) {
       val label = settings.examCountdownTitle.trim().ifBlank { "試験" }
-      "${label}あと${daysLeft}日"
+      if (daysLeft == 0L) "$label　今日" else "${label}あと${daysLeft}日"
     } else null
 
     return WidgetSummary(

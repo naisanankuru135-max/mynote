@@ -354,6 +354,8 @@ data class PageMeta(
   val vanishingPoints: List<NormalizedPoint> = emptyList(),
   val infiniteTileGuide: InfiniteTileSize = InfiniteTileSize.NONE,
   val scaleConfig: PageScaleConfig = PageScaleConfig(),
+  val removedFrom: Int? = null,
+  val removedAt: Long? = null,
 ) {
   val effectiveWidthDp: Float
     get() = if ((rotationDegrees % 180) != 0) heightDp else widthDp
@@ -558,6 +560,7 @@ data class StickyNoteItem(
   val groupId: String? = null,
 )
 
+@Serializable
 data class PdfExportOptions(
   val includeBackground: Boolean = true,
   val includeTemplateLines: Boolean = true,
@@ -568,6 +571,7 @@ data class PdfExportOptions(
   val autoInvertWhiteInkOnLightPaper: Boolean = false,
   val jpegQuality: Int = 82,
   val asSpread: Boolean = false,
+  val pageSelection: Set<String> = emptySet(),
 )
 
 /**
@@ -1200,6 +1204,7 @@ data class AppSettings(
   val emailToNoteConfig: EmailToNoteConfig = EmailToNoteConfig(),
   val collabRelayUrl: String = "",
   val collabDisplayName: String = "ユーザー",
+  val simplePenDoubleTap: Boolean = false,
 )
 
 const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"

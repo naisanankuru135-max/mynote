@@ -1268,8 +1268,10 @@ fun CanvasObjectsOverlay(
     // 9. Rotatable Snap Straightedge Ruler (R1-12)
     if (isRulerVisible && !isReadingMode) {
       val rulerPivot = camera.worldToScreenPoint(Offset(rulerOriginXDp + pageWidthDp * 0.5f, rulerYDp), density)
-      val rulerW = (pageWidthDp * camera.zoom).dp
-      val rulerWpx = pageWidthDp * scale
+      var lengthFactor by remember { mutableStateOf(1f) }
+      var fixed by remember { mutableStateOf(false) }
+      val rulerW = (pageWidthDp * camera.zoom * lengthFactor).dp
+      val rulerWpx = pageWidthDp * scale * lengthFactor
       Surface(
         shape = RoundedCornerShape(6.dp),
         color = Color(0xFFFFF8E1).copy(alpha = 0.90f),
@@ -1279,10 +1281,11 @@ fun CanvasObjectsOverlay(
           .offset { IntOffset((rulerPivot.x - rulerWpx * 0.5f).roundToInt(), rulerPivot.y.roundToInt()) }
           .size(width = rulerW, height = 38.dp)
           .rotate(rulerAngleDeg)
-          .pointerInput(Unit) {
-            detectTransformGestures { _, pan, _, rotation ->
+          .pointerInput(fixed) {
+            detectTransformGestures { _, pan, zoom, rotation ->
+              if (!fixed) lengthFactor = (lengthFactor * zoom).coerceIn(.35f, 2f)
               currentOnMoveRulerDelta(pan.x / currentScale, pan.y / currentScale)
-              if (rotation != 0f) {
+              if (!fixed && rotation != 0f) {
                 currentOnRotateRuler(rotation)
               }
             }
@@ -1305,12 +1308,17 @@ fun CanvasObjectsOverlay(
             shape = RoundedCornerShape(6.dp),
             modifier = Modifier.align(Alignment.CenterEnd).padding(end = 6.dp),
           ) {
-            Text(
-              "${rulerAngleDeg.roundToInt()}° (スナップON)",
-              color = Color.White,
-              style = MaterialTheme.typography.labelSmall,
-              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-            )
+            Row {
+              Text(if (fixed) "固定解除" else "長さ・角度を固定", color = Color.White,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.clickable { fixed = !fixed }.padding(6.dp))
+              Text("${rulerAngleDeg.roundToInt()}° · 戻す", color = Color.White,
+                style = MaterialTheme.typography.labelSmall, modifier = Modifier.clickable {
+                  fixed = false
+                  lengthFactor = 1f
+                  currentOnRotateRuler(-rulerAngleDeg)
+                }.padding(6.dp))
+            }
           }
         }
       }
@@ -1376,14 +1384,12 @@ fun CanvasObjectsOverlay(
           color = Color(0xFF0369A1),
           modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp),
         ) {
-          Text(
-            "分度器 ${protractorAngleDeg.roundToInt()}°",
-            color = Color.White,
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier
-              .clickable { currentOnRotateProtractor(15f) }
-              .padding(horizontal = 8.dp, vertical = 2.dp),
-          )
+          androidx.compose.foundation.layout.Row {
+            Text("${protractorAngleDeg.roundToInt()}° ＋15°", color = Color.White,
+              modifier = Modifier.clickable { currentOnRotateProtractor(15f) }.padding(8.dp))
+            Text("水平", color = Color.White,
+              modifier = Modifier.clickable { currentOnRotateProtractor(-protractorAngleDeg) }.padding(8.dp))
+          }
         }
       }
     }
@@ -1391,6 +1397,7 @@ fun CanvasObjectsOverlay(
     // 11. Interactive Compass Overlay for Circle/Arc Drafting (R4-03)
     if (isCompassVisible && !isReadingMode) {
       val centerScreen = camera.worldToScreenPoint(compassCenterDp, density)
+      var radiusLocked by remember { mutableStateOf(false) }
       val rPx = (compassRadiusDp * scale).coerceAtLeast(24f * density)
       Box(
         modifier = Modifier
@@ -1425,8 +1432,7 @@ fun CanvasObjectsOverlay(
               }
             },
         )
-        // Right radius resize knob
-        Surface(
+        if (!radiusLocked) Surface(
           shape = CircleShape,
           color = Color(0xFF7C3AED),
           modifier = Modifier
@@ -1450,12 +1456,20 @@ fun CanvasObjectsOverlay(
           modifier = Modifier.align(Alignment.BottomCenter),
         ) {
           Text(
-            "コンパス作図 (R=${compassRadiusDp.roundToInt()}dp)",
+            "円を描く",
             color = Color.White,
             style = MaterialTheme.typography.labelSmall,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
           )
         }
+      }
+      Surface(shape = RoundedCornerShape(8.dp), color = Color(0xFF54289D),
+        modifier = Modifier.offset {
+          IntOffset((centerScreen.x - 65f * density).roundToInt().coerceAtLeast(0),
+            (centerScreen.y - rPx - 44f * density).roundToInt().coerceAtLeast(0))
+        }.clickable { radiusLocked = !radiusLocked }) {
+        Text("半径 ${compassRadiusDp.roundToInt()} dp · " + (if (radiusLocked) "固定中　解除" else "固定する"),
+          color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(10.dp))
       }
     }
   }

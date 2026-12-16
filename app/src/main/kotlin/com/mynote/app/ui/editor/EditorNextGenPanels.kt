@@ -133,6 +133,7 @@ fun PopupMiniNoteOverlay(
         value = noteText,
         onValueChange = onTextChange,
         placeholder = { Text("公式・用語のメモを書き留める…") },
+        supportingText = { Text("貼付すると本文に移り、下書きは空になります") },
         minLines = 3,
         maxLines = 6,
         modifier = Modifier.fillMaxWidth(),
@@ -169,6 +170,7 @@ fun PdfMindMapSidePanel(
 ) {
   var titleInput by remember { mutableStateOf("") }
   var excerptInput by remember { mutableStateOf("") }
+  var selectedNode by remember { mutableStateOf<String?>(null) }
   var selectedParentId by remember { mutableStateOf<String?>(null) }
 
   Surface(
@@ -225,12 +227,12 @@ fun PdfMindMapSidePanel(
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
               .fillMaxWidth()
-              .clickable { onJumpToSource(node.sourcePageIndex, node.sourceWorldY) },
+              .clickable { selectedNode = node.id; onJumpToSource(node.sourcePageIndex, node.sourceWorldY) },
           ) {
             Column(modifier = Modifier.padding(10.dp)) {
               Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                  "P.${node.sourcePageIndex + 1}",
+                  "P.${node.sourcePageIndex + 1}" + (if (currentPageIndex == node.sourcePageIndex) " · 表示中" else "") + (if (node.id == selectedNode) " ✓" else ""),
                   style = MaterialTheme.typography.labelSmall,
                   fontWeight = FontWeight.Bold,
                   color = MaterialTheme.colorScheme.primary,
@@ -514,6 +516,12 @@ fun LiveCaptionSummaryPanel(
         }
       }
 
+      Text(when {
+        isListening -> "文字起こし中"
+        kanariaModelState.isDownloading -> "モデル準備中"
+        !kanariaModelState.isInstalled -> "モデル未準備"
+        else -> "停止中"
+      })
       if (!kanariaModelState.isInstalled) {
         val totalMb = (kanariaModelState.totalBytes / (1024 * 1024)).coerceAtLeast(1L)
         val dlMb = (kanariaModelState.downloadedBytes / (1024 * 1024))

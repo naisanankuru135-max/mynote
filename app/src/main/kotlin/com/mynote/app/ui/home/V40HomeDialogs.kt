@@ -54,6 +54,7 @@ fun EmailToNoteDialog(
   var subjectTag by remember { mutableStateOf(config.subjectTag) }
   var password by remember { mutableStateOf("") }
 
+  var inbox by remember { mutableStateOf(false) }
   fun currentCfg(): EmailToNoteConfig = config.copy(
     enabled = true,
     imapHost = host.trim(),
@@ -73,11 +74,16 @@ fun EmailToNoteDialog(
           .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        Text(".eml メールファイルや転送受信トレイの未読メール＋添付PDFを自動で受信トレイノートへ追加します。", style = MaterialTheme.typography.bodySmall)
+        Row {
+          androidx.compose.material3.FilterChip(!inbox, { inbox = false }, { Text("1件を取込") })
+          androidx.compose.material3.FilterChip(inbox, { inbox = true }, { Text("受信箱の設定") })
+        }
+        if (!inbox) {
         FilledTonalButton(onClick = onImportEmlFile, modifier = Modifier.fillMaxWidth()) {
           Text(".eml メールファイルを取込")
         }
         HorizontalDivider()
+        } else {
         Text("IMAPS 転送受信設定", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           OutlinedTextField(
@@ -117,11 +123,12 @@ fun EmailToNoteDialog(
           singleLine = true,
           modifier = Modifier.fillMaxWidth(),
         )
+        }
         if (isBusy) CircularProgressIndicator()
       }
     },
     confirmButton = {
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      if (inbox) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = { onSaveConfig(currentCfg()) }) { Text("設定保存") }
         Button(
           enabled = !isBusy,
@@ -148,12 +155,18 @@ fun EinkAndCompanionDialog(
   onDismiss: () -> Unit,
 ) {
   @Suppress("DEPRECATION")
+  var pc by remember { mutableStateOf(isServerRunning) }
   val clipboard = LocalClipboardManager.current
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text("E-Ink 最適化 ＆ PC / Web 連携") },
     text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row {
+          androidx.compose.material3.FilterChip(!pc, { pc = false }, { Text("電子ペーパー") })
+          androidx.compose.material3.FilterChip(pc, { pc = true }, { Text(if (isServerRunning) "PC 接続中" else "PC 接続") })
+        }
+        if (!pc) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
           Column(modifier = Modifier.weight(1f)) {
             Text("E-Ink 高コントラスト＆低遅延", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
@@ -161,7 +174,7 @@ fun EinkAndCompanionDialog(
           }
           Switch(checked = einkEnabled, onCheckedChange = onToggleEinkMode)
         }
-        HorizontalDivider()
+        } else {
         Text("Windows / Mac / Web コンパニオンサーバー", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         Text("同一 Wi-Fi 上の PC・Mac ブラウザから全ノート閲覧・全文検索・ライブ追記・PDF取得ができます。", style = MaterialTheme.typography.bodySmall)
         Button(onClick = onToggleCompanionServer, modifier = Modifier.fillMaxWidth()) {
@@ -180,6 +193,7 @@ fun EinkAndCompanionDialog(
             Text("PC/Web URL (認証PIN: $pin / タップでコピー):\n$companionUrl", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
           }
         }
+      }
       }
     },
     confirmButton = {

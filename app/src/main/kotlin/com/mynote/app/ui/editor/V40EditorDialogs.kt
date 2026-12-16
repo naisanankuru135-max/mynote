@@ -35,6 +35,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -152,7 +154,14 @@ fun CustomBrushStudioDialog(
           }
         }
 
-        // Live Stroke & Dab Preview
+        var before by remember { mutableStateOf(false) }
+        val path = remember { androidx.compose.runtime.mutableStateListOf<Offset>() }
+        Row {
+          FilterChip(before, { before = true }, { Text("変更前") })
+          FilterChip(!before, { before = false }, { Text("変更後") })
+          TextButton({ path.clear() }) { Text("見本に戻す") }
+        }
+        Text("下の枠で試し書き", style = MaterialTheme.typography.labelSmall)
         Surface(
           shape = RoundedCornerShape(10.dp),
           color = Color(0xFFFDFCFB),
@@ -161,14 +170,19 @@ fun CustomBrushStudioDialog(
             .height(64.dp)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp)),
         ) {
-          Canvas(modifier = Modifier.fillMaxWidth().height(64.dp)) {
-            val steps = 38
+          Canvas(modifier = Modifier.fillMaxWidth().height(64.dp).pointerInput(Unit) {
+            detectDragGestures(onDragStart = { path.clear(); path.add(it) }) { change, _ ->
+              change.consume()
+              if (path.size < 1500) path.add(change.position)
+            }
+          }) {
+            val steps = if (path.size < 2) 38 else path.lastIndex
             for (i in 0..steps) {
               val t = i.toFloat() / steps
-              val x = 20f + t * (size.width - 40f)
-              val y = size.height * 0.5f + sin(t * 7f) * 14f
+              val x = path.getOrNull(i)?.x ?: (20f + t * (size.width - 40f))
+              val y = path.getOrNull(i)?.y ?: (size.height * 0.5f + sin(t * 7f) * 14f)
               val dab = CustomBrushEngine.computeDabStyle(
-                profile = draft,
+                profile = if (before) initial else draft,
                 pressure01 = 0.2f + 0.8f * sin(t * Math.PI).toFloat(),
                 tiltRad = t * 0.6f,
                 speedDpPerSec = 400f + t * 400f,
@@ -357,6 +371,9 @@ fun CadScaleCalibrationDialog(
             singleLine = true,
             modifier = Modifier.weight(1f),
           )
+          knownInput.toFloatOrNull()?.takeIf { it.isFinite() && it > 0 }?.let {
+            Text("1 dp ≈ %.5g %s".format(it / (lastDrawnSpanDp ?: 200f).coerceAtLeast(.01f), selectedUnit))
+          }
           FilledTonalButton(
             enabled = knownInput.toFloatOrNull()?.let { it.isFinite() && it > 0f } == true,
             onClick = {
@@ -426,6 +443,8 @@ fun StemSolverDialog(
           .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
+        var exampleQuery by remember { mutableStateOf("") }
+        OutlinedTextField(exampleQuery, { exampleQuery = it }, label = { Text("例を検索　数式・化学・単位") }, singleLine = true)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
           listOf(
             "連立" to "2x + 3y = 13\nx - y = -1",
@@ -433,7 +452,7 @@ fun StemSolverDialog(
             "積分" to "int(0, pi, sin(x))",
             "化学式" to "Al2(SO4)3",
             "SI単位" to "5 km + 300 m",
-          ).forEach { (label, sample) ->
+          ).filter { (label, sample) -> exampleQuery.isBlank() || "$label $sample".contains(exampleQuery, true) || (exampleQuery == "数式" && label in listOf("連立", "積分", "逆行列")) }.forEach { (label, sample) ->
             FilterChip(
               selected = exprInput.trim() == sample,
               onClick = { exprInput = sample },
@@ -501,6 +520,12 @@ fun InfiniteTilingAndAnkiDialog(
     title = { Text("A4タイルPDF分割 ＆ Anki (.apkg) 書出し") },
     text = {
       Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        var cards by remember { mutableStateOf(false) }
+        Row {
+          FilterChip(!cards, { cards = false }, { Text("分割印刷") })
+          FilterChip(cards, { cards = true }, { Text("暗記カード") })
+        }
+        if (!cards) {
         Text("無限キャンバス上に印刷・PDF分割用の用紙境界ガイドを表示し、空白タイルを除いて複数ページPDFへ自動分割できます。", style = MaterialTheme.typography.bodySmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
           InfiniteTileSize.entries.forEach { ts ->
@@ -516,9 +541,11 @@ fun InfiniteTilingAndAnkiDialog(
           Text("タイル自動分割 PDF を書き出す")
         }
         HorizontalDivider()
+        } else {
         Text("このノートの暗記テープ・付箋（FSRS間隔反映）を Anki パッケージ（.apkg）として直接書き出します。", style = MaterialTheme.typography.bodySmall)
         FilledTonalButton(onClick = onExportAnkiApkg, modifier = Modifier.fillMaxWidth()) {
           Text("Anki デッキ (.apkg) を書き出す")
+        }
         }
       }
     },
@@ -607,6 +634,7 @@ fun CollabAndMirrorDialog(
           Text("共有リンクを発行（サーバー起動込）")
         }
         if (shareConfig != null && isServerRunning) {
+          Text(if (shareConfig.allowGuestEdit) "リンク共有中 · 編集可" else "リンク共有中 · 閲覧のみ")
           val linkUrl = "$serverUrl/share/${shareConfig.token}"
           Surface(
             color = MaterialTheme.colorScheme.secondaryContainer,

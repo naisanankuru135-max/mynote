@@ -1,6 +1,7 @@
 package com.mynote.app.ui.editor
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
@@ -94,8 +95,14 @@ internal fun EditorTopBar(
   saving: Boolean = false,
   layout: PageLayoutMode = PageLayoutMode.VERTICAL_CONTINUOUS,
   onLayout: ((PageLayoutMode) -> Unit)? = null,
+  elapsedMs: Long = 0,
+  undoHint: String = "",
+  redoHint: String = "",
+  onJump: ((Int) -> Unit)? = null,
 ) {
   var pages by remember { mutableStateOf(false) }
+  var jumpOpen by remember { mutableStateOf(false) }
+  if (jumpOpen && onJump != null) PageJumpDialog(pageCount, onJump) { jumpOpen = false }
   var choosingLayout by remember { mutableStateOf(false) }
   if (choosingLayout && onLayout != null) LayoutChooser(layout, onLayout) { choosingLayout = false }
   Surface(shape = RoundedCornerShape(20.dp), tonalElevation = 3.dp, shadowElevation = 2.dp) {
@@ -115,10 +122,11 @@ internal fun EditorTopBar(
                 Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(" ▾")
               }
-              TextButton(onClick = { pages = true }, contentPadding = PaddingValues(horizontal = 3.dp)) {
+              TextButton(onClick = { if (onJump == null) pages = true else jumpOpen = true }, contentPadding = PaddingValues(horizontal = 3.dp)) {
                 Text(if (showPageNumberHud) display.pageLabel(pageIndex, pageCount) else "ページ ▾",
                   maxLines = 1, style = MaterialTheme.typography.labelMedium)
               }
+              if (onJump != null) HintButton("ページ操作", { pages = true }) { Icon(Icons.Default.ExpandMore, "ページ操作") }
             }
           } else Surface(onClick = { if (paged) pages = true else if (onOpenTabs != null) onOpenTabs() else onOpenMoreMenu() },
             shape = RoundedCornerShape(12.dp), color = androidx.compose.ui.graphics.Color.Transparent) {
@@ -128,6 +136,7 @@ internal fun EditorTopBar(
                 style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
               if (paged) Text(if (showPageNumberHud) display.pageLabel(pageIndex, pageCount) else "ページ ▾",
                 maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium,
+                modifier = if (onJump == null) Modifier else Modifier.clickable { jumpOpen = true },
                 color = MaterialTheme.colorScheme.primary)
             }
           }
@@ -158,13 +167,29 @@ internal fun EditorTopBar(
           }
         }
 
+        if (paged && onLayout != null && room >= 540.dp) {
+          TextButton({ choosingLayout = true }) {
+            Text(when (display) {
+              PageLayoutMode.VERTICAL_CONTINUOUS -> "縦"
+              PageLayoutMode.HORIZONTAL_CONTINUOUS -> "横"
+              PageLayoutMode.SINGLE -> "単頁"
+              PageLayoutMode.TWO_PAGE_SPREAD -> "見開き"
+              PageLayoutMode.FOUR_PAGE_GRID -> "4面"
+            } + " ▾")
+          }
+        }
         if (isRecording) {
-          HintButton("録音を停止", onClick = onStopRecord) { Icon(Icons.Default.Stop, "録音を停止", tint = MaterialTheme.colorScheme.error) }
+          HintButton("録音を停止", onClick = onStopRecord) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+              Icon(Icons.Default.Stop, "録音を停止", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+              Text("%d:%02d".format(elapsedMs / 60000, elapsedMs / 1000 % 60), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+          }
         }
         if (drawing && room >= 200.dp) {
-          HintButton("元に戻す", onClick = onUndo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "元に戻す") }
+          HintButton("元に戻す　$undoHint", onClick = onUndo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "元に戻す") }
           if (room >= (if (simple) 324.dp else 258.dp)) {
-            HintButton("やり直し", onClick = onRedo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "やり直し") }
+            HintButton("やり直し　$redoHint", onClick = onRedo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "やり直し") }
           }
         }
         if ((!simple && room >= 332.dp) || (!drawing && room >= 220.dp)) {
@@ -235,17 +260,24 @@ internal fun ReadingPageBar(
     }
   }
   if (editing) {
-    var number by remember { mutableStateOf("") }
+    PageJumpDialog(count, jump) { editing = false }
+  }
+}
+
+@Composable
+private fun PageJumpDialog(count: Int, jump: (Int) -> Unit, close: () -> Unit) {
+  run {
+    var number by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     val page = number.toIntOrNull()?.takeIf { it in 1..count }
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     fun go() {
       if (page != null) {
-        editing = false
+        close()
         jump(page - 1)
       }
     }
     AlertDialog(
-      onDismissRequest = { editing = false },
+      onDismissRequest = close,
       title = { Text("ページへ移動") },
       text = {
         OutlinedTextField(value = number, onValueChange = { number = it.trim() },
@@ -260,7 +292,7 @@ internal fun ReadingPageBar(
         LaunchedEffect(Unit) { focus.requestFocus() }
       },
       confirmButton = { TextButton(enabled = page != null, onClick = ::go) { Text("移動") } },
-      dismissButton = { TextButton(onClick = { editing = false }) { Text("キャンセル") } },
+      dismissButton = { TextButton(onClick = close) { Text("キャンセル") } },
     )
   }
 }
