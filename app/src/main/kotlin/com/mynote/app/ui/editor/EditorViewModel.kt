@@ -208,6 +208,7 @@ data class EditorUiState(
   val layerStrokes: Map<String, List<TimedStroke>> = emptyMap(),
   val pageObjects: PageObjects = PageObjects(),
   val pdfBitmap: Bitmap? = null,
+  val spreadNextPageId: String? = null,
   val spreadNextPdfBitmap: Bitmap? = null,
   val bookmarks: List<ExcerptBookmark> = emptyList(),
   val otherNotebooks: List<NotebookMeta> = emptyList(),
@@ -534,11 +535,13 @@ class EditorViewModel(
         if (id == doc.meta.id) doc.meta else allNotebooks.firstOrNull { it.id == id }
       }
       val pages = doc.pages.ifEmpty { listOf(PageMeta()) }
-      val targetIndex = if (initialPageIndex > 0) {
+      val requestedIndex = if (initialPageIndex > 0) {
         initialPageIndex.coerceIn(0, pages.lastIndex)
       } else {
         doc.meta.lastViewedPageIndex.coerceIn(0, pages.lastIndex)
       }
+      val targetIndex = if (doc.meta.mode == NotebookMode.PAGED && doc.meta.lastPageLayout == PageLayoutMode.TWO_PAGE_SPREAD)
+        requestedIndex - requestedIndex % 2 else requestedIndex
       val startPage = pages[targetIndex]
       val loadedStrokes = loadPageStrokes(startPage)
       val loadedObjects = repository.loadPageObjects(notebookId, startPage.id)
@@ -556,7 +559,7 @@ class EditorViewModel(
           isLoading = false,
           meta = doc.meta,
           pageLayoutMode = doc.meta.lastPageLayout.takeIf {
-            doc.meta.mode == NotebookMode.PAGED && (it.isContinuous || it == PageLayoutMode.SINGLE)
+            doc.meta.mode == NotebookMode.PAGED && it.rememberLayout
           } ?: PageLayoutMode.VERTICAL_CONTINUOUS,
           pages = pages,
           deletedPages = doc.deletedPages,
@@ -595,6 +598,8 @@ class EditorViewModel(
       prefetchAdjacentPdfPages(doc.meta, pages, targetIndex)
       if (doc.meta.mode == NotebookMode.PAGED && _uiState.value.pageLayoutMode.isContinuous) {
         loadStripRangeAsync(doc.meta, pages, initRange)
+      } else if (_uiState.value.pageLayoutMode == PageLayoutMode.TWO_PAGE_SPREAD) {
+        loadSpreadPartner()
       }
     }
   }
@@ -1177,6 +1182,31 @@ class EditorViewModel(
     CanvasCamera.fitPageToViewport(w, h, page.totalWidthDp, page.totalHeightDp, density, 48f * density)
   }
 
+  private var requestedPartner: String? = null
+
+  fun loadSpreadPartner() {
+    val state = _uiState.value
+    if (state.pageLayoutMode != PageLayoutMode.TWO_PAGE_SPREAD || state.foldComparePageIndex != null) return
+    val meta = state.meta ?: return
+    val next = state.pages.getOrNull(state.currentPageIndex + 1)
+    if (next?.id == state.spreadNextPageId || (next?.id == requestedPartner && stripLoadJob?.isActive == true)) return
+    requestedPartner = next?.id
+    stripLoadJob?.cancel()
+    _uiState.update { it.copy(spreadNextPdfBitmap = null, spreadNextPageId = null) }
+    if (next == null) return
+    stripLoadJob = launchPageRead {
+      val (strokes, objects) = loadPageContentPair(next)
+      val bitmap = loadPdfBitmapIfNeeded(meta, next, objects)
+      _uiState.update { cur ->
+        if (cur.pageLayoutMode != PageLayoutMode.TWO_PAGE_SPREAD ||
+          cur.pages.getOrNull(cur.currentPageIndex + 1)?.id != next.id) return@update cur
+        cur.copy(spreadNextPageId = next.id, spreadNextPdfBitmap = bitmap,
+          stripLayerStrokes = cur.stripLayerStrokes + (next.id to strokes),
+          stripPageObjects = cur.stripPageObjects + (next.id to objects))
+      }
+    }
+  }
+
   fun setPageLayoutMode(mode: PageLayoutMode) {
     val state = _uiState.value
     val prevMode = state.pageLayoutMode
@@ -1192,11 +1222,11 @@ class EditorViewModel(
     stripLoadJob?.cancel()
     pageLoadJob?.cancel()
     _uiState.update { current ->
-      val remembered = if (mode.isContinuous || mode == PageLayoutMode.SINGLE) current.meta?.copy(lastPageLayout = mode) else current.meta
-      current.copy(meta = remembered, pageLayoutMode = mode, camera = nextCamera, spreadNextPdfBitmap = null,
+      val remembered = if (mode.rememberLayout) current.meta?.copy(lastPageLayout = mode) else current.meta
+      current.copy(meta = remembered, pageLayoutMode = mode, camera = nextCamera, spreadNextPageId = null, spreadNextPdfBitmap = null,
         foldComparePageIndex = null, foldComparePdfBitmap = null)
     }
-    if (mode == PageLayoutMode.SINGLE) {
+    if (mode == PageLayoutMode.SINGLE || mode == PageLayoutMode.TWO_PAGE_SPREAD) {
       _uiState.update { cur ->
         val id = cur.currentPage?.id
         cur.copy(stripLayerStrokes = cur.stripLayerStrokes.filterKeys { it == id },
@@ -1204,7 +1234,7 @@ class EditorViewModel(
           stripPdfBitmaps = cur.stripPdfBitmaps.filterKeys { it == id })
       }
     }
-    if (state.meta?.mode == NotebookMode.PAGED && (mode.isContinuous || mode == PageLayoutMode.SINGLE)) scheduleDeferredMetaFlush()
+    if (state.meta?.mode == NotebookMode.PAGED && mode.rememberLayout) scheduleDeferredMetaFlush()
     if (mode.isContinuous) {
       updateVerticalViewportIfKnown()
       state.meta?.let { m ->
@@ -1212,19 +1242,7 @@ class EditorViewModel(
         loadStripRangeAsync(m, state.pages, visRange)
       }
     } else if (mode == PageLayoutMode.TWO_PAGE_SPREAD) {
-      val meta = state.meta ?: return
-      val nextPage = state.pages.getOrNull(state.currentPageIndex + 1) ?: return
-      stripLoadJob = launchPageRead {
-        val nextBmp = loadPdfBitmapIfNeeded(meta, nextPage)
-        val (nextStrokes, nextObjs) = loadPageContentPair(nextPage)
-        _uiState.update { cur ->
-          cur.copy(
-            spreadNextPdfBitmap = nextBmp,
-            stripLayerStrokes = cur.stripLayerStrokes + (nextPage.id to nextStrokes),
-            stripPageObjects = cur.stripPageObjects + (nextPage.id to nextObjs),
-          )
-        }
-      }
+      if (state.currentPageIndex % 2 == 1) selectPage(state.currentPageIndex - 1) else loadSpreadPartner()
     } else if (mode == PageLayoutMode.FOUR_PAGE_GRID) {
       val meta = state.meta ?: return
       val gridStart = (state.currentPageIndex / 4) * 4
@@ -4435,6 +4453,10 @@ class EditorViewModel(
 
   fun addPage() {
     val state = _uiState.value
+    if (state.pageLayoutMode == PageLayoutMode.TWO_PAGE_SPREAD && state.foldComparePageIndex == null) {
+      insertPageAt(afterCurrent = true)
+      return
+    }
     val meta = state.meta
     val baseW = if (meta?.paperOrientation == com.mynote.app.data.PaperOrientation.LANDSCAPE) {
       meta.paperSize.heightDp
@@ -4688,6 +4710,13 @@ class EditorViewModel(
     } else camera.copy(panY = 48f * density - metric.topYDp * scale)
   }
 
+  fun selectDisplayPage(index: Int) {
+    val state = _uiState.value
+    if (index !in state.pages.indices) return
+    val step = if (state.foldComparePageIndex == null) state.pageLayoutMode.pageStep else 1
+    selectPage(index - index % step)
+  }
+
   fun selectPage(
     index: Int,
     targetCamera: CanvasCamera? = null,
@@ -4715,6 +4744,7 @@ class EditorViewModel(
       return
     }
     val targetPage = state.pages[index]
+    if (state.pageLayoutMode == PageLayoutMode.TWO_PAGE_SPREAD) stripLoadJob?.cancel()
     pageLoadJob?.cancel()
     pageLoadJob = launchPageRead {
       val drained = CompletableDeferred<Unit>()
@@ -4759,6 +4789,7 @@ class EditorViewModel(
           pdfBitmap = pdfBmp,
           stripPdfBitmaps = cur.stripPdfBitmaps.filterKeys { it in keep && it != targetPage.id } + listOfNotNull(pdfBmp?.let { targetPage.id to it }),
           visibleStripRange = visRange,
+          spreadNextPageId = spreadNextPage?.id,
           spreadNextPdfBitmap = spreadNextBmp,
           camera = computedTargetCamera ?: cur.camera,
         )
@@ -5814,7 +5845,7 @@ class EditorViewModel(
     val persistedMeta = meta.copy(
       lastViewedPageIndex = state.currentPageIndex.coerceIn(0, (state.pages.size - 1).coerceAtLeast(0)),
       lastScrollYDp = if (state.pageLayoutMode == PageLayoutMode.VERTICAL_CONTINUOUS) state.camera.panY else 0f,
-      lastPageLayout = if (state.pageLayoutMode.isContinuous || state.pageLayoutMode == PageLayoutMode.SINGLE)
+      lastPageLayout = if (state.pageLayoutMode.rememberLayout)
         state.pageLayoutMode else meta.lastPageLayout,
     )
     return NotebookDocument(
@@ -6941,8 +6972,22 @@ class EditorViewModel(
       templateOverride = templateOverride,
       layers = listOf(LayerMeta(name = "レイヤー 1")),
     )
+    val spread = state.pageLayoutMode == PageLayoutMode.TWO_PAGE_SPREAD && state.foldComparePageIndex == null
+    if (spread && afterCurrent && state.currentPageIndex == state.pages.lastIndex) {
+      // Filling the empty half must not move the new page to the left.
+      val left = state.currentPage ?: return
+      val right = newPage.copy(widthDp = left.widthDp, heightDp = left.heightDp)
+      val empty = mapOf(right.layers.first().id to emptyList<TimedStroke>())
+      _uiState.update { cur ->
+        cur.copy(pages = cur.pages + right, spreadNextPageId = right.id, spreadNextPdfBitmap = null,
+          stripLayerStrokes = cur.stripLayerStrokes + (right.id to empty),
+          stripPageObjects = cur.stripPageObjects + (right.id to PageObjects()))
+      }
+      persistDocument()
+      return
+    }
     val insertIndex = if (afterCurrent) {
-      (state.currentPageIndex + 1).coerceAtMost(state.pages.size)
+      (state.currentPageIndex + if (spread) 2 else 1).coerceAtMost(state.pages.size)
     } else {
       state.currentPageIndex.coerceIn(0, state.pages.size)
     }
@@ -6960,9 +7005,12 @@ class EditorViewModel(
         currentPageIndex = insertIndex,
         activeLayerId = layerId,
         layerStrokes = emptyStrokes,
-        stripLayerStrokes = it.stripLayerStrokes + (newPage.id to emptyStrokes),
+        stripLayerStrokes = if (spread) mapOf(newPage.id to emptyStrokes) else it.stripLayerStrokes + (newPage.id to emptyStrokes),
         pageObjects = emptyObjects,
-        stripPageObjects = it.stripPageObjects + (newPage.id to emptyObjects),
+        stripPageObjects = if (spread) mapOf(newPage.id to emptyObjects) else it.stripPageObjects + (newPage.id to emptyObjects),
+        stripPdfBitmaps = if (spread) emptyMap() else it.stripPdfBitmaps,
+        spreadNextPageId = if (spread) null else it.spreadNextPageId,
+        spreadNextPdfBitmap = if (spread) null else it.spreadNextPdfBitmap,
         pdfBitmap = null,
         camera = if (isContinuousStrip(state)) {
           cameraForPage(state.camera, metricsFor(updatedPages, state.pageLayoutMode)[insertIndex], lastViewportMetrics?.third ?: 1f)
@@ -6973,7 +7021,7 @@ class EditorViewModel(
     clearLassoSelection()
     resetPageHistory(newPage, layerId, emptyStrokes, emptyObjects)
     persistDocument()
-    updateVerticalViewportIfKnown()
+    if (spread) loadSpreadPartner() else updateVerticalViewportIfKnown()
   }
 
   private suspend fun loadPageContentPair(page: PageMeta): Pair<Map<String, List<TimedStroke>>, PageObjects> {
@@ -8258,11 +8306,11 @@ class EditorViewModel(
       }
       AirActionCommand.NEXT_PAGE -> {
         val cur = _uiState.value.currentPageIndex
-        if (cur + 1 < _uiState.value.pages.size) selectPage(cur + 1)
+        selectDisplayPage(cur + _uiState.value.pageLayoutMode.pageStep)
       }
       AirActionCommand.PREV_PAGE -> {
         val cur = _uiState.value.currentPageIndex
-        if (cur > 0) selectPage(cur - 1)
+        if (cur > 0) selectDisplayPage((cur - _uiState.value.pageLayoutMode.pageStep).coerceAtLeast(0))
       }
       AirActionCommand.UNDO -> undo()
       AirActionCommand.TOGGLE_LASER -> {
@@ -8273,12 +8321,19 @@ class EditorViewModel(
     return true
   }
 
+  fun startWritingFocus() {
+    _uiState.update {
+      if (it.settings.hideToolsWhileWriting && !it.isFocusMode && !it.isReadingMode && !it.audioState.isRecording)
+        it.copy(isFocusMode = true) else it
+    }
+  }
+
   fun toggleFocusMode() {
     _uiState.update {
       val next = !it.isFocusMode
       it.copy(
         isFocusMode = next,
-        statusMessage = if (next) "集中モードです。戻るボタンでも終了できます" else "集中モードを終了しました",
+        statusMessage = if (next) "集中モードです。戻るボタンでも終了できます" else null,
       )
     }
   }
@@ -8520,7 +8575,9 @@ class EditorViewModel(
   fun handleMouseWheelScroll(deltaY: Float) {
     if (abs(deltaY) < 0.01f) return
     val st = _uiState.value
-    if (st.pages.size > 1 && st.pageLayoutMode == PageLayoutMode.SINGLE) {
+    if (st.pageLayoutMode == PageLayoutMode.TWO_PAGE_SPREAD && st.foldComparePageIndex == null) {
+      selectDisplayPage(st.currentPageIndex + if (deltaY > 0f) 2 else -2)
+    } else if (st.pages.size > 1 && st.pageLayoutMode == PageLayoutMode.SINGLE) {
       val nextIdx = if (deltaY > 0f) (st.currentPageIndex + 1).coerceAtMost(st.pages.lastIndex) else (st.currentPageIndex - 1).coerceAtLeast(0)
       if (nextIdx != st.currentPageIndex) selectPage(nextIdx)
     } else {

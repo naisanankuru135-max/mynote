@@ -150,6 +150,7 @@ fun DrawingSurface(
   stripPages: List<StripPageStrokeLayer> = emptyList(),
   strokeRenderGeneration: Long = 0L,
   onPdfTextTap: (worldPos: Offset) -> Unit = {},
+  onWritingStart: () -> Unit = {},
   onPointerDownOnCanvas: () -> Unit = {},
   hideAllAnnotations: Boolean = false,
   customEraserDiameter: Float = 0f,
@@ -245,6 +246,7 @@ fun DrawingSurface(
   val currentPenHapticEnabled by rememberUpdatedState(penHapticEnabled)
   val currentFeedbackManager by rememberUpdatedState(penFeedbackManager)
   val currentOnPdfTextTap by rememberUpdatedState(onPdfTextTap)
+  val currentOnWritingStart by rememberUpdatedState(onWritingStart)
   val currentOnPointerDownOnCanvas by rememberUpdatedState(onPointerDownOnCanvas)
   val currentActiveToolState by rememberUpdatedState(activeTool)
   val currentActiveLayerLocked by rememberUpdatedState(activeLayerLocked)
@@ -823,6 +825,7 @@ fun DrawingSurface(
         .fillMaxSize()
         .pointerInputWithSiblingFallthrough(key1 = Unit) {
           awaitPointerEventScope {
+            var writingStarted = false
             var pageDrag = Offset.Zero
             var gestureActive = false
             var maxTouchPointers = 0
@@ -911,6 +914,7 @@ fun DrawingSurface(
 
               if (!gestureActive) {
                 gestureActive = true
+                writingStarted = false
                 pageDrag = Offset.Zero
                 if (hoverScreenPos != null) hoverScreenPos = null
                 maxTouchPointers = 0
@@ -937,6 +941,18 @@ fun DrawingSurface(
               }
               if (firstTouchScreenPos == null && touchChanges.size == 1) {
                 firstTouchScreenPos = touchChanges.first().position
+              }
+
+              if (!writingStarted && currentActiveToolState == EditorTool.PEN && !currentActiveLayerLocked &&
+                !event.buttons.isSecondaryPressed && !event.buttons.isTertiaryPressed) {
+                val stylus = pressedChanges.any { it.type == PointerType.Stylus }
+                val fingerDraw = !hadNonTouchPointer && maxTouchPointers == 1 && !currentStylusOnly &&
+                  currentFingerMode == FingerTouchMode.DRAW && touchChanges.size == 1 &&
+                  (touchChanges.first().position - (firstTouchScreenPos ?: touchChanges.first().position)).getDistance() > 6f * currentDensity
+                if (stylus || fingerDraw) {
+                  writingStarted = true
+                  currentOnWritingStart()
+                }
               }
 
               // 1. Generic Android Stylus tail eraser & barrel button actions (C-11)

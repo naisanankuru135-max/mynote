@@ -744,6 +744,8 @@ internal fun EditorMoreMenuSheet(
   isLandscape: Boolean = false,
   onSetOrientationToolbarPosition: (Boolean, ToolbarPosition) -> Unit,
   onToggleShowPageNumberHud: () -> Unit = {},
+  onToggleSimpleToolbar: () -> Unit = {},
+  onToggleWritingFocus: () -> Unit = {},
   onToggleShowQuickHud: () -> Unit = {},
   onToggleKeepPaperWhiteInDarkMode: () -> Unit = {},
   onTogglePersistentPageNavButtons: () -> Unit = {},
@@ -901,6 +903,9 @@ internal fun EditorMoreMenuSheet(
         HorizontalDivider()
 
       } else if (section == "ツールバー・操作設定") {
+        SettingSwitch("上下2本にまとめる", uiState.settings.simpleToolbar, onToggleSimpleToolbar)
+        SettingSwitch("書き始めたら道具を隠す", uiState.settings.hideToolsWhileWriting, onToggleWritingFocus)
+        Text("「道具を表示」でいつでも戻せます。", style = MaterialTheme.typography.bodySmall)
         Text("ツールバースキン", style = MaterialTheme.typography.labelLarge)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           ToolbarSkin.entries.forEach { skin ->
@@ -912,7 +917,7 @@ internal fun EditorMoreMenuSheet(
           }
         }
 
-        listOf(false, true).forEach { landscape ->
+        if (!uiState.settings.simpleToolbar) listOf(false, true).forEach { landscape ->
           val name = if (landscape) "横向き" else "縦向き"
           Text("$name のツールバー" + if (isLandscape == landscape) "（現在）" else "", style = MaterialTheme.typography.labelLarge)
           val selected = if (landscape) uiState.settings.landscapeToolbarPosition else uiState.settings.portraitToolbarPosition
@@ -937,7 +942,7 @@ internal fun EditorMoreMenuSheet(
         SettingSwitch("左利き用にペン色とズームの位置を入れ替える", uiState.settings.leftHandedMode, onToggleLeftHandedMode)
         SettingSwitch("ダークUIでも白紙キャンバスを維持", uiState.settings.keepPaperWhiteInDarkMode, onToggleKeepPaperWhiteInDarkMode)
         SettingSwitch("ページ番号を表示", uiState.settings.showPageNumberHud, onToggleShowPageNumberHud)
-        SettingSwitch("ズームとロックのボタンを表示", uiState.settings.showQuickHud, onToggleShowQuickHud)
+        if (!uiState.settings.simpleToolbar) SettingSwitch("ズームとロックのボタンを表示", uiState.settings.showQuickHud, onToggleShowQuickHud)
         SettingSwitch("画面端「前へ/次へ」ページ送りボタンを表示", uiState.settings.showPersistentPageNavButtons, onTogglePersistentPageNavButtons)
 
       } else if (section == "感度・温色・音量") {

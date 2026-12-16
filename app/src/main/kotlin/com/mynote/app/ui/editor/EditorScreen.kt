@@ -358,6 +358,14 @@ private fun SingleEditorPane(
   var hasInitializedCamera by remember(notebookId) { mutableStateOf(false) }
 
   var showBrushQuickPanel by remember { mutableStateOf(false) }
+  var showTabs by remember { mutableStateOf(false) }
+  var showZoomControls by remember { mutableStateOf(false) }
+  val onWritingStart: () -> Unit = {
+    showTabs = false
+    showZoomControls = false
+    showBrushQuickPanel = false
+    viewModel.startWritingFocus()
+  }
   var showColorPickerSheet by remember { mutableStateOf(false) }
   var showPenCustomizerSheet by remember { mutableStateOf(false) }
   var isEyedropperActive by remember { mutableStateOf(false) }
@@ -455,6 +463,9 @@ private fun SingleEditorPane(
 
   BackHandler {
     when {
+      showBrushQuickPanel -> showBrushQuickPanel = false
+      showTabs -> showTabs = false
+      showZoomControls -> showZoomControls = false
       uiState.isReadingMode -> viewModel.toggleReadingMode()
       uiState.isFocusMode -> viewModel.toggleFocusMode()
       else -> exitWithMirror()
@@ -876,11 +887,18 @@ private fun SingleEditorPane(
   var primaryPaneSize by remember { mutableStateOf(IntSize.Zero) }
   var wasSplitPageLayout by remember { mutableStateOf(false) }
 
-  LaunchedEffect(isSplitPageLayout, primaryPaneSize, page.id) {
+  val spread = isSplitPageLayout && uiState.foldComparePageIndex == null
+  val partner = if (spread) uiState.pages.getOrNull(uiState.currentPageIndex + 1) else null
+  var resetSpread by remember { mutableStateOf(0) }
+  LaunchedEffect(spread, page.id, partner?.id) {
+    if (spread && uiState.spreadNextPageId != partner?.id) viewModel.loadSpreadPartner()
+  }
+  LaunchedEffect(isSplitPageLayout, primaryPaneSize, page.id, spread, partner?.id, resetSpread, density) {
     if (isSplitPageLayout) {
       wasSplitPageLayout = true
       if (primaryPaneSize.width > 0 && primaryPaneSize.height > 0) {
-        val fitted = CanvasCamera.fitPageToViewport(
+        val fitted = if (spread) spreadCamera(primaryPaneSize.width.toFloat(), primaryPaneSize.height.toFloat(),
+          density, page, partner, false) else CanvasCamera.fitPageToViewport(
           viewportWidthPx = primaryPaneSize.width.toFloat(),
           viewportHeightPx = primaryPaneSize.height.toFloat(),
           pageWidthDp = page.totalWidthDp,
@@ -1019,6 +1037,12 @@ private fun SingleEditorPane(
     }
   }
 
+  var lastPenId by remember(notebookId) { mutableStateOf<String?>(null) }
+  var lastMarkerId by remember(notebookId) { mutableStateOf<String?>(null) }
+  LaunchedEffect(uiState.currentSlot) {
+    if (uiState.currentSlot.toolType == PenToolType.HIGHLIGHTER) lastMarkerId = uiState.currentSlot.id
+    else lastPenId = uiState.currentSlot.id
+  }
   val currentBrush = remember(uiState.currentSlot) { uiState.currentSlot.toBrush() }
 
   // Cross-page Audio-to-Ink Sync (Spec Item 22: no single-page restriction!)
@@ -1031,7 +1055,8 @@ private fun SingleEditorPane(
   }
   val hasAnySyncedAudio = uiState.audioClips.isNotEmpty()
   val isLandscapeWindow = viewportSize.width >= viewportSize.height
-  val toolbarPos = if (isLandscapeWindow) uiState.settings.landscapeToolbarPosition else uiState.settings.portraitToolbarPosition
+  val simple = uiState.settings.simpleToolbar && meta.mode != NotebookMode.DOCUMENT
+  val toolbarPos = if (simple) ToolbarPosition.BOTTOM else if (isLandscapeWindow) uiState.settings.landscapeToolbarPosition else uiState.settings.portraitToolbarPosition
   val isBottomToolbar = toolbarPos == ToolbarPosition.BOTTOM
   val isLeftToolbar = toolbarPos == ToolbarPosition.LEFT
   val isRightToolbar = toolbarPos == ToolbarPosition.RIGHT
@@ -1250,11 +1275,11 @@ private fun SingleEditorPane(
                 true
               }
               Key.PageUp, Key.DirectionLeft -> if (!isDialogEditing && meta.mode == NotebookMode.PAGED && uiState.currentPageIndex > 0) {
-                viewModel.selectPage(uiState.currentPageIndex - 1)
+                viewModel.selectPage((uiState.currentPageIndex - uiState.pageLayoutMode.pageStep).coerceAtLeast(0))
                 true
               } else false
-              Key.PageDown, Key.DirectionRight -> if (!isDialogEditing && meta.mode == NotebookMode.PAGED && uiState.currentPageIndex < uiState.pages.lastIndex) {
-                viewModel.selectPage(uiState.currentPageIndex + 1)
+              Key.PageDown, Key.DirectionRight -> if (!isDialogEditing && meta.mode == NotebookMode.PAGED && uiState.currentPageIndex + uiState.pageLayoutMode.pageStep < uiState.pages.size) {
+                viewModel.selectPage(uiState.currentPageIndex + uiState.pageLayoutMode.pageStep)
                 true
               } else false
               else -> false
@@ -1509,6 +1534,7 @@ private fun SingleEditorPane(
             audioSyncClipRange = audioSyncClipRange,
             audioSyncCutoffMs = audioSyncCutoffMs,
             onCameraTransform = { c, pan, zoom -> viewModel.transformCamera(c, pan, zoom) },
+            onWritingStart = onWritingStart,
             onStrokesFinished = viewModel::onStrokesFinished,
             onTapStrokeForAudioSeek = viewModel::seekAudioByStrokeTimestamp,
             onEraseStart = viewModel::startErase,
@@ -1628,6 +1654,7 @@ private fun SingleEditorPane(
                   laserDurationMs = uiState.settings.laserDurationMs,
                   resolveMediaFile = { fn -> repository.resolveMediaFile(notebookId, fn) },
                   resolveFontFile = { fn -> File(repository.getFontDir(), fn) },
+                  onWritingStart = onWritingStart,
                   onStrokesFinished = { viewModel.onStrokesFinishedForPage(cmpIdx, it) },
                   onEraseStart = { viewModel.startEraseForPage(cmpIdx) },
                   onEraseDrag = { sx, sy, cam, pressure -> viewModel.eraseDragForPage(cmpIdx, sx, sy, density, cam, pressure) },
@@ -1692,6 +1719,7 @@ private fun SingleEditorPane(
                   laserDurationMs = uiState.settings.laserDurationMs,
                   resolveMediaFile = { fn -> repository.resolveMediaFile(notebookId, fn) },
                   resolveFontFile = { fn -> File(repository.getFontDir(), fn) },
+                  onWritingStart = onWritingStart,
                   onStrokesFinished = { viewModel.onStrokesFinishedForPage(cmpIdx, it) },
                   onEraseStart = { viewModel.startEraseForPage(cmpIdx) },
                   onEraseDrag = { sx, sy, cam, pressure -> viewModel.eraseDragForPage(cmpIdx, sx, sy, density, cam, pressure) },
@@ -1895,12 +1923,25 @@ private fun SingleEditorPane(
         }
       } else if (uiState.pageLayoutMode == PageLayoutMode.TWO_PAGE_SPREAD && meta.mode == NotebookMode.PAGED) {
         val nextIdx = uiState.currentPageIndex + 1
-        val nextPage = uiState.pages.getOrNull(nextIdx)
+        val nextPage = partner
         Row(modifier = Modifier.fillMaxSize()) {
-          Box(modifier = Modifier.weight(1f).fillMaxHeight().onSizeChanged { primaryPaneSize = it }) {
+          Box(modifier = Modifier.weight(1f).fillMaxHeight().clipToBounds().onSizeChanged { primaryPaneSize = it }) {
             renderSinglePageInteractiveLayer()
           }
-          if (nextPage != null) {
+          if (nextPage == null) {
+            Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+              if (!uiState.isReadingMode && !uiState.isFocusMode) {
+                TextButton(onClick = { viewModel.insertPageAt(afterCurrent = true) }) { Text("＋ ページを追加") }
+              } else Text("最終ページ", style = MaterialTheme.typography.labelMedium)
+            }
+          } else if (uiState.spreadNextPageId != nextPage.id) {
+            Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+              var offerRetry by remember(nextPage.id) { mutableStateOf(false) }
+              LaunchedEffect(nextPage.id) { kotlinx.coroutines.delay(1800); offerRetry = true }
+              if (offerRetry) TextButton(onClick = viewModel::loadSpreadPartner) { Text("右ページを再読み込み") }
+              else Text("読み込み中…", style = MaterialTheme.typography.labelMedium)
+            }
+          } else {
             val foldHinge = rememberFoldHingeState()
             val hingeGapDp = if (foldHinge.hasVerticalHinge && foldHinge.hingeBoundsPx.width > 0f) {
               (foldHinge.hingeBoundsPx.width / density).coerceIn(2f, 48f).dp
@@ -1918,8 +1959,10 @@ private fun SingleEditorPane(
               )
             }
             val nextObjects = uiState.stripPageObjects[nextPage.id] ?: PageObjects()
-            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+            Box(modifier = Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
               SecondaryPageInteractivePane(
+                spreadLeft = page,
+                resetSpread = resetSpread,
                 targetPageIndex = nextIdx,
                 targetPage = nextPage,
                 pdfBitmap = uiState.spreadNextPdfBitmap,
@@ -1952,6 +1995,7 @@ private fun SingleEditorPane(
                 laserDurationMs = uiState.settings.laserDurationMs,
                 resolveMediaFile = { fn -> repository.resolveMediaFile(notebookId, fn) },
                 resolveFontFile = { fn -> File(repository.getFontDir(), fn) },
+                onWritingStart = onWritingStart,
                 onStrokesFinished = { viewModel.onStrokesFinishedForPage(nextIdx, it) },
                 onEraseStart = { viewModel.startEraseForPage(nextIdx) },
                 onEraseDrag = { sx, sy, cam, pressure -> viewModel.eraseDragForPage(nextIdx, sx, sy, density, cam, pressure) },
@@ -2034,6 +2078,7 @@ private fun SingleEditorPane(
           audioSyncClipRange = audioSyncClipRange,
           audioSyncCutoffMs = audioSyncCutoffMs,
           onCameraTransform = { c, pan, zoom -> viewModel.transformCamera(c, pan, zoom) },
+          onWritingStart = onWritingStart,
           onStrokesFinished = viewModel::onStrokesFinished,
           onTapStrokeForAudioSeek = viewModel::seekAudioByStrokeTimestamp,
           onEraseStart = viewModel::startErase,
@@ -2202,6 +2247,8 @@ private fun SingleEditorPane(
           horizontalAlignment = Alignment.CenterHorizontally,
         ) {
           EditorTopBar(
+            simple = simple,
+            onOpenTabs = if (simple) ({ showTabs = !showTabs }) else null,
             title = meta.title,
             mode = meta.mode,
             hasPdf = meta.hasPdf,
@@ -2219,8 +2266,8 @@ private fun SingleEditorPane(
             onBack = { exitWithMirror() },
             onUndo = viewModel::undo,
             onRedo = viewModel::redo,
-            onPrevPage = { viewModel.selectPage(uiState.currentPageIndex - 1) },
-            onNextPage = { viewModel.selectPage(uiState.currentPageIndex + 1) },
+            onPrevPage = { viewModel.selectPage((uiState.currentPageIndex - uiState.pageLayoutMode.pageStep).coerceAtLeast(0)) },
+            onNextPage = { viewModel.selectPage(uiState.currentPageIndex + uiState.pageLayoutMode.pageStep) },
             onOpenPageOverview = { showPageOverviewSheet = true },
             onAddPage = viewModel::addPage,
             onInsertPageBefore = { viewModel.insertPageAt(afterCurrent = false) },
@@ -2234,20 +2281,24 @@ private fun SingleEditorPane(
             onOpenMoreMenu = { showMoreMenuSheet = true },
           )
 
-          if (uiState.openTabMetas.size > 1) {
+          if (if (simple) showTabs else uiState.openTabMetas.size > 1) {
             Row(
               modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
               horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-              uiState.openTabMetas.take(6).forEach { tabMeta ->
+              if (simple) IconButton(onClick = { showTabs = false }) {
+                Icon(Icons.Default.Close, contentDescription = "タブ一覧を閉じる")
+              }
+              uiState.openTabMetas.forEach { tabMeta ->
                 val isCurrentTab = tabMeta.id == notebookId
                 Surface(
                   shape = RoundedCornerShape(14.dp),
                   color = if (isCurrentTab) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
                   tonalElevation = 2.dp,
                   modifier = Modifier.clickable {
+                    showTabs = false
                     if (!isCurrentTab) onOpenNotebook(tabMeta.id, 0)
                   },
                 ) {
@@ -2298,7 +2349,7 @@ private fun SingleEditorPane(
               onEraserMode = viewModel::setEraserMode,
               hasPdf = meta.hasPdf,
               activeLayerLocked = uiState.activeLayer?.isLocked == true,
-              showLabels = uiState.settings.showToolLabels,
+              showLabels = uiState.settings.showToolLabels && (!simple || viewportSize.width / density >= 580f),
               editLayerMode = uiState.editLayerMode,
               toolbarPosition = toolbarPos,
               stylusOnlyDrawing = uiState.settings.stylusOnlyDrawing,
@@ -2311,7 +2362,11 @@ private fun SingleEditorPane(
               onToggleEditLayerMode = viewModel::toggleEditLayerMode,
               onToggleStylusOnlyDrawing = viewModel::toggleStylusOnlyDrawing,
               onToggleCanvasLock = viewModel::toggleCanvasLock,
-              onSelectTool = viewModel::selectTool,
+              onSelectTool = { tool ->
+                showBrushQuickPanel = false
+                showZoomControls = false
+                viewModel.selectTool(tool)
+              },
             )
           }
 
@@ -2359,7 +2414,7 @@ private fun SingleEditorPane(
 
       if (uiState.isReadingMode) {
         if (meta.mode == NotebookMode.PAGED) {
-          ReadingPageBar(uiState.currentPageIndex, uiState.pages.size, { viewModel.selectPage(it) },
+          ReadingPageBar(uiState.currentPageIndex, uiState.pages.size, { viewModel.selectDisplayPage(it) },
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp),
             onContents = { showPageOverviewSheet = true }, onNotes = viewModel::toggleAnnotationsSidebar,
             layout = uiState.pageLayoutMode, onLayout = viewModel::setPageLayoutMode)
@@ -2450,7 +2505,11 @@ private fun SingleEditorPane(
               onToggleEditLayerMode = viewModel::toggleEditLayerMode,
               onToggleStylusOnlyDrawing = viewModel::toggleStylusOnlyDrawing,
               onToggleCanvasLock = viewModel::toggleCanvasLock,
-              onSelectTool = viewModel::selectTool,
+              onSelectTool = { tool ->
+                showBrushQuickPanel = false
+                showZoomControls = false
+                viewModel.selectTool(tool)
+              },
             )
           }
         } else if (isBottomToolbar) {
@@ -2458,9 +2517,23 @@ private fun SingleEditorPane(
             modifier = Modifier
               .align(Alignment.BottomCenter)
               .navigationBarsPadding()
-              .padding(bottom = 68.dp),
+              .padding(bottom = if (simple) 8.dp else 68.dp).padding(horizontal = 6.dp),
           ) {
             EditorToolBar(
+              simple = simple,
+              marker = uiState.currentSlot.toolType == PenToolType.HIGHLIGHTER,
+              onToggleZoom = { showBrushQuickPanel = false; showZoomControls = !showZoomControls },
+              onInsert = { showInsertSheet = true },
+              onMarker = { marker ->
+                val preferred = if (marker) lastMarkerId else lastPenId
+                val index = uiState.penBox.indexOfFirst {
+                  it.id == preferred && (it.toolType == PenToolType.HIGHLIGHTER) == marker
+                }.takeIf { it >= 0 } ?: uiState.penBox.indexOfFirst { (it.toolType == PenToolType.HIGHLIGHTER) == marker }
+                showZoomControls = false
+                showBrushQuickPanel = false
+                if (index >= 0) viewModel.selectPenSlot(index) else showPenCustomizerSheet = true
+              },
+              onBrushOptions = { showZoomControls = false; showBrushQuickPanel = !showBrushQuickPanel },
               activeTool = uiState.activeTool,
               customEraserDiameter = uiState.settings.customEraserDiameter,
               eraserSize = uiState.settings.eraserSize,
@@ -2476,7 +2549,7 @@ private fun SingleEditorPane(
               onEraserMode = viewModel::setEraserMode,
               hasPdf = meta.hasPdf,
               activeLayerLocked = uiState.activeLayer?.isLocked == true,
-              showLabels = uiState.settings.showToolLabels,
+              showLabels = uiState.settings.showToolLabels && (!simple || viewportSize.width / density >= 580f),
               editLayerMode = uiState.editLayerMode,
               toolbarPosition = toolbarPos,
               stylusOnlyDrawing = uiState.settings.stylusOnlyDrawing,
@@ -2489,7 +2562,11 @@ private fun SingleEditorPane(
               onToggleEditLayerMode = viewModel::toggleEditLayerMode,
               onToggleStylusOnlyDrawing = viewModel::toggleStylusOnlyDrawing,
               onToggleCanvasLock = viewModel::toggleCanvasLock,
-              onSelectTool = viewModel::selectTool,
+              onSelectTool = { tool ->
+                showBrushQuickPanel = false
+                showZoomControls = false
+                viewModel.selectTool(tool)
+              },
             )
           }
         }
@@ -2602,7 +2679,7 @@ private fun SingleEditorPane(
           modifier = Modifier
             .align(if (uiState.settings.leftHandedMode) Alignment.BottomEnd else Alignment.BottomStart)
             .navigationBarsPadding()
-            .padding(16.dp),
+            .padding(horizontal = 12.dp).padding(bottom = if (simple) 82.dp else 16.dp, top = 12.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp),
           horizontalAlignment = Alignment.Start,
         ) {
@@ -2623,7 +2700,7 @@ private fun SingleEditorPane(
             )
           }
 
-          AnimatedVisibility(visible = showBrushQuickPanel && uiState.activeTool == EditorTool.PEN) {
+          AnimatedVisibility(visible = showBrushQuickPanel && uiState.activeTool == EditorTool.PEN, modifier = Modifier.weight(1f, fill = false)) {
             BrushQuickSettingsCard(
               slot = uiState.currentSlot,
               penBox = uiState.penBox,
@@ -2653,7 +2730,7 @@ private fun SingleEditorPane(
             )
           }
 
-          ColorPalettePill(
+          if (!simple || (showBrushQuickPanel && uiState.activeTool == EditorTool.PEN)) ColorPalettePill(
             recentColors = uiState.settings.recentPenColors,
             selectedColorHex = uiState.currentSlot.colorHex,
             isPenToolActive = uiState.activeTool == EditorTool.PEN,
@@ -2680,7 +2757,7 @@ private fun SingleEditorPane(
       if (!uiState.isReadingMode && !uiState.isFocusMode && meta.mode == NotebookMode.PAGED && uiState.settings.showPersistentPageNavButtons) {
         if (uiState.currentPageIndex > 0) {
           FilledTonalIconButton(
-            onClick = { viewModel.selectPage(uiState.currentPageIndex - 1) },
+            onClick = { viewModel.selectPage((uiState.currentPageIndex - uiState.pageLayoutMode.pageStep).coerceAtLeast(0)) },
             modifier = Modifier
               .align(Alignment.CenterStart)
               .padding(start = 6.dp)
@@ -2689,9 +2766,9 @@ private fun SingleEditorPane(
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "前のページへ")
           }
         }
-        if (uiState.currentPageIndex < uiState.pages.lastIndex) {
+        if (uiState.currentPageIndex + uiState.pageLayoutMode.pageStep < uiState.pages.size) {
           FilledTonalIconButton(
-            onClick = { viewModel.selectPage(uiState.currentPageIndex + 1) },
+            onClick = { viewModel.selectPage(uiState.currentPageIndex + uiState.pageLayoutMode.pageStep) },
             modifier = Modifier
               .align(Alignment.CenterEnd)
               .padding(end = 6.dp)
@@ -2750,7 +2827,7 @@ private fun SingleEditorPane(
         }
       }
 
-      if (!uiState.isReadingMode && !uiState.isFocusMode && uiState.settings.showQuickHud) {
+      if (!uiState.isReadingMode && !uiState.isFocusMode && (if (simple) showZoomControls else uiState.settings.showQuickHud)) {
         ZoomHudPill(
           zoom = uiState.camera.zoom,
           isZoomLocked = uiState.isZoomLocked,
@@ -2786,12 +2863,12 @@ private fun SingleEditorPane(
             } else {
               CanvasCamera(zoom = 1f, panX = 0f, panY = 0f)
             }
-            viewModel.setCamera(nextCamera)
+            if (spread) resetSpread++ else viewModel.setCamera(nextCamera)
           },
           modifier = Modifier
             .align(if (uiState.settings.leftHandedMode) Alignment.BottomStart else Alignment.BottomEnd)
             .navigationBarsPadding()
-            .padding(16.dp),
+            .padding(16.dp).padding(bottom = if (simple) 68.dp else 0.dp),
         )
       }
 
@@ -2897,11 +2974,11 @@ private fun SingleEditorPane(
           color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
           tonalElevation = 4.dp,
           modifier = Modifier
-            .align(Alignment.TopEnd)
-            .statusBarsPadding()
+            .align(if (uiState.settings.leftHandedMode) Alignment.BottomStart else Alignment.BottomEnd)
+            .navigationBarsPadding()
             .padding(10.dp),
         ) {
-          Text("集中モードを終了", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp))
+          Text("道具を表示", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp))
         }
       }
 
@@ -3191,7 +3268,7 @@ private fun SingleEditorPane(
       deletedPages = uiState.deletedPages,
       currentPageIndex = uiState.currentPageIndex,
       onDismiss = { showPageOverviewSheet = false },
-      onSelectPage = { idx -> viewModel.selectPage(idx) },
+      onSelectPage = { idx -> viewModel.selectDisplayPage(idx) },
       onDuplicatePage = viewModel::duplicatePage,
       onRotatePage = { viewModel.rotateCurrentPage() },
       onMove = viewModel::movePages,
@@ -3214,7 +3291,7 @@ private fun SingleEditorPane(
       failed = uiState.noteSearchFailed,
       onSearch = viewModel::searchInNotebook,
       onReplaceAll = viewModel::replaceInNotebook,
-      onJumpToPage = { idx -> viewModel.selectPage(idx) },
+      onJumpToPage = { idx -> viewModel.selectDisplayPage(idx) },
       onDismiss = { viewModel.searchInNotebook(""); showSearchSheet = false },
     )
   }
@@ -3380,6 +3457,8 @@ private fun SingleEditorPane(
       isLandscape = isLandscapeWindow,
       onSetOrientationToolbarPosition = viewModel::setOrientationToolbarPosition,
       onToggleShowPageNumberHud = viewModel::toggleShowPageNumberHud,
+      onToggleSimpleToolbar = { viewModel.updateSettingsInline { it.copy(simpleToolbar = !it.simpleToolbar) } },
+      onToggleWritingFocus = { viewModel.updateSettingsInline { it.copy(hideToolsWhileWriting = !it.hideToolsWhileWriting) } },
       onToggleShowQuickHud = viewModel::toggleShowQuickHud,
       onToggleKeepPaperWhiteInDarkMode = viewModel::toggleKeepPaperWhiteInDarkMode,
       onTogglePersistentPageNavButtons = viewModel::togglePersistentPageNavButtons,
@@ -3998,6 +4077,12 @@ internal fun EditorToolBar(
   compact: Boolean = false,
   favorites: List<String> = emptyList(),
   onLayoutChange: (Boolean, List<String>) -> Unit = { _, _ -> },
+  simple: Boolean = false,
+  marker: Boolean = false,
+  onBrushOptions: () -> Unit = {},
+  onMarker: (Boolean) -> Unit = {},
+  onInsert: () -> Unit = {},
+  onToggleZoom: () -> Unit = {},
   onDoublePen: () -> Unit = {},
   customEraserDiameter: Float = 0f,
   onDiameter: (Float) -> Unit = {},
@@ -4010,7 +4095,15 @@ internal fun EditorToolBar(
   val content: @Composable () -> Unit = {
     val lastPen = remember { longArrayOf(-1000L) }
     val timeout = androidx.compose.ui.platform.LocalViewConfiguration.current.doubleTapTimeoutMillis
-    ToolChip(activeTool == EditorTool.PEN, Icons.Default.Edit, "ペン", showLabels) {
+    if (simple) {
+      val pen = activeTool == EditorTool.PEN
+      ToolChip(pen && !marker, Icons.Default.Edit, "ペン", showLabels) {
+        if (pen && !marker) onBrushOptions() else if (marker) onMarker(false) else onSelectTool(EditorTool.PEN)
+      }
+      ToolChip(pen && marker, Icons.Default.Colorize, "蛍光", showLabels) {
+        if (pen && marker) onBrushOptions() else onMarker(true)
+      }
+    } else ToolChip(activeTool == EditorTool.PEN, Icons.Default.Edit, "ペン", showLabels) {
       val now = android.os.SystemClock.uptimeMillis()
       if (now - lastPen[0] in 1..timeout && activeTool == EditorTool.PEN) {
         lastPen[0] = -1000L
@@ -4087,8 +4180,18 @@ internal fun EditorToolBar(
     var menu by remember { mutableStateOf(false) }
     var arranging by remember { mutableStateOf(false) }
     Box {
-      FilterChip(selected = menu, onClick = { menu = true }, label = { Text("道具 ▾") })
+      if (simple) IconButton(onClick = { menu = true }) {
+        Icon(Icons.Default.Add, "道具と挿入")
+      } else FilterChip(selected = menu, onClick = { menu = true }, label = { Text("道具 ▾") })
       DropdownMenu(expanded = menu, onDismissRequest = { menu = false; arranging = false }) {
+        if (simple && !arranging) {
+          DropdownMenuItem(text = { Text("挿入") }, onClick = { menu = false; onInsert() })
+          DropdownMenuItem(text = { Text("ズームとロック") }, onClick = { menu = false; onToggleZoom() })
+          DropdownMenuItem(text = { Text(if (isCanvasLocked) "画面固定を解除" else "画面固定") },
+            onClick = { menu = false; onToggleCanvasLock() })
+          DropdownMenuItem(text = { Text(if (editLayerMode == EditorEditLayerMode.BACKGROUND) "本文に戻る" else "背景編集") },
+            onClick = { menu = false; onToggleEditLayerMode() })
+        }
         DropdownMenuItem(
           text = { Text(if (arranging) "完了" else "よく使う道具を選ぶ") },
           onClick = { arranging = !arranging },
@@ -4129,48 +4232,50 @@ internal fun EditorToolBar(
         ToolChip(activeTool == tool, icon, label, showLabels) { onSelectTool(tool) }
       }
 
-    FilterChip(
-      selected = !stylusOnlyDrawing,
-      onClick = onToggleStylusOnlyDrawing,
-      leadingIcon = {
-        Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(14.dp))
-      },
-      label = {
-        Text(
-          if (stylusOnlyDrawing) "指で移動" else "指で描く",
-          style = MaterialTheme.typography.labelSmall,
-        )
-      },
-    )
-    FilterChip(
-      selected = isCanvasLocked,
-      onClick = onToggleCanvasLock,
-      leadingIcon = {
-        Icon(if (isCanvasLocked) Icons.Default.Lock else Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(14.dp))
-      },
-      label = {
-        Text(
-          if (isCanvasLocked) "固定中" else "画面固定",
-          style = MaterialTheme.typography.labelSmall,
-        )
-      },
-    )
-    FilterChip(
-      selected = editLayerMode == EditorEditLayerMode.BACKGROUND,
-      onClick = onToggleEditLayerMode,
-      label = {
-        Text(
-          if (editLayerMode == EditorEditLayerMode.BACKGROUND) "背景編集" else "本文",
-          style = MaterialTheme.typography.labelSmall,
-        )
-      },
-    )
-    IconButton(onClick = onCycleToolbarEdge, modifier = Modifier.size(48.dp)) {
-      Icon(
-        Icons.Default.OpenWith,
-        contentDescription = "配置切替 (${toolbarPosition.displayName})",
-        modifier = Modifier.size(20.dp),
+    if (!simple) {
+      FilterChip(
+        selected = !stylusOnlyDrawing,
+        onClick = onToggleStylusOnlyDrawing,
+        leadingIcon = {
+          Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(14.dp))
+        },
+        label = {
+          Text(
+            if (stylusOnlyDrawing) "指で移動" else "指で描く",
+            style = MaterialTheme.typography.labelSmall,
+          )
+        },
       )
+      FilterChip(
+        selected = isCanvasLocked,
+        onClick = onToggleCanvasLock,
+        leadingIcon = {
+          Icon(if (isCanvasLocked) Icons.Default.Lock else Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(14.dp))
+        },
+        label = {
+          Text(
+            if (isCanvasLocked) "固定中" else "画面固定",
+            style = MaterialTheme.typography.labelSmall,
+          )
+        },
+      )
+      FilterChip(
+        selected = editLayerMode == EditorEditLayerMode.BACKGROUND,
+        onClick = onToggleEditLayerMode,
+        label = {
+          Text(
+            if (editLayerMode == EditorEditLayerMode.BACKGROUND) "背景編集" else "本文",
+            style = MaterialTheme.typography.labelSmall,
+          )
+        },
+      )
+      IconButton(onClick = onCycleToolbarEdge, modifier = Modifier.size(48.dp)) {
+        Icon(
+          Icons.Default.OpenWith,
+          contentDescription = "配置切替 (${toolbarPosition.displayName})",
+          modifier = Modifier.size(20.dp),
+        )
+      }
     }
     if (activeLayerLocked) {
       Text(
@@ -4642,11 +4747,14 @@ private fun SecondaryPageInteractivePane(
   onDuplicateLasso: (Set<Int>, Set<String>) -> Pair<Set<Int>, Set<String>>,
   onTapFloodFill: (Offset) -> Unit,
   onLongPressFloodFill: (Offset) -> Unit,
+  onWritingStart: () -> Unit = {},
+  spreadLeft: PageMeta? = null,
+  resetSpread: Int = 0,
 ) {
   val density = LocalDensity.current.density
   var paneSize by remember { mutableStateOf(IntSize.Zero) }
   var paneCamera by remember(targetPage.id) { mutableStateOf(CanvasCamera()) }
-  var hasFitted by remember(targetPage.id) { mutableStateOf(false) }
+
 
   var localPreviewShape by remember(targetPage.id) { mutableStateOf<ShapeItem?>(null) }
   var shapeStartWorld by remember(targetPage.id) { mutableStateOf<Offset?>(null) }
@@ -4671,9 +4779,10 @@ private fun SecondaryPageInteractivePane(
     }
   }
 
-  LaunchedEffect(paneSize, targetPage.id) {
-    if (paneSize.width > 0 && paneSize.height > 0 && !hasFitted) {
-      paneCamera = CanvasCamera.fitPageToViewport(
+  LaunchedEffect(paneSize, targetPage.id, spreadLeft?.id, resetSpread, density) {
+    if (paneSize.width > 0 && paneSize.height > 0) {
+      paneCamera = if (spreadLeft != null) spreadCamera(paneSize.width.toFloat(), paneSize.height.toFloat(),
+        density, spreadLeft, targetPage, true) else CanvasCamera.fitPageToViewport(
         viewportWidthPx = paneSize.width.toFloat(),
         viewportHeightPx = paneSize.height.toFloat(),
         pageWidthDp = targetPage.totalWidthDp,
@@ -4681,7 +4790,6 @@ private fun SecondaryPageInteractivePane(
         density = density,
         paddingPx = 32f * density,
       )
-      hasFitted = true
     }
   }
 
@@ -4735,7 +4843,8 @@ private fun SecondaryPageInteractivePane(
       activeLayerLocked = activeLayerLocked,
       canvasStrokeRenderer = strokeRenderer,
       currentBrush = currentBrush,
-      activeTool = activeTool,
+      activeTool = if (isReadingMode) EditorTool.PAN else activeTool,
+      onWritingStart = onWritingStart,
       camera = paneCamera,
       smartInversion = smartInversion,
       stylusOnlyDrawing = stylusOnlyDrawing,

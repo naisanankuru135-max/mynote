@@ -18,6 +18,23 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 class PageDisplayGeometryTest {
+  @Test fun a4PairFitsAsOneLandscapeSheetWithNoInnerMargin() {
+    val portrait = PageMeta(widthDp = 595f, heightDp = 842f)
+    val small = PageMeta(widthDp = 420f, heightDp = 595f)
+    for ((width, height) in listOf(180f to 720f, 600f to 780f, 1200f to 900f)) {
+      val left = spreadCamera(width, height, 1f, portrait, portrait, false)
+      val right = spreadCamera(width, height, 1f, portrait, portrait, true)
+      assertEquals(left.zoom, right.zoom, 0.001f)
+      assertEquals(left.panY, right.panY, 0.001f)
+      assertEquals(width, left.panX + 595f * left.zoom, 0.001f)
+      assertEquals(0f, right.panX, 0.001f)
+      assertTrue(left.panX >= 0 && left.panY >= 0)
+      assertTrue(left.panY + 842f * left.zoom <= height)
+      assertEquals(left.zoom, spreadCamera(width, height, 1f, portrait, small, true).zoom, 0.001f)
+    }
+    assertEquals("5 / 5  ▾", PageLayoutMode.TWO_PAGE_SPREAD.pageLabel(4, 5))
+  }
+
   @Test fun horizontalUsesPageWidthsAndGapMidpoints() {
     val pages = listOf(320f, 800f, 260f, 590f).map { PageMeta(widthDp = it, heightDp = 900f) }
     val metrics = VerticalStripLayout.computeMetrics(pages, gapDp = 40f, horizontal = true)
@@ -57,6 +74,108 @@ class PageDisplayGeometryTest {
 @Config(sdk = [33], qualifiers = "w360dp-h720dp-mdpi")
 class PageDisplayTest {
   @get:Rule val rule = createComposeRule()
+
+  @Test fun spreadReaderTurnsPairsAndStopsOnLastSinglePage() {
+    val index = androidx.compose.runtime.mutableStateOf(0)
+    rule.setContent { MyNoteTheme {
+      ReadingPageBar(index.value, 5, { index.value = it }, layout = PageLayoutMode.TWO_PAGE_SPREAD)
+    } }
+    rule.onNodeWithText("1–2 / 5  ▾").assertIsDisplayed()
+    rule.onNodeWithContentDescription("次のページ").performClick()
+    rule.onNodeWithText("3–4 / 5  ▾").assertIsDisplayed()
+    rule.onNodeWithContentDescription("次のページ").performClick()
+    rule.onNodeWithText("5 / 5  ▾").assertIsDisplayed()
+    rule.onNodeWithContentDescription("次のページ").assertIsNotEnabled()
+    rule.onNodeWithContentDescription("前のページ").performClick()
+    rule.onNodeWithText("3–4 / 5  ▾").assertIsDisplayed()
+  }
+
+  @Test fun compactWritingToolsKeepExtrasReachable() {
+    var options = false
+    var marker = false
+    var insert = false
+    rule.setContent { MyNoteTheme {
+      EditorToolBar(activeTool = EditorTool.PEN, hasPdf = false, activeLayerLocked = false,
+        showLabels = false, compact = true, simple = true, favorites = listOf("LASSO", "SHAPE"),
+        onBrushOptions = { options = true }, onMarker = { marker = it },
+        onInsert = { insert = true }, onSelectTool = {})
+    } }
+    rule.onNodeWithText("指で移動").assertDoesNotExist()
+    rule.onNodeWithContentDescription("ペン").performClick()
+    rule.onNodeWithContentDescription("蛍光").performClick()
+    rule.onNodeWithContentDescription("道具と挿入").assertIsDisplayed().performClick()
+    rule.onNodeWithText("挿入").performClick()
+    assertTrue(options && marker && insert)
+  }
+
+  @Test fun writingFocusAndSpreadSurviveNotebookChanges() {
+    val app = RuntimeEnvironment.getApplication()
+    val repo = FileNotebookRepository(File(app.cacheDir, "spread-test"))
+    val pages = List(5) { PageMeta(widthDp = 595f, heightDp = 842f) }
+    val id = runBlocking {
+      val meta = repo.createNotebook("見開き", NotebookMode.PAGED, PaperTemplate.GRID, 0xFF3949AB)
+      repo.saveNotebookDocument(repo.loadNotebookDocument(meta.id)!!.copy(pages = pages))
+      meta.id
+    }
+    val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+    fun waitFor(test: () -> Boolean) = rule.waitUntil(12000) { main.idle(); test() }
+    fun open(store: ViewModelStore, start: Int) =
+      ViewModelProvider(store, EditorViewModel.Factory(app, repo, id, start, false)).get(EditorViewModel::class.java)
+    val store = ViewModelStore()
+    try {
+      val vm = open(store, 1)
+      waitFor { !vm.uiState.value.isLoading }
+      assertTrue(vm.uiState.value.settings.simpleToolbar)
+      vm.startWritingFocus()
+      vm.startWritingFocus()
+      assertTrue(vm.uiState.value.isFocusMode)
+      vm.toggleFocusMode()
+      vm.toggleReadingMode()
+      vm.startWritingFocus()
+      assertFalse(vm.uiState.value.isFocusMode)
+      vm.toggleReadingMode()
+      vm.updateSettingsInline { it.copy(hideToolsWhileWriting = false) }
+      vm.startWritingFocus()
+      assertFalse(vm.uiState.value.isFocusMode)
+      vm.setPageLayoutMode(PageLayoutMode.TWO_PAGE_SPREAD)
+      waitFor { vm.uiState.value.spreadNextPageId == pages[1].id }
+      assertEquals(0, vm.uiState.value.currentPageIndex)
+      vm.selectPage(4)
+      waitFor { vm.uiState.value.currentPageIndex == 4 }
+      assertNull(vm.uiState.value.spreadNextPageId)
+      vm.selectPage(2)
+      waitFor { vm.uiState.value.spreadNextPageId == pages[3].id }
+      assertEquals(setOf(pages[2].id, pages[3].id), vm.uiState.value.stripLayerStrokes.keys)
+      vm.flushPendingPersistence()
+      waitFor { runBlocking { repo.loadNotebookDocument(id)?.meta?.let {
+        it.lastViewedPageIndex == 2 && it.lastPageLayout == PageLayoutMode.TWO_PAGE_SPREAD
+      } == true } }
+    } finally { store.clear() }
+    val reopened = ViewModelStore()
+    try {
+      val vm = open(reopened, 0)
+      waitFor { vm.uiState.value.spreadNextPageId == pages[3].id }
+      assertEquals(PageLayoutMode.TWO_PAGE_SPREAD, vm.uiState.value.pageLayoutMode)
+      assertEquals(2, vm.uiState.value.currentPageIndex)
+      vm.selectDisplayPage(1)
+      waitFor { vm.uiState.value.currentPageIndex == 0 }
+      vm.handleMouseWheelScroll(1f)
+      waitFor { vm.uiState.value.currentPageIndex == 2 }
+      vm.selectDisplayPage(4)
+      waitFor { vm.uiState.value.currentPageIndex == 4 }
+      vm.addPage()
+      val filled = vm.uiState.value
+      assertEquals(6, filled.pages.size)
+      assertEquals(4, filled.currentPageIndex)
+      assertEquals(pages[4].id, filled.currentPage?.id)
+      assertEquals(filled.pages[5].id, filled.spreadNextPageId)
+      assertEquals(pages[4].widthDp, filled.pages[5].widthDp)
+      vm.addPage()
+      assertEquals(6, vm.uiState.value.currentPageIndex)
+      assertEquals(7, vm.uiState.value.pages.size)
+      assertNull(vm.uiState.value.spreadNextPageId)
+    } finally { reopened.clear() }
+  }
 
   @Test fun chooseModesFromReadingBar() {
     val mode = androidx.compose.runtime.mutableStateOf(PageLayoutMode.VERTICAL_CONTINUOUS)

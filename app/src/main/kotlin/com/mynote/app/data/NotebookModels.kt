@@ -158,6 +158,8 @@ enum class PageLayoutMode(val displayName: String) {
   FOUR_PAGE_GRID("4ページ俯瞰"),
   HORIZONTAL_CONTINUOUS("横スクロール");
 
+  val rememberLayout: Boolean get() = this != FOUR_PAGE_GRID
+  val pageStep: Int get() = if (this == TWO_PAGE_SPREAD) 2 else 1
   val isContinuous: Boolean get() = this == VERTICAL_CONTINUOUS || this == HORIZONTAL_CONTINUOUS
 }
 
@@ -1124,8 +1126,10 @@ data class AppSettings(
   val snapToGridEnabled: Boolean = false,
   val openNotebookTabIds: List<String> = emptyList(),
   val defaultHandwritingFontFileName: String? = null,
-  val portraitToolbarPosition: ToolbarPosition = ToolbarPosition.TOP,
-  val landscapeToolbarPosition: ToolbarPosition = ToolbarPosition.LEFT,
+  val simpleToolbar: Boolean = true,
+  val hideToolsWhileWriting: Boolean = true,
+  val portraitToolbarPosition: ToolbarPosition = ToolbarPosition.BOTTOM,
+  val landscapeToolbarPosition: ToolbarPosition = ToolbarPosition.BOTTOM,
   val showPageNumberHud: Boolean = true,
   val showQuickHud: Boolean = true,
   val keepPaperWhiteInDarkMode: Boolean = false,
