@@ -124,6 +124,7 @@ class MainActivity : FragmentActivity() {
     if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
       level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
     ) {
+      com.mynote.app.data.WritingLoad.trim()
       UiBitmapCache.clearAll()
       com.mynote.app.data.PdfHelper.clearBitmapCache()
       com.mynote.app.data.BackgroundDecorRenderer.clearBitmapCache()

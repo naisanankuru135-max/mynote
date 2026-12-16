@@ -285,6 +285,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     ignoreUnknownKeys = true
     prettyPrint = false
   }
+  private val layerDelta = LayerDelta(json)
   private val ioMutex = Mutex()
   private val pageTextIndex = PageTextIndex()
   private val _notebooks = MutableStateFlow<List<NotebookMeta>>(emptyList())
@@ -872,9 +873,10 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     ioMutex.withLock {
       val file = layerFile(notebookId, pageId, layerId)
       file.parentFile?.mkdirs()
-      val serialized = strokes.map { StrokeSerialization.serialize(it) }
-      val payload = json.encodeToString(SerializedLayerStrokes(strokes = serialized))
-      atomicWrite(file, payload, stagePage = true)
+      layerDelta.save(file, strokes, StrokeSerialization::serialize) { write ->
+        atomicStream(file, true, write)
+      }
+      Unit
     }
   }
 
@@ -2424,12 +2426,15 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
   }
 
-  private fun atomicWrite(target: File, content: String, stagePage: Boolean = false) {
+  private fun atomicWrite(target: File, content: String, stagePage: Boolean = false) =
+    atomicStream(target, stagePage) { it.write(content.toByteArray(Charsets.UTF_8)) }
+
+  private fun atomicStream(target: File, stagePage: Boolean, write: (OutputStream) -> Unit) {
     target.parentFile?.mkdirs()
     val tmp = File(target.parentFile, "${target.name}.${UUID.randomUUID()}.tmp")
     try {
       tmp.outputStream().use { stream ->
-        stream.write(content.toByteArray(Charsets.UTF_8))
+        write(stream)
         stream.fd.sync()
       }
       if (stagePage) {

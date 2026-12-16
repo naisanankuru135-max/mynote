@@ -169,6 +169,8 @@ object PdfHelper {
     pixelBudget: Int = 3 * MIB,
   ): Bitmap? = withContext(Dispatchers.IO) {
     if (!pdfFile.exists()) return@withContext null
+    val budgetBytes = WritingLoad.budget().cacheBytes
+    if (pageBitmapCache.maxSize() != budgetBytes) pageBitmapCache.resize(budgetBytes)
     val safeWidth = targetWidthPx.coerceIn(320, 2400)
     val normRot = ((rotationDegrees % 360) + 360) % 360
     val key = cacheKey(pdfFile, pdfPageIndex, safeWidth, normRot) + ":" + pixelBudget

@@ -52,7 +52,7 @@ jobs:
           done
           adb install -t app/build/outputs/apk/debug/app-debug.apk
           adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          adb shell am instrument -w -e class com.mynote.app.BookInkTest,com.mynote.app.NativeEditorStartupTest,com.mynote.app.PdfRegionRenderTest com.mynote.app.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt
+          adb shell am instrument -w -e class com.mynote.app.InkTileTest,com.mynote.app.BookInkTest,com.mynote.app.NativeEditorStartupTest,com.mynote.app.PdfRegionRenderTest com.mynote.app.test/androidx.test.runner.AndroidJUnitRunner | tee result.txt
           grep -Eq 'OK \([1-9][0-9]* tests?\)' result.txt
       - name: Capture sample notebook screens
         if: always()

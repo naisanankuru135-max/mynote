@@ -29,6 +29,7 @@ internal fun PdfDetailLayer(
   key(page.id, preview, page.rotationDegrees, index, page.pdfSourceFileName, x, y, region) {
     val detail by produceState<Bitmap?>(null) {
       delay(180)
+      WritingLoad.awaitIdle()
       val file = try {
         page.pdfSourceFileName?.takeIf { it.isNotBlank() }?.let {
           repository.getPdfSourceFile(notebookId, it)

@@ -270,6 +270,14 @@ fun DrawingSurface(
   val currentOnNudgeEnd by rememberUpdatedState(onNudgeEnd)
 
   // Ink strokes are immutable. Reuse geometry across pan, zoom and append-only edits.
+  val tiles = remember { if (android.os.Build.VERSION.SDK_INT >= 29) InkTiles() else null }
+  var settled by remember { mutableStateOf(camera) }
+  androidx.compose.runtime.LaunchedEffect(camera) {
+    if (settled != camera) {
+      kotlinx.coroutines.delay(100)
+      settled = camera
+    }
+  }
   val customPaths = remember { java.util.WeakHashMap<Stroke, android.graphics.Path>() }
   val inkBounds = remember { java.util.WeakHashMap<Stroke, android.graphics.RectF>() }
   val highlighterFamily by remember { lazy(LazyThreadSafetyMode.NONE) { StockBrushes.highlighter() } }
@@ -291,6 +299,12 @@ fun DrawingSurface(
     // Layer 1: Dry ink across all visible layers (bottom-to-top) + Stylus Hover Cursor
     Canvas(modifier = Modifier.fillMaxSize()) {
       val nativeCanvas = drawContext.canvas.nativeCanvas
+      val tilePass = if (android.os.Build.VERSION.SDK_INT >= 29 && nativeCanvas.isHardwareAccelerated &&
+        settled == camera && inkReplayCutoffMs == null && audioSyncCutoffMs == null && !hideAllAnnotations) tiles else null
+      if (android.os.Build.VERSION.SDK_INT >= 29 && tiles != null) {
+        com.mynote.app.data.WritingLoad.generation // request a draw when Android signals memory pressure
+        tiles.begin(size.width.toInt(), size.height.toInt(), com.mynote.app.data.WritingLoad.budget())
+      }
       val bounds = drawContext.size.toRect()
       var replayTipWorld: Offset? = null
       var replayTipMatrix: android.graphics.Matrix? = null
@@ -495,6 +509,30 @@ fun DrawingSurface(
         val viewport = android.graphics.RectF(0f, 0f, size.width, size.height)
         val inverse = android.graphics.Matrix()
         val canCull = strokeMatrix.invert(inverse) && inverse.mapRect(viewport) && inkReplayCutoffMs == null
+        if (combined is InkChunks && canCull) {
+          // Keep the two blend passes in the original order, including across chunk boundaries.
+          for (block in combined.blocks) {
+            val index = block.index()
+            if (index.markerCount == 0 || !android.graphics.RectF.intersects(index.bounds, viewport)) continue
+            for (n in 0 until index.markerCount) {
+              val i = index.markers[n]
+              if (index.visible(i, viewport)) drawSingleStroke(block.items[i], strokeMatrix)
+            }
+          }
+          for (block in combined.blocks) {
+            val index = block.index()
+            if (index.normalCount == 0 || !android.graphics.RectF.intersects(index.bounds, viewport)) continue
+            // Keep the growing tail live. The next full block is recorded exactly once.
+            if (android.os.Build.VERSION.SDK_INT >= 29 && tilePass != null && canvasStrokeRenderer != null &&
+              (block.items.size == InkChunks.BLOCK || block !== combined.blocks.last()) &&
+              tilePass.draw(nativeCanvas, canvasStrokeRenderer, block, strokeMatrix)) continue
+            for (n in 0 until index.normalCount) {
+              val i = index.normal[n]
+              if (index.visible(i, viewport)) drawSingleStroke(block.items[i], strokeMatrix)
+            }
+          }
+          return
+        }
         fun drawVisible(item: TimedStroke) {
           if (canCull && combined.size >= 80 && item.customBrushId == null) {
             val box = inkBounds[item.stroke] ?: item.stroke.shape.computeBoundingBox()?.let { b ->
@@ -545,9 +583,9 @@ fun DrawingSurface(
           if (!layer.isVisible) return@fastForEach
           val baseList = layer.strokes
           val combined: List<TimedStroke> = if (layer.id == activeLayerId && pendingStrokes.isNotEmpty() && lastSeenGeneration == strokeRenderGeneration) {
-            baseList + pendingStrokes
+            InkChunks.append(baseList, pendingStrokes
               .filter { pending -> baseList.none { it.stroke === pending } }
-              .map { TimedStroke(it) }
+              .map { TimedStroke(it) })
           } else {
             baseList
           }
@@ -564,6 +602,8 @@ fun DrawingSurface(
           }
         }
       }
+
+      if (android.os.Build.VERSION.SDK_INT >= 29) tiles?.end()
 
       // G-28: Audio Ink Replay active nib tip
       val rTip = replayTipWorld
@@ -848,6 +888,7 @@ fun DrawingSurface(
               val event = awaitPointerEvent(PointerEventPass.Initial)
               val pressedChanges = event.changes.filter { it.pressed }
               val pressedCount = pressedChanges.size
+              if (writingStarted || pressedCount > 0 && currentActiveToolState == EditorTool.ERASER) com.mynote.app.data.WritingLoad.touch()
 
               if (pressedCount == 0) {
                 if (writingStarted) railProximity(null)
@@ -956,6 +997,7 @@ fun DrawingSurface(
                   (touchChanges.first().position - (firstTouchScreenPos ?: touchChanges.first().position)).getDistance() > 6f * currentDensity
                 if (stylus || fingerDraw) {
                   writingStarted = true
+                  com.mynote.app.data.WritingLoad.touch()
                   currentOnWritingStart()
                 }
               }

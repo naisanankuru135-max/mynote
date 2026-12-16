@@ -1268,6 +1268,8 @@ data class SerializedStroke(
   val colorLong: Long,
   val epsilon: Float,
   val toolType: PenToolType,
+  @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+  @kotlinx.serialization.EncodeDefault
   val timestampMs: Long = System.currentTimeMillis(),
   val groupId: String? = null,
   val anchorImageId: String? = null,

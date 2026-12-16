@@ -1,0 +1,98 @@
+package com.mynote.app.ui.editor
+
+import com.mynote.app.data.*
+import java.io.File
+import java.io.IOException
+import kotlinx.serialization.json.Json
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class InkPerformance64Test {
+  @get:Rule val temp = TemporaryFolder()
+  private val delta = LayerDelta(Json)
+  private val file by lazy { temp.newFile("layer.json") }
+  private fun encode(i: Int) = SerializedStroke("input-$i", 1.75f, 12345, .01f,
+    PenToolType.BALLPOINT, 1000L + i, groupId = "g$i", anchorImageId = "x$i", customBrushId = "brush$i")
+
+  private fun save(items: List<Int>): Int = delta.save(file, items, ::encode) { write ->
+    val staged = File(temp.root, "staged")
+    staged.outputStream().use { write(it) }
+    staged.copyTo(file, overwrite = true)
+  }
+  private fun checkJson(items: List<Int>) {
+    assertEquals(items.map(::encode), Json.decodeFromString<SerializedLayerStrokes>(file.readText()).strokes)
+  }
+
+  @Test fun appendReusesAllSealedRangesAndKeepsTheLegacyFile() {
+    val original = InkChunks.indexed((0 until 10240).toList())
+    assertEquals(10240, save(original))
+    val edited = InkChunks.append(original, listOf(10240))
+    assertEquals(1, save(edited))
+    checkJson(edited)
+    assertEquals(0, save(original))
+    checkJson(original)
+    assertEquals(0, save(emptyList()))
+    checkJson(emptyList())
+  }
+
+  @Test fun isolatedDeletionReusesLaterBlocksAndSupportsUndo() {
+    val original = InkChunks.indexed((0 until 1024).toList()) as InkChunks<Int>
+    save(original)
+    val edited = original.transformBlocks { b -> if (302 in b.items) b.items - 302 else null }
+    assertEquals(127, save(edited))
+    assertEquals((0 until 1024).toList() - 302, edited)
+    checkJson(edited)
+    val appended = InkChunks.append(edited, listOf(-1,-2))
+    assertEquals(2, save(appended))
+    checkJson(appended)
+    assertEquals(128, save(original))
+    checkJson(original)
+  }
+
+  @Test fun overwrittenSourceAndAbortedPublishCannotReuseBadRanges() {
+    val original = InkChunks.indexed((0 until 512).toList())
+    save(original)
+    file.writeText(file.readText().replace("input-203", "input-999"))
+    assertEquals(128, save(original))
+    checkJson(original)
+    val changed = InkChunks.append(original, listOf(999))
+    assertThrows(IOException::class.java) {
+      delta.save(file, changed, ::encode) { write ->
+        write(java.io.ByteArrayOutputStream())
+        throw IOException("storage full")
+      }
+    }
+    checkJson(original)
+    file.writeText("short")
+    assertEquals(changed.size, save(changed))
+    checkJson(changed)
+  }
+
+  @Test fun fiftyThousandItemsKeepStablePrefixesAndIndexAfterFragmentation() {
+    val original = InkChunks.indexed((0 until 50000).toList()) as InkChunks<Int>
+    var list: List<Int> = original
+    val reference = original.toMutableList()
+    repeat(40) { step ->
+      val deleted = 41 + step * 439
+      list = (list as InkChunks<Int>).transformBlocks { b -> if (deleted in b.items) b.items - deleted else null }
+      reference.remove(deleted)
+      list = InkChunks.append(list, listOf(-step))
+      reference.add(-step)
+    }
+    assertEquals(reference, list)
+    assertEquals(49999, original.last())
+    assertSame(original.blocks[2], (list as InkChunks<Int>).blocks[2])
+  }
+
+  @Test fun optionalWorkScalesDownBeforeTheHeapIsFull() {
+    val normal = inkBudget(512L * MIB, 300L * MIB, false)
+    val limited = inkBudget(512L * MIB, 60L * MIB, false)
+    assertTrue(normal.nodes > limited.nodes)
+    assertTrue(limited.samples < normal.samples)
+    assertEquals(0, limited.neighbours)
+    assertEquals(0, inkBudget(512L * MIB, 25L * MIB, false).nodes)
+    assertEquals(0, inkBudget(512L * MIB, 490L * MIB, true).nodes)
+  }
+}

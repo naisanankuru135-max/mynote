@@ -29,8 +29,10 @@ internal class ShelfPreview(private val repository: NotebookRepository) {
     val key = "${meta.id}:${meta.updatedAtMs}:${meta.pageIds.firstOrNull()}"
     cache.get(key)?.let { return it }
     delay(180) // avoid even opening files when a card scrolls past
+    WritingLoad.awaitIdle()
     return withContext(Dispatchers.IO) {
       gate.withLock {
+        WritingLoad.awaitIdle()
         cache.get(key)?.let { return@withLock it }
         val runtime = Runtime.getRuntime()
         if (runtime.maxMemory() - runtime.totalMemory() + runtime.freeMemory() < 24L * 1024 * 1024) {
@@ -223,6 +225,7 @@ internal class ShelfPreview(private val repository: NotebookRepository) {
           beginArray()
           while (hasNext() && count < limit && samples < 40000) {
             job.ensureActive()
+            if (count % 32 == 0) WritingLoad.awaitIdle()
             var data = ""
             var color = 0L
             var width = 1f

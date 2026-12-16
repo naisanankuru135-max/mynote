@@ -97,6 +97,7 @@ import com.mynote.app.data.PageLayoutMode
 import com.mynote.app.data.PageMargin
 import com.mynote.app.data.PageMeta
 import com.mynote.app.data.displayPageIds
+import com.mynote.app.data.WritingLoad
 import com.mynote.app.data.previewPixelBudget
 import com.mynote.app.data.PageObjects
 import com.mynote.app.data.PaperGradientMath
@@ -626,7 +627,9 @@ class EditorViewModel(
   private suspend fun loadPageStrokes(page: PageMeta): Map<String, List<TimedStroke>> {
     val result = mutableMapOf<String, List<TimedStroke>>()
     for (layer in page.layers) {
-      result[layer.id] = repository.loadLayerStrokes(notebookId, page.id, layer.id)
+      val strokes = repository.loadLayerStrokes(notebookId, page.id, layer.id)
+      result[layer.id] = if (strokes.size < InkChunks.BLOCK) strokes
+        else withContext(Dispatchers.Default) { prepareInk(strokes) }
     }
     return result
   }
@@ -644,6 +647,8 @@ class EditorViewModel(
     if (indices.isNotEmpty()) {
       pdfPrefetch = viewModelScope.launch {
         kotlinx.coroutines.delay(120)
+        WritingLoad.awaitIdle()
+        if (WritingLoad.budget().neighbours == 0) return@launch
         PdfHelper.prefetchPdfPages(pdfFile, indices.take(1), 1440, rotations)
       }
     }
@@ -899,7 +904,7 @@ class EditorViewModel(
     val horizontal = state.pageLayoutMode == PageLayoutMode.HORIZONTAL_CONTINUOUS
     val start = -(if (horizontal) state.camera.panX else state.camera.panY) / scale
     val end = start + (if (horizontal) viewportWidthPx else viewportHeightPx) / scale
-    val newRange = VerticalStripLayout.visiblePageIndices(metrics, start, end, bufferPages = 1)
+    val newRange = VerticalStripLayout.visiblePageIndices(metrics, start, end, bufferPages = WritingLoad.budget().neighbours)
     val centerIdx = VerticalStripLayout.centerPageIndex(metrics, (start + end) / 2f)
 
     val rangeChanged = newRange != state.visibleStripRange
@@ -1498,10 +1503,10 @@ class EditorViewModel(
           val p = state.pages[index]
           val layer = p.layers.firstOrNull { it.id == state.activeLayerId } ?: p.layers.first()
           val existing = if (index == state.currentPageIndex) state.layerStrokes else previous
-          val next = existing[layer.id].orEmpty() + strokes.map {
+          val next = InkChunks.append(existing[layer.id].orEmpty(), strokes.map {
             val timed = TimedStroke(it, now)
             if (index == left) timed else StrokeTransform.transform(timed, -spine, 0f)
-          }
+          })
           Triple(p.id, layer.id, existing + (layer.id to next))
         }
         val maps = edits.associate { it.first to it.third }
@@ -1555,7 +1560,7 @@ class EditorViewModel(
         ?: repository.loadLayerStrokes(notebookId, targetPage.id, layerId)
       val now = System.currentTimeMillis()
       val added = newStrokes.map { TimedStroke(it, now) }
-      val nextList = existing + added
+      val nextList = InkChunks.append(existing, added)
       _uiState.update { cur ->
         val pageMap = (cur.stripLayerStrokes[targetPage.id] ?: emptyMap()) + (layerId to nextList)
         cur.copy(stripLayerStrokes = cur.stripLayerStrokes + (targetPage.id to pageMap))
@@ -1649,41 +1654,21 @@ class EditorViewModel(
     } else {
       val onlyHighlighter = state.eraserMode == EraserMode.HIGHLIGHTER_ONLY || effFilter == EraserFilter.HIGHLIGHTER_ONLY
       val skipHighlighter = effFilter == EraserFilter.INK_ONLY
-      when {
-        onlyHighlighter -> working.filterNot { item ->
-          item.stroke.brush.family == StockBrushes.highlighter() &&
-            item.stroke.shape.intersects(eraserBox, meshToEraser)
-        }
-        state.eraserMode == EraserMode.PARTIAL_SEGMENT -> {
-          val worldPt = paneCamera.screenToWorldPoint(Offset(screenX, screenY), density)
-          val start = paneCamera.screenToWorldPoint(Offset(from.x, from.y), density)
-          val radiusDp = effectivePad / (paneCamera.zoom * density)
-          working.flatMap { item ->
-            if ((!skipHighlighter || item.stroke.brush.family != StockBrushes.highlighter()) &&
-              item.stroke.shape.intersects(eraserBox, meshToEraser)
-            ) {
-              StrokeTransform.erasePartialSegment(item, worldPt.x, worldPt.y, radiusDp, start.x, start.y)
-            } else {
-              listOf(item)
-            }
-          }
-        }
-        state.eraserMode == EraserMode.ZERO_WIDTH_SLICE -> {
-          val prevW = paneCamera.screenToWorldPoint(Offset(from.x, from.y), density)
-          val currW = paneCamera.screenToWorldPoint(Offset(screenX, screenY), density)
-          working.flatMap { item ->
-            if ((!skipHighlighter || item.stroke.brush.family != StockBrushes.highlighter()) &&
-              item.stroke.shape.intersects(eraserBox, meshToEraser)
-            ) {
-              com.mynote.app.data.StrokePostEditEngine.sliceTimedStrokeBySegment(item, prevW, currW) ?: listOf(item)
-            } else {
-              listOf(item)
-            }
-          }
-        }
-        else -> working.filterNot { item ->
-          (!skipHighlighter || item.stroke.brush.family != StockBrushes.highlighter()) &&
-            item.stroke.shape.intersects(eraserBox, meshToEraser)
+      val start = paneCamera.screenToWorldPoint(Offset(from.x, from.y), density)
+      val end = paneCamera.screenToWorldPoint(Offset(screenX, screenY), density)
+      val radius = effectivePad / (paneCamera.zoom * density)
+      val marker = StockBrushes.highlighter()
+      working.editNear(start, end, radius) { item ->
+        val isMarker = item.stroke.brush.family == marker
+        when {
+          (if (onlyHighlighter) !isMarker else skipHighlighter && isMarker) -> null
+          !item.stroke.shape.intersects(eraserBox, meshToEraser) -> null
+          onlyHighlighter -> emptyList()
+          state.eraserMode == EraserMode.PARTIAL_SEGMENT ->
+            StrokeTransform.erasePartialSegment(item, end.x, end.y, radius, start.x, start.y)
+          state.eraserMode == EraserMode.ZERO_WIDTH_SLICE ->
+            com.mynote.app.data.StrokePostEditEngine.sliceTimedStrokeBySegment(item, start, end)
+          else -> emptyList()
         }
       }
     }
@@ -2107,8 +2092,8 @@ class EditorViewModel(
     ) {
       val scribbleBox = localizedStrokes.first().shape.computeBoundingBox()
       val survivors = if (scribbleBox != null) {
-        existing.filterNot { prev ->
-          prev.stroke.shape.intersects(scribbleBox, AffineTransform.IDENTITY)
+        existing.editNear(Offset(scribbleBox.xMin, scribbleBox.yMin), Offset(scribbleBox.xMax, scribbleBox.yMax), 0f) { prev ->
+          if (prev.stroke.shape.intersects(scribbleBox, AffineTransform.IDENTITY)) emptyList() else null
         }
       } else {
         existing
@@ -2295,6 +2280,7 @@ class EditorViewModel(
       liveMathJob?.cancel()
       liveMathJob = viewModelScope.launch {
         delay(680L)
+        WritingLoad.awaitIdle()
         val latest = _uiState.value
         val curList = latest.layerStrokes[layerId].orEmpty()
         if (curList.isEmpty()) return@launch
@@ -2304,11 +2290,12 @@ class EditorViewModel(
           val targetCenterY = (anchorBox.yMin + anchorBox.yMax) * 0.5f
           val anchorH = (anchorBox.yMax - anchorBox.yMin).coerceAtLeast(24f)
           val yTolerance = (anchorH * 1.9f).coerceIn(48f, 110f)
-          val sameRow = curList.filter { ts ->
+          val sameRow = withContext(Dispatchers.Default) { curList.filter { ts ->
+            if (kotlin.math.abs(now - ts.timestampMs) > 45_000L) return@filter false
             val b = ts.stroke.shape.computeBoundingBox() ?: return@filter false
             val cy = (b.yMin + b.yMax) * 0.5f
-            kotlin.math.abs(cy - targetCenterY) <= yTolerance && kotlin.math.abs(now - ts.timestampMs) <= 45_000L
-          }.sortedBy { it.stroke.shape.computeBoundingBox()?.xMin ?: 0f }
+            kotlin.math.abs(cy - targetCenterY) <= yTolerance
+          }.sortedBy { it.stroke.shape.computeBoundingBox()?.xMin ?: 0f } }
           // Keep contiguous expression cluster ending at anchorStroke's cluster
           if (sameRow.size <= 1) sameRow else {
             val anchorX = anchorBox.xMax
@@ -2477,41 +2464,21 @@ class EditorViewModel(
 
     val onlyHighlighter = state.eraserMode == EraserMode.HIGHLIGHTER_ONLY || effFilter == EraserFilter.HIGHLIGHTER_ONLY
     val skipHighlighter = effFilter == EraserFilter.INK_ONLY
-    val survivors: List<TimedStroke> = when {
-      onlyHighlighter -> working.filterNot { item ->
-        item.stroke.brush.family == StockBrushes.highlighter() &&
-          item.stroke.shape.intersects(eraserBox, meshToEraser)
-      }
-      state.eraserMode == EraserMode.PARTIAL_SEGMENT -> {
-        val worldPt = pageCam.screenToWorldPoint(Offset(screenX, screenY), density)
-        val start = pageCam.screenToWorldPoint(Offset(from.x, from.y), density)
-        val radiusDp = effectivePad / (pageCam.zoom * density)
-        working.flatMap { item ->
-          if ((!skipHighlighter || item.stroke.brush.family != StockBrushes.highlighter()) &&
-            item.stroke.shape.intersects(eraserBox, meshToEraser)
-          ) {
-            StrokeTransform.erasePartialSegment(item, worldPt.x, worldPt.y, radiusDp, start.x, start.y)
-          } else {
-            listOf(item)
-          }
-        }
-      }
-      state.eraserMode == EraserMode.ZERO_WIDTH_SLICE -> {
-        val prevW = pageCam.screenToWorldPoint(Offset(from.x, from.y), density)
-        val currW = pageCam.screenToWorldPoint(Offset(screenX, screenY), density)
-        working.flatMap { item ->
-          if ((!skipHighlighter || item.stroke.brush.family != StockBrushes.highlighter()) &&
-            item.stroke.shape.intersects(eraserBox, meshToEraser)
-          ) {
-            com.mynote.app.data.StrokePostEditEngine.sliceTimedStrokeBySegment(item, prevW, currW) ?: listOf(item)
-          } else {
-            listOf(item)
-          }
-        }
-      }
-      else -> working.filterNot { item ->
-        (!skipHighlighter || item.stroke.brush.family != StockBrushes.highlighter()) &&
-          item.stroke.shape.intersects(eraserBox, meshToEraser)
+    val start = pageCam.screenToWorldPoint(Offset(from.x, from.y), density)
+    val end = pageCam.screenToWorldPoint(Offset(screenX, screenY), density)
+    val radius = effectivePad / (pageCam.zoom * density)
+    val marker = StockBrushes.highlighter()
+    val survivors = working.editNear(start, end, radius) { item ->
+      val isMarker = item.stroke.brush.family == marker
+      when {
+        (if (onlyHighlighter) !isMarker else skipHighlighter && isMarker) -> null
+        !item.stroke.shape.intersects(eraserBox, meshToEraser) -> null
+        onlyHighlighter -> emptyList()
+        state.eraserMode == EraserMode.PARTIAL_SEGMENT ->
+          StrokeTransform.erasePartialSegment(item, end.x, end.y, radius, start.x, start.y)
+        state.eraserMode == EraserMode.ZERO_WIDTH_SLICE ->
+          com.mynote.app.data.StrokePostEditEngine.sliceTimedStrokeBySegment(item, start, end)
+        else -> emptyList()
       }
     }
     previousErasePoint = currentVec
@@ -2679,8 +2646,10 @@ class EditorViewModel(
     var bBottom = Float.NEGATIVE_INFINITY
 
     if (state.lassoFilter == LassoFilter.ALL || state.lassoFilter == LassoFilter.INK_ONLY) {
-      activeStrokes.forEachIndexed { idx, timed ->
-        val box = timed.stroke.shape.computeBoundingBox() ?: return@forEachIndexed
+      val area = android.graphics.RectF(points.minOf { it.x } - 1f, points.minOf { it.y } - 1f,
+        points.maxOf { it.x } + 1f, points.maxOf { it.y } + 1f)
+      activeStrokes.visitCandidates(area) { idx, timed ->
+        val box = timed.stroke.shape.computeBoundingBox() ?: return@visitCandidates
         val cx = (box.xMin + box.xMax) * 0.5f
         val cy = (box.yMin + box.yMax) * 0.5f
         val centerHit = StrokeTransform.isPointInPolygon(cx, cy, polyPairs)
@@ -6012,6 +5981,23 @@ class EditorViewModel(
   }
 
   @Volatile private var editVersion = 0L
+  // Optional work must never occupy the FIFO that protects page saves and read barriers.
+  private val idleWork = kotlinx.coroutines.channels.Channel<Int>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+  private val idleWorker = MyNotePersistenceScope.scope.launch {
+    for (first in idleWork) {
+      WritingLoad.awaitIdle()
+      var count = first
+      while (true) count += idleWork.tryReceive().getOrNull() ?: break
+      try {
+        if (count > 0) repository.recordStudyActivity(strokesDelta = count)
+        WritingLoad.awaitIdle()
+        repository.runSafAutoBackupIfConfigured(getApplication())
+      } catch (error: Exception) {
+        android.util.Log.w("EditorViewModel", "Deferred maintenance failed", error)
+      }
+    }
+  }
+
   private fun scheduleDeferredMetaFlush() {
     val version = ++editVersion
     _uiState.update { it.copy(savingEdits = true) }
@@ -6024,8 +6010,7 @@ class EditorViewModel(
       persistenceQueue.trySend {
         repository.saveNotebookDocument(docSnapshot)
         _uiState.update { if (editVersion == version) it.copy(savingEdits = false) else it }
-        if (strokesDelta > 0) repository.recordStudyActivity(strokesDelta = strokesDelta)
-        repository.runSafAutoBackupIfConfigured(getApplication())
+        idleWork.trySend(strokesDelta)
       }
     }
   }
@@ -6047,10 +6032,7 @@ class EditorViewModel(
         repository.saveNotebookDocument(docSnap)
       }
       _uiState.update { if (editVersion == version) it.copy(savingEdits = false) else it }
-      if (strokesDelta > 0) {
-        repository.recordStudyActivity(strokesDelta = strokesDelta)
-      }
-      repository.runSafAutoBackupIfConfigured(getApplication())
+      idleWork.trySend(strokesDelta)
     }
   }
 
@@ -6076,7 +6058,7 @@ class EditorViewModel(
     persistenceQueue.trySend {
       repository.saveNotebookDocument(docSnapshot)
       _uiState.update { if (editVersion == version) it.copy(savingEdits = false) else it }
-      repository.runSafAutoBackupIfConfigured(getApplication())
+      idleWork.trySend(0)
     }
   }
 
@@ -6352,6 +6334,7 @@ class EditorViewModel(
     }
     hyperlinkJob = launchPageRead {
       kotlinx.coroutines.delay(180)
+      WritingLoad.awaitIdle()
       val links = hyperlinkMutex.withLock { PdfAdvancedHelper.extractHyperlinks(pdfFile, pdfIdx) }
       _uiState.update { cur ->
         if (cur.currentPage?.id == page.id) cur.copy(pageHyperlinks = links) else cur
@@ -7189,7 +7172,7 @@ class EditorViewModel(
     val existingObj = _uiState.value.stripPageObjects[page.id]
     if (existing != null && existingObj != null) return existing to existingObj
     val strokes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-      page.layers.associate { layer -> layer.id to repository.loadLayerStrokes(notebookId, page.id, layer.id) }
+      loadPageStrokes(page)
     }
     val objs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
       repository.loadPageObjects(notebookId, page.id)
@@ -9858,6 +9841,7 @@ class EditorViewModel(
       }
       if (docSnap != null) repository.pruneOrphanMediaFiles(notebookId)
     }
+    persistenceQueue.trySend { idleWork.close() }
     persistenceQueue.close()
     ambientSoundEngine.stop()
     liveSpeechTranscriber.stop()
