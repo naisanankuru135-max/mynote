@@ -20,12 +20,34 @@ internal interface InkBlocks<T> {
  * Called under the repository IO lock. Do not publish offsets until atomic replacement succeeds.
  */
 internal class LayerDelta(private val json: Json) {
-  private data class Range(val start: Long, val length: Int, val checksum: Long)
+  private data class Range(val start: Long, val length: Int, val checksum: Long, val cumulative: Long)
   private val files = object : LinkedHashMap<File, IdentityHashMap<Any, Range>>(8, .75f, true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<File, IdentityHashMap<Any, Range>>?) = size > 8
   }
   private val prefix = "{\"strokes\":[".toByteArray()
   private val suffix = "]}".toByteArray()
+
+  data class Prefix(val count: Int, val length: Long, val checksum: Long)
+
+  // A journal may only depend on an unchanged contiguous prefix in the durable file.
+  fun <T> prefixOf(file: File, items: List<T>): Prefix? {
+    val old = files[file] ?: return null
+    @Suppress("UNCHECKED_CAST")
+    val blocks = items as? InkBlocks<T> ?: return null
+    var prefixEnd = prefix.size.toLong()
+    var matched = 0
+    var crc = 0L
+    var done = false
+    blocks.visitBlocks { token, values ->
+      val range = old[token]
+      if (!done && range != null && range.start == prefixEnd + (if (matched == 0) 0 else 1)) {
+        prefixEnd = range.start + range.length
+        matched += values.size
+        crc = range.cumulative
+      } else done = true
+    }
+    return if (matched < 128 || items.size - matched > 128) null else Prefix(matched, prefixEnd, crc)
+  }
 
   internal fun <T> save(file: File, items: List<T>, encode: (T) -> SerializedStroke,
     publish: ((OutputStream) -> Unit) -> Unit): Int {
@@ -34,9 +56,10 @@ internal class LayerDelta(private val json: Json) {
     var encoded = 0
     val previous = if (old != null && file.isFile) try { RandomAccessFile(file, "r") }
       catch (_: java.io.IOException) { null } else null
-    previous.use { input ->
-      publish { stream ->
-        val out = stream.buffered(65536)
+    publish { stream ->
+      previous.use { input ->
+        val aggregate = CRC32()
+        val out = java.util.zip.CheckedOutputStream(stream.buffered(65536), aggregate)
         out.write(prefix)
         var position = prefix.size.toLong()
         val crc = CRC32()
@@ -75,7 +98,7 @@ internal class LayerDelta(private val json: Json) {
           }
           val length = position - start
           if (token != null && length in 1L..524288L && next.size < 4096)
-            next[token] = Range(start, length.toInt(), crc.value)
+            next[token] = Range(start, length.toInt(), crc.value, aggregate.value)
         }
         @Suppress("UNCHECKED_CAST")
         val blocks = items as? InkBlocks<T>

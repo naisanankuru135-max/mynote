@@ -4,7 +4,6 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.graphics.RenderNode
-import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.core.graphics.withSave
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
@@ -13,9 +12,9 @@ import com.mynote.app.data.TimedStroke
 import java.util.IdentityHashMap
 
 /**
- * Cache native vector draw commands, never scaled bitmaps. Each disjoint screen tile records
- * complete strokes with the same world matrix and integer clip. Nodes stay at the canvas origin
- * (including for tiles away from the origin) to preserve shader coordinates and antialiasing.
+ * Cache native vector draw commands, never scaled bitmaps. Each run is owned by a screen
+ * tile. A stroke crossing the boundary is recorded only once, in full, with a conservative
+ * overlap. Do not clip paths or reorder intersecting ink even where adjacent tiles overlap.
  * Each immutable block is one revision. A replacement cannot hit the previous revision.
  */
 @RequiresApi(29)
@@ -81,49 +80,46 @@ internal class InkTiles {
 
   private fun record(renderer: CanvasStrokeRenderer, block: InkChunks.Block<TimedStroke>,
     matrix: Matrix, index: InkGeometry): Entry? {
-    val edge = 640
-    val cols = (width + edge - 1) / edge
-    val rows = (height + edge - 1) / edge
-    if (cols * rows !in 1..256) return null
-    val groups = arrayOfNulls<MutableList<Int>>(cols * rows)
+    val edge = 640f
     val rect = RectF()
-    var count = 0
+    val owner = RectF()
+    // Keep chronological runs. Switching tiles closes a run instead of sorting by tile,
+    // which could change the colour where semi-transparent strokes cross.
+    val tiles = ArrayList<RenderNode>()
     var cost = 0L
-    for (n in 0 until index.normalCount) {
-      val i = index.normal[n]
-      matrix.mapRect(rect, index.boxes[i])
-      if (!rect.intersect(0f, 0f, width.toFloat(), height.toFloat())) continue
-      for (row in rect.top.toInt()/edge..minOf(rows-1, rect.bottom.toInt()/edge)) {
-        for (col in rect.left.toInt()/edge..minOf(cols-1, rect.right.toInt()/edge)) {
-          val key = row * cols + col
-          val group = groups[key] ?: ArrayList<Int>().also { groups[key] = it; count++ }
-          cost += block.items[i].stroke.inputs.size
-          if (cost > samples || count > remaining) return null
-          group.add(i)
-        }
-      }
-    }
-    if (count == 0) return null
-    val tiles = ArrayList<RenderNode>(count)
-    for (key in groups.indices) {
-      val group = groups[key] ?: continue
-      val left = key % cols * edge
-      val top = key / cols * edge
+    var start = 0
+    while (start < index.normalCount) {
+      val first = index.normal[start]
+      matrix.mapRect(rect, index.boxes[first])
+      if (!rect.intersect(0f, 0f, width.toFloat(), height.toFloat())) { start++; continue }
+      if (tiles.size >= remaining) return null
+      val left = (rect.centerX() / edge).toInt() * edge
+      val top = (rect.centerY() / edge).toInt() * edge
+      owner.set(left, top, left + edge, top + edge)
       val node = RenderNode("MyNote ink tile")
       node.setPosition(0, 0, width, height)
       node.setClipToBounds(false)
       val recording = node.beginRecording()
       try {
-        recording.clipRect(left, top, minOf(left + edge, width), minOf(top + edge, height))
-        recording.withSave {
-          concat(matrix)
-          for (i in group) renderer.draw(canvas = this, stroke = block.items[i].stroke, strokeToScreenTransform = matrix)
+        while (start < index.normalCount) {
+          val i = index.normal[start]
+          matrix.mapRect(rect, index.boxes[i])
+          if (!rect.intersect(0f, 0f, width.toFloat(), height.toFloat())) { start++; continue }
+          if (!RectF.intersects(owner, rect)) break
+          val stroke = block.items[i].stroke
+          cost += stroke.inputs.size
+          recording.withSave {
+            concat(matrix)
+            renderer.draw(canvas = this, stroke = stroke, strokeToScreenTransform = matrix)
+          }
+          start++
         }
       } finally {
         node.endRecording()
       }
       tiles += node
     }
+    if (tiles.isEmpty()) return null
     return Entry(Matrix(matrix), tiles, cost, frame)
   }
 }

@@ -22,6 +22,40 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class BookInkTest {
+  @Test fun checkpointSurvivesRepositoryRestartAndBackupAndKeepsInputBytes() = runBlocking {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val dir = File(app.cacheDir, UUID.randomUUID().toString())
+    val repo = FileNotebookRepository(dir)
+    val meta = repo.createNotebook("高速保存", NotebookMode.PAGED, PaperTemplate.GRID, 0xff006655)
+    val page = requireNotNull(repo.loadNotebookDocument(meta.id)).pages.first()
+    val layer = page.layers.first().id
+    val batch = MutableStrokeInputBatch()
+    batch.add(InputToolType.STYLUS, 12.25f, 53.75f, 0L)
+    batch.add(InputToolType.STYLUS, 80.5f, 115.375f, 35L)
+    val line = Stroke(brush = defaultPenBox().first().toBrush(), inputs = batch)
+    val original = prepareInk(List(256) { TimedStroke(line, 1000L + it) })
+    repo.checkpointInk(meta.id, page.id, layer, original)
+    val extra = TimedStroke(line, 3000L, groupId = "g")
+    val next = InkChunks.append(original, listOf(extra))
+    repo.checkpointInk(meta.id, page.id, layer, next)
+    val journal = File(dir, "ink-tail-v1.pending")
+    assertTrue(journal.isFile)
+    val reopened = FileNotebookRepository(dir).loadLayerStrokes(meta.id, page.id, layer)
+    assertEquals(257, reopened.size)
+    assertEquals(StrokeSerialization.serialize(extra), StrokeSerialization.serialize(reopened.last()))
+    assertFalse(journal.exists())
+    repo.checkpointInk(meta.id, page.id, layer, InkChunks.append(next, listOf(extra.copy(timestampMs = 4000L))))
+    assertTrue(journal.isFile)
+    val archive = java.io.ByteArrayOutputStream()
+    repo.exportBackupZip(meta.id, archive)
+    assertFalse(journal.exists())
+    val restored = FileNotebookRepository(File(app.cacheDir, UUID.randomUUID().toString()))
+    val imported = requireNotNull(restored.importBackupZip(archive.toByteArray().inputStream()))
+    val recovered = restored.loadLayerStrokes(imported.id, page.id, layer)
+    assertEquals(258, recovered.size)
+    assertEquals(4000L, recovered.last().timestampMs)
+  }
+
   @Test fun shelfPreviewRendersInkWithoutOpeningTheEditor() = runBlocking {
     val app = ApplicationProvider.getApplicationContext<Application>()
     val repo = FileNotebookRepository(File(app.cacheDir, UUID.randomUUID().toString()))

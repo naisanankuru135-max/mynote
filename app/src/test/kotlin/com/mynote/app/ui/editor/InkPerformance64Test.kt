@@ -70,6 +70,61 @@ class InkPerformance64Test {
     checkJson(changed)
   }
 
+  private fun journal() = InkTail(temp.root, Json) { target, write ->
+    val staged = File(temp.root, "committing")
+    staged.outputStream().use { write(it) }
+    java.nio.file.Files.move(staged.toPath(), target.toPath(),
+      java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+  }
+
+  private fun layer() = File(temp.root,"notebooks/book/pages/page/layers/ink.json").also { it.parentFile.mkdirs() }
+
+  @Test fun subsequentCheckpointsReplaceTheTailAndReplayExactlyOnce() {
+    val target = layer()
+    val initial = InkChunks.indexed((0 until 1024).toList())
+    delta.save(target,initial,::encode) { write -> target.outputStream().use { write(it) } }
+    val original = target.readBytes()
+    val pending = File(temp.root, "ink-tail-v1.pending")
+    val writer = journal()
+    var list = initial
+    repeat(10) { i ->
+      list = InkChunks.append(list,listOf(2000+i))
+      assertTrue(writer.stage(target,requireNotNull(delta.prefixOf(target, list)), list, ::encode))
+      assertTrue(pending.length() < original.size / 10)
+      assertArrayEquals(original, target.readBytes())
+    }
+    val checkpoint = pending.readBytes()
+    journal().flush()
+    assertFalse(pending.exists())
+    val committed = target.readBytes()
+    assertEquals(list.map(::encode), Json.decodeFromString<SerializedLayerStrokes>(target.readText()).strokes)
+    // Simulate a process death after publishing JSON but before unlinking the journal.
+    pending.writeBytes(checkpoint)
+    journal().flush()
+    assertArrayEquals(committed, target.readBytes())
+    val undo = initial.take(256)
+    assertNull(delta.prefixOf(target, undo))
+  }
+
+  @Test fun badJournalAndMismatchedBaseCannotOverwriteTheOriginal() {
+    val target = layer()
+    val initial = InkChunks.indexed((0 until 256).toList())
+    delta.save(target,initial,::encode) { write -> target.outputStream().use { write(it) } }
+    val more = InkChunks.append(initial, listOf(257))
+    journal().stage(target, requireNotNull(delta.prefixOf(target, more)), more, ::encode)
+    val pending = File(temp.root, "ink-tail-v1.pending")
+    val bytes = pending.readBytes()
+    val base = target.readBytes()
+    pending.writeBytes(bytes.copyOf(bytes.size - 2))
+    assertThrows(IOException::class.java) { journal().flush() }
+    assertArrayEquals(base, target.readBytes())
+    pending.writeBytes(bytes)
+    target.writeText(target.readText().replace("input-123", "input-456"))
+    val replacement = target.readBytes()
+    assertThrows(IOException::class.java) { journal().flush() }
+    assertArrayEquals(replacement, target.readBytes())
+  }
+
   @Test fun fiftyThousandItemsKeepStablePrefixesAndIndexAfterFragmentation() {
     val original = InkChunks.indexed((0 until 50000).toList()) as InkChunks<Int>
     var list: List<Int> = original

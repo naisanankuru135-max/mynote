@@ -6038,7 +6038,7 @@ class EditorViewModel(
 
   private fun persistLayer(pageId: String, layerId: String, strokes: List<TimedStroke>) {
     persistenceQueue.latest(pageId, layerId) {
-      repository.saveLayerStrokes(notebookId, pageId, layerId, strokes)
+      repository.checkpointInk(notebookId, pageId, layerId, strokes)
     }
     scheduleDeferredMetaFlush()
   }
@@ -8878,9 +8878,24 @@ class EditorViewModel(
     }
   }
 
+  private suspend fun drainInkForSnapshot(): Boolean {
+    val drained = CompletableDeferred<Boolean>()
+    if (!persistenceQueue.trySend {
+      try {
+        repository.flushInk()
+        drained.complete(true)
+      } catch (failure: Exception) {
+        drained.complete(false)
+        throw failure
+      }
+    }.isSuccess) return false
+    return drained.await()
+  }
+
   fun createManualSnapshot() {
     viewModelScope.launch {
       persistDocument()
+      if (!drainInkForSnapshot()) return@launch
       SnapshotHistoryManager.createSnapshot(repository.getNotebookDir(notebookId), reason = "手動保存")
         .onSuccess {
           refreshSnapshots()
@@ -8892,6 +8907,7 @@ class EditorViewModel(
 
   fun restoreSnapshot(snapshotId: String) {
     viewModelScope.launch {
+      if (!drainInkForSnapshot()) return@launch
       SnapshotHistoryManager.restoreSnapshotInPlace(repository.getNotebookDir(notebookId), snapshotId)
         .onSuccess {
           val doc = repository.loadNotebookDocument(notebookId)

@@ -184,6 +184,10 @@ interface NotebookRepository {
     strokes: List<TimedStroke>,
   )
 
+  suspend fun checkpointInk(notebookId: String, pageId: String, layerId: String, strokes: List<TimedStroke>) =
+    saveLayerStrokes(notebookId, pageId, layerId, strokes)
+  suspend fun flushInk() {}
+
   suspend fun loadPageObjects(notebookId: String, pageId: String): PageObjects
   suspend fun savePageObjects(notebookId: String, pageId: String, objects: PageObjects)
   suspend fun pruneOrphanMediaFiles(notebookId: String, minAgeMs: Long = 60_000L): Int
@@ -286,6 +290,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     prettyPrint = false
   }
   private val layerDelta = LayerDelta(json)
+  private val inkTail = InkTail(rootDir, json) { target, write -> atomicStream(target, false, write) }
   private val ioMutex = Mutex()
   private val pageTextIndex = PageTextIndex()
   private val _notebooks = MutableStateFlow<List<NotebookMeta>>(emptyList())
@@ -332,6 +337,8 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         ensureRoot()
         pageTextIndex.clear()
         recoverInterruptedSync()
+        // A full disk must not prevent opening settings or listing notebooks.
+        try { inkTail.flush() } catch (_: IOException) { /* retry at the layer/read barrier */ }
         if (!indexFile.exists() && !indexMirror.exists() &&
           notebooksDir.listFiles()?.any { File(it, "meta.json").isFile } == true) {
           throw IOException("ノート一覧が見つかりません。保存済みのファイルは保持しています")
@@ -739,6 +746,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     val updatedList = withContext(Dispatchers.IO) {
       ioMutex.withLock {
         ensureRoot()
+        inkTail.flush()
         val current = readIndexLocked().filterNot { it.id == notebookId }
         File(notebooksDir, notebookId).deleteRecursively()
         appContext?.let { PdfEditPreviewCache.deleteNotebookCache(it, notebookId) }
@@ -756,6 +764,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       ioMutex.withLock {
         ensureRoot()
         val current = readIndexLocked()
+        inkTail.flush()
         val trashedItems = current.filter { it.deletedAtMs != null }
         trashedItems.forEach { trashed ->
           File(notebooksDir, trashed.id).deleteRecursively()
@@ -829,6 +838,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       ioMutex.withLock {
         ensureRoot()
         val current = readIndexLocked()
+        inkTail.flush()
         writeDocumentLocked(updatedDoc)
         val replaced = if (current.any { it.id == updatedMeta.id }) {
           current.map { if (it.id == updatedMeta.id) updatedMeta else it }
@@ -853,6 +863,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   ): List<TimedStroke> = withContext(Dispatchers.IO) {
     ioMutex.withLock {
       val file = layerFile(notebookId, pageId, layerId)
+      inkTail.flush()
       recoverPageWrite<SerializedLayerStrokes>(file)
       if (!file.exists()) return@withLock emptyList()
       try {
@@ -864,15 +875,22 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     }
   }
 
-  override suspend fun saveLayerStrokes(
-    notebookId: String,
-    pageId: String,
-    layerId: String,
-    strokes: List<TimedStroke>,
-  ) = withContext(Dispatchers.IO) {
+  override suspend fun flushInk() = withContext(Dispatchers.IO) { ioMutex.withLock { inkTail.flush() } }
+
+  override suspend fun saveLayerStrokes(notebookId: String, pageId: String, layerId: String, strokes: List<TimedStroke>) =
+    writeInk(layerFile(notebookId, pageId, layerId), strokes, false)
+
+  override suspend fun checkpointInk(notebookId: String, pageId: String, layerId: String, strokes: List<TimedStroke>) =
+    writeInk(layerFile(notebookId, pageId, layerId), strokes, true)
+
+  private suspend fun writeInk(file: File, strokes: List<TimedStroke>, incremental: Boolean) = withContext(Dispatchers.IO) {
     ioMutex.withLock {
-      val file = layerFile(notebookId, pageId, layerId)
       file.parentFile?.mkdirs()
+      if (incremental) {
+        val prefix = layerDelta.prefixOf(file, strokes)
+        if (prefix != null && inkTail.stage(file, prefix, strokes, StrokeSerialization::serialize)) return@withLock
+      }
+      inkTail.flush()
       layerDelta.save(file, strokes, StrokeSerialization::serialize) { write ->
         atomicStream(file, true, write)
       }
@@ -909,6 +927,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   override suspend fun copyPageAssets(notebookId: String, sourcePage: PageMeta, targetPage: PageMeta) {
     withContext(Dispatchers.IO) {
       ioMutex.withLock {
+        inkTail.flush()
         val srcObjsFile = objectsFile(notebookId, sourcePage.id)
         if (srcObjsFile.exists()) {
           val dstObjsFile = objectsFile(notebookId, targetPage.id)
@@ -1677,6 +1696,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   override suspend fun exportBackupZip(notebookId: String, outputStream: OutputStream) {
     withContext(Dispatchers.IO) {
       ioMutex.withLock {
+        inkTail.flush()
         val notebookDir = File(notebooksDir, notebookId)
         if (!notebookDir.exists()) return@withLock
         ZipOutputStream(BufferedOutputStream(outputStream)).use { zip ->
@@ -1701,6 +1721,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       ioMutex.withLock {
         ensureRoot()
         val folders = readFoldersStrictLocked()
+        inkTail.flush()
         val activeIds = readIndexStrictLocked()
           .filter { it.deletedAtMs == null }
           .map { it.id }
@@ -1811,6 +1832,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
 
         val (mergedFolders, updatedIndex, report) = ioMutex.withLock {
           ensureRoot()
+          inkTail.flush()
           val localFolders = readFoldersStrictLocked()
           val localIndex = readIndexStrictLocked()
           val localTombstones = readTombstonesLocked()
@@ -2368,6 +2390,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   }
 
   private fun readDocumentLocked(notebookId: String): NotebookDocument? {
+    inkTail.flush()
     val file = File(File(notebooksDir, notebookId), "meta.json")
     if (!file.exists()) return null
     return try {

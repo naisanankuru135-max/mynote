@@ -58,9 +58,9 @@ class InkTileTest {
         }
         tiles.begin(size.width.toInt(), size.height.toInt(), inkBudget(512L*MIB, 256L*MIB, false))
         used = step != 0 && step != 4 && tiles.draw(canvas, renderer, block, matrix)
-        if (!used) canvas.withSave {
+        if (!used) for (item in ink) canvas.withSave {
           concat(matrix)
-          for (item in ink) renderer.draw(canvas = this, stroke = item.stroke, strokeToScreenTransform = matrix)
+          renderer.draw(canvas = this, stroke = item.stroke, strokeToScreenTransform = matrix)
         }
         tiles.end()
       }
@@ -71,7 +71,7 @@ class InkTileTest {
       val b = rule.onRoot().captureToImage().asAndroidBitmap()
       val data = IntArray(b.width * b.height)
       b.getPixels(data, 0, b.width, 0, 0, b.width, b.height)
-      assertTrue(data.toSet().size > 3)
+      assertTrue(data.count { it != android.graphics.Color.WHITE } > 100)
       return data
     }
     val direct = pixels(0)
@@ -79,9 +79,11 @@ class InkTileTest {
     assertTrue("hardware path required", used)
     assertArrayEquals(direct, pixels(2))
     assertTrue(tiles.hits > 0)
+    val directZoom = pixels(4)
     val zoomed = pixels(3)
     assertTrue(used)
     assertFalse(direct.contentEquals(zoomed))
+    assertArrayEquals(directZoom, zoomed)
     assertArrayEquals(zoomed, pixels(4))
     assertEquals(0, tiles.entries)
   }
