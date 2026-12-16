@@ -65,6 +65,45 @@ class NativeEditorStartupTest {
     rule.waitUntil(15000) { completed.get() == 1 }
   }
 
+  private fun snapshot(name: String) {
+    rule.waitForIdle()
+    val instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+    val shot = instrumentation.uiAutomation.takeScreenshot() ?: return
+    try {
+      File(instrumentation.targetContext.cacheDir, "$name.png").outputStream().use {
+        shot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+      }
+    } finally { shot.recycle() }
+  }
+
+  @Test fun homeTabsAndFavorites() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = FileNotebookRepository(File(context.cacheDir, "home-ui-${UUID.randomUUID()}"))
+    runBlocking {
+      listOf("物理", "英語", "数学Ⅱ　微分積分").forEachIndexed { i, name ->
+        val book = repo.createNotebook(name, NotebookMode.PAGED, PaperTemplate.GRID,
+          listOf(0xff5965b1, 0xffbe7548, 0xff16675f)[i])
+        if (i != 2) repo.togglePin(book.id)
+      }
+    }
+    rule.setContent { MyNoteTheme { NotebookListScreen(repo, onOpenNotebook = {}) } }
+    rule.waitUntil(15000) { rule.onAllNodesWithTag("continue_note").fetchSemanticsNodes().isNotEmpty() }
+    rule.onNodeWithText("すぐ書く").assertDoesNotExist()
+    rule.onNodeWithText("PDF読込").assertDoesNotExist()
+    rule.onNodeWithContentDescription("数学Ⅱ　微分積分をお気に入りに追加").performClick()
+    rule.waitUntil(15000) { rule.onAllNodesWithContentDescription("数学Ⅱ　微分積分をお気に入りから外す").fetchSemanticsNodes().size == 2 }
+    snapshot("home")
+    rule.onNodeWithText("ライブラリ").performClick()
+    rule.onNode(hasSetTextAction()).performTextInput("数学")
+    rule.onNodeWithText("ホーム").performClick()
+    rule.onNodeWithTag("continue_note").assertIsDisplayed()
+    rule.onNodeWithText("学習").performClick()
+    rule.onNodeWithText("今日の学習").assertIsDisplayed()
+    rule.onNodeWithText("ホーム").performClick()
+    rule.onNodeWithContentDescription("検索").performClick()
+    rule.onNode(hasSetTextAction()).assertIsFocused()
+  }
+
   @Test fun createAfterLeavingDocumentsAndHandwriting() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val repo = FileNotebookRepository(File(context.cacheDir, "document-cycle-${UUID.randomUUID()}"))
@@ -86,10 +125,13 @@ class NativeEditorStartupTest {
       rule.onNodeWithContentDescription("戻る").assertIsDisplayed().performClick()
     }
     repeat(3) {
-      tap("作成")
+      rule.waitUntil(15000) { rule.onAllNodesWithContentDescription("作成").fetchSemanticsNodes().isNotEmpty() }
+      rule.onNodeWithContentDescription("作成").assertIsDisplayed().performClick()
       tap("ドキュメント形式")
       closeEditor()
-      tap("すぐ書く")
+      rule.waitUntil(15000) { rule.onAllNodesWithContentDescription("作成").fetchSemanticsNodes().isNotEmpty() }
+      rule.onNodeWithContentDescription("作成").assertIsDisplayed().performClick()
+      tap("方眼にすぐ書く")
       closeEditor()
     }
     rule.waitUntil(15000) { rule.onAllNodesWithTag("drive_shelf_grid").fetchSemanticsNodes().isNotEmpty() }
@@ -115,6 +157,9 @@ class NativeEditorStartupTest {
     val red = rule.onNodeWithContentDescription("万年筆 赤", substring = true)
     red.assertIsDisplayed().performTouchInput { click() }
     red.assertIsSelected()
+    rule.onNodeWithText("蛍光").assertIsDisplayed().performTouchInput { click() }
+    rule.onNodeWithText("蛍光").assertIsSelected()
+    snapshot("pens")
     rule.onNodeWithText("1 / 4  ▾").performClick()
     rule.onNodeWithText("ページ表示　縦スクロール").performClick()
     rule.onNodeWithText("見開き2ページ").performScrollTo().performClick()

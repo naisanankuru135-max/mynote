@@ -79,7 +79,7 @@ import java.util.UUID
 
 enum class NotebookFilter(val label: String) {
   ALL("すべて"),
-  PINNED("ピン留め"),
+  PINNED("お気に入り"),
   UNFILED("未分類"),
   UNTAGGED("タグなし"),
   PAGED("ページ形式"),
@@ -330,6 +330,7 @@ class NotebookListViewModel(
   private val repository: NotebookRepository,
 ) : ViewModel() {
 
+  internal val shelfTab = androidx.compose.runtime.mutableStateOf(ShelfTab.HOME)
   private val filterState = MutableStateFlow(HomeFilterState())
   private val remoteState = MutableStateFlow(HomeRemoteState())
 

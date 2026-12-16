@@ -150,17 +150,35 @@ internal fun PanelAction.withGuide(): PanelAction {
   return copy(keywords = "$keywords $key ${guide.description} ${guide.aliases}")
 }
 
+internal fun directoryGroup(action: PanelAction): String = when (featureKey(action.label)) {
+  "ペン・指・ページ表示", "ペンのボタン割り当て" -> "書く"
+  "用紙・質感", "ページ一覧・目次・しおり", "90°回転" -> "ページ"
+  "タイトル・タグ", "スタンプ・貼り付け" -> "編集"
+  "ツールバー・操作設定", "利き手・画面表示" -> "表示"
+  else -> when (action.group) {
+    "ノート・用紙" -> "ページ"
+    "編集・挿入" -> "編集"
+    "学習・録音" -> "学習"
+    "表示・移動" -> "表示"
+    "共有・連携" -> "保存・共有"
+    "設定" -> "詳細設定"
+    else -> action.group
+  }
+}
+
 @Composable
 internal fun EditorDirectory(
-  actions: List<PanelAction>, state: EditorUiState,
+  source: List<PanelAction>, state: EditorUiState,
   group: String, setGroup: (String) -> Unit, query: String, setQuery: (String) -> Unit,
-  scroll: LazyListState, dismiss: () -> Unit,
+  scroll: LazyListState, dismiss: () -> Unit, onGuide: (Boolean) -> Unit = {},
 ) {
+  val actions = source.map { it.copy(group = directoryGroup(it), keywords = it.group + " " + it.keywords) }
   val context = LocalContext.current
   val prefs = remember(context) { context.getSharedPreferences("editor_workspace", 0) }
   var pins by remember { mutableStateOf(prefs.getStringSet("pins", null)?.toSet()) }
   val focus = LocalFocusManager.current
-  val groups = actions.groupBy { it.group }
+  val order = listOf("書く", "ページ", "編集", "学習", "表示", "保存・共有", "詳細設定", "AI")
+  val groups = actions.groupBy { it.group }.toSortedMap(compareBy<String> { order.indexOf(it) }.thenBy { it })
   val recentKeys = remember { prefs.getString("recent", "").orEmpty().split("\n").filter { it.isNotBlank() } }
   val recent = recentKeys.mapNotNull { id -> actions.firstOrNull { featureKey(it.label) == id } }
   fun use(action: PanelAction) {
@@ -207,6 +225,10 @@ internal fun EditorDirectory(
     keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { focus.clearFocus() }))
   LazyColumn(state = scroll, modifier = Modifier.fillMaxWidth().imePadding(), contentPadding = PaddingValues(vertical = 8.dp)) {
     if (home) item {
+      Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(state.settings.guideMode, { onGuide(true) }, label = { Text("はじめて・説明つき") })
+        FilterChip(!state.settings.guideMode, { onGuide(false) }, label = { Text("上級・一覧") })
+      }
       Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("お気に入り", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
         Box {
@@ -221,6 +243,14 @@ internal fun EditorDirectory(
           }
         }
         TextButton(onClick = { navigate("すべて") }) { Text("すべて（${actions.size}）") }
+      }
+    }
+    if (home && !state.settings.guideMode) item {
+      androidx.compose.foundation.lazy.LazyRow(contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(groups.keys.toList()) { name ->
+          AssistChip(onClick = { navigate(name) }, label = { Text(name) })
+        }
       }
     }
     if (home && recent.isNotEmpty()) item {
@@ -255,7 +285,7 @@ internal fun EditorDirectory(
           }
         })
     }
-    if (home) {
+    if (home && state.settings.guideMode) {
       item { HorizontalDivider(); Text("分類から探す", Modifier.padding(16.dp), style = MaterialTheme.typography.titleSmall) }
       items(groups.keys.toList()) { name ->
         val entries = groups.getValue(name)
@@ -276,8 +306,24 @@ internal fun SettingSwitch(label: String, value: Boolean, change: () -> Unit) {
 }
 
 @Composable
-internal fun SettingLevel(label: String, value: Float, range: ClosedFloatingPointRange<Float>, save: (Float) -> Unit) {
+internal fun ResetSetting(label: String, changed: Boolean, reset: () -> Unit) {
+  if (changed) TextButton(onClick = reset) { Text("$label を初期値に戻す") }
+}
+
+@Composable
+internal fun DefaultSwitch(label: String, value: Boolean, initial: Boolean, change: () -> Unit) {
+  Row(verticalAlignment = Alignment.CenterVertically) {
+    Box(Modifier.weight(1f)) { SettingSwitch(label, value, change) }
+    if (initial != value) IconButton(change) { Icon(Icons.Default.Restore, "$label を初期値に戻す") }
+  }
+}
+
+@Composable
+internal fun SettingLevel(label: String, value: Float, range: ClosedFloatingPointRange<Float>, initial: Float, save: (Float) -> Unit) {
   var draft by remember(value) { mutableFloatStateOf(value) }
-  Text("$label　${(draft * 100).roundToInt()}%")
+  Row(verticalAlignment = Alignment.CenterVertically) {
+    Text("$label　${(draft * 100).roundToInt()}%", Modifier.weight(1f))
+    if (value != initial) IconButton({ save(initial) }) { Icon(Icons.Default.Restore, "$label を初期値に戻す") }
+  }
   Slider(value = draft, onValueChange = { draft = it }, valueRange = range, onValueChangeFinished = { save(draft) })
 }

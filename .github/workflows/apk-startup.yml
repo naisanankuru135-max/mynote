@@ -13,8 +13,8 @@ on:
       previous:
         description: Base release to update
         type: choice
-        options: ['6.0.0', '5.5.3', '5.5.0']
-        default: '6.0.0'
+        options: ['6.0.1', '6.0.0', '5.5.3', '5.5.0']
+        default: '6.0.1'
       api:
         description: Android API level
         type: choice
@@ -126,9 +126,16 @@ jobs:
               pid=$(adb shell pidof com.mynote.app)
               python3 - <<'PY'
           import re, subprocess, xml.etree.ElementTree as ET
-          node = next(n for n in ET.parse("home.xml").iter("node") if n.get("text") == "すぐ書く")
-          x, y, r, b = map(int, re.findall(r"\d+", node.get("bounds")))
-          subprocess.run(["adb", "shell", "input", "tap", str((x+r)//2), str((y+b)//2)], check=True)
+          def tap(node):
+              x, y, r, b = map(int, re.findall(r"\d+", node.get("bounds")))
+              subprocess.run(["adb", "shell", "input", "tap", str((x+r)//2), str((y+b)//2)], check=True)
+          home = list(ET.parse("home.xml").iter("node"))
+          assert {"ホーム", "ライブラリ", "学習"} <= {n.get("text") for n in home}
+          assert not any(n.get("text") in ("すぐ書く", "PDF読込") for n in home)
+          tap(next(n for n in home if n.get("content-desc") == "作成"))
+          subprocess.run(["adb", "shell", "uiautomator", "dump", "/sdcard/create.xml"], check=True)
+          subprocess.run(["adb", "pull", "/sdcard/create.xml", "."], check=True)
+          tap(next(n for n in ET.parse("create.xml").iter("node") if n.get("text") == "方眼にすぐ書く"))
           PY
               sleep 10
               adb shell uiautomator dump /sdcard/editor.xml

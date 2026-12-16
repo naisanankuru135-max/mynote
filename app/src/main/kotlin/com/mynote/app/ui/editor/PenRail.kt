@@ -64,9 +64,12 @@ internal fun ToolGlyph(label: String, ink: Color, width: Float = 3f, modifier: M
           drawCircle(ink,3f,Offset(11f,12f),style=outline);line(11f,20f,23f,20f)
         }
         "蛍光" -> {
-          drawPath(Path().apply { moveTo(5f,15f);lineTo(17f,3f);lineTo(23f,9f);lineTo(11f,21f)
-            lineTo(5f,21f);close() }, ink, style=outline)
-          line(8f,12f,14f,18f);line(4f,23f,13f,23f,3f)
+          // Upright, broad barrel, asymmetric chisel and a flat swatch.
+          drawRoundRect(ink, Offset(7f,1f), androidx.compose.ui.geometry.Size(12f,12f),
+            androidx.compose.ui.geometry.CornerRadius(2f))
+          drawPath(Path().apply { moveTo(7f,14f);lineTo(19f,14f);lineTo(17f,17f)
+            lineTo(17f,20f);lineTo(9f,20f);lineTo(9f,18f);close() }, ink)
+          drawRect(ink, Offset(2f,22f), androidx.compose.ui.geometry.Size(22f,4f))
         }
         else -> {
           drawPath(Path().apply { moveTo(4f,21f);lineTo(6f,13f);lineTo(17f,2f);lineTo(23f,8f)
@@ -78,28 +81,57 @@ internal fun ToolGlyph(label: String, ink: Color, width: Float = 3f, modifier: M
   }
 }
 
+internal fun penName(type: PenToolType): String = when (type) {
+  PenToolType.HIGHLIGHTER -> "蛍光"
+  PenToolType.FOUNTAIN_PEN -> "万年筆"
+  PenToolType.BALLPOINT -> "ボール"
+  PenToolType.DASHED_PEN -> "破線"
+  PenToolType.DOTTED_PEN -> "点線"
+  PenToolType.PENCIL_FINE -> "鉛筆"
+  PenToolType.WATERCOLOR -> "水彩"
+  PenToolType.AIRBRUSH -> "エア"
+  PenToolType.CHISEL -> "平筆"
+  PenToolType.OUTLINE_GEL -> "白抜き"
+  PenToolType.SHADOW_GEL -> "影付き"
+  PenToolType.WIRE_PEN -> "等幅"
+}
+
+// Keep the active pen and a marker reachable even on a narrow writing bar.
+internal fun visiblePens(pens: List<PenSlot>, limit: Int, active: String?): List<PenSlot> {
+  if (pens.size <= limit) return pens
+  val picked = pens.find { it.id == active }
+  val marker = pens.firstOrNull { it.toolType == PenToolType.HIGHLIGHTER }
+  val normal = pens.firstOrNull { it.toolType != PenToolType.HIGHLIGHTER }
+  val visible = (listOfNotNull(picked, marker, normal) + pens).distinctBy { it.id }.take(limit)
+  return pens.filter { it in visible }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PenKey(slot: PenSlot, picked: Boolean, mono: Boolean, haptic: Boolean, use: () -> Unit, edit: () -> Unit) {
   val feedback = LocalHapticFeedback.current
   val color = Color(slot.colorHex).copy(alpha = 1f)
   val name = if (slot.toolType == PenToolType.HIGHLIGHTER) "蛍光" else "ペン"
-  val label = "${slot.label}　${slot.sizeDp} dp"
-  Column(Modifier.size(48.dp).clip(RoundedCornerShape(14.dp))
+  val label = "${slot.toolType.displayName}　${slot.label}　${slot.sizeDp} dp"
+  val shape = RoundedCornerShape(12.dp)
+  Column(Modifier.width(48.dp).heightIn(min = 48.dp).clip(shape)
     .background(if (picked) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+    .then(if (picked) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
     .semantics { contentDescription = label; selected = picked }
     .combinedClickable(role = Role.Button, onClick = {
       if (haptic) feedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
       use()
-    }, onLongClickLabel = "色と太さを変更", onLongClick = edit),
+    }, onLongClickLabel = "色と太さを変更", onLongClick = edit).padding(vertical = 3.dp),
     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-    Box(Modifier.size(30.dp).background(if (color.luminance() > .48f) Color(0xff293642) else Color.White,
-      RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
-      ToolGlyph(name, color, slot.sizeDp)
+    Box(Modifier.size(27.dp).background(if (color.luminance() > .48f) Color(0xff293642) else Color.White,
+      RoundedCornerShape(7.dp)), contentAlignment = Alignment.Center) {
+      ToolGlyph(name, color, slot.sizeDp, Modifier.size(23.dp))
     }
-    if (mono) Text(einkColorDisplayName(slot.colorHex), style = MaterialTheme.typography.labelSmall, maxLines = 1)
-    else Box(Modifier.padding(top = 3.dp).width(if (picked) 28.dp else 16.dp).height(if (picked) 4.dp else 2.dp)
-      .background(if (picked) MaterialTheme.colorScheme.primary else color, RoundedCornerShape(4.dp)))
+    val caption = penName(slot.toolType)
+    Text(if (mono) "$caption\n${einkColorDisplayName(slot.colorHex)}" else caption,
+      style = MaterialTheme.typography.labelSmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+      color = if (picked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+      maxLines = if (mono) 2 else 1)
   }
 }
 
@@ -139,7 +171,7 @@ internal fun PenOrganizer(box: List<PenSlot>, initial: List<String>, commit: (Li
             ids = if (selected) ids - slot.id else ids + slot.id
           }, verticalAlignment = Alignment.CenterVertically) {
             PenKeyPreview(slot)
-            Text(slot.label, Modifier.padding(horizontal = 8.dp).weight(1f))
+            Text("${penName(slot.toolType)}　${slot.label}・${slot.sizeDp} dp", Modifier.padding(horizontal = 8.dp).weight(1f))
             Checkbox(selected, null, enabled = enabled)
           }
         }
@@ -151,7 +183,7 @@ internal fun PenOrganizer(box: List<PenSlot>, initial: List<String>, commit: (Li
 }
 
 @Composable
-private fun PenKeyPreview(slot: PenSlot) {
+internal fun PenKeyPreview(slot: PenSlot) {
   val ink = Color(slot.colorHex).copy(alpha = 1f)
   Box(Modifier.size(36.dp).background(if (ink.luminance() > .48f) Color.DarkGray else Color.White, RoundedCornerShape(10.dp)),
     contentAlignment = Alignment.Center) {

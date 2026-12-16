@@ -418,7 +418,7 @@ class HomeDriveShelfTest {
         folderNotebookCounts = emptyMap(), folderSubfolderCounts = emptyMap(),
         selectedFolderId = null, isHierarchyMode = !filtered && !trash, isListView = true,
         loadFailed = failed, onRetry = onRetry,
-        showRecent = true, filtered = filtered, searching = searching, isTrash = trash,
+        homeNotes = notes.takeIf { it.isNotEmpty() && !filtered && !trash && !searching }, filtered = filtered, searching = searching, isTrash = trash,
         onQuickCreatePaged = onWrite, onResetFilters = onReset, onOpenNotebookClick = onOpen,
       )
     }
@@ -515,7 +515,10 @@ class HomeDriveShelfTest {
     }
     awaitHome { !model.uiState.value.isLoading }
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithText("すぐ書く").assertIsDisplayed().performClick()
+    composeTestRule.onNodeWithText("すぐ書く").assertDoesNotExist()
+    composeTestRule.onNodeWithText("PDF読込").assertDoesNotExist()
+    composeTestRule.onNodeWithContentDescription("作成").assertIsDisplayed().performClick()
+    composeTestRule.onNodeWithText("方眼にすぐ書く").assertIsDisplayed().performClick()
     awaitHome { opened != null }
     val saved = runBlocking { repository.loadNotebookDocument(requireNotNull(opened)) }
     assertTrue(requireNotNull(saved).pages.isNotEmpty())

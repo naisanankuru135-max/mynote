@@ -1,0 +1,239 @@
+package com.mynote.app.ui.home
+
+import android.content.Context
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.LibraryBooks
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.mynote.app.data.*
+import kotlinx.coroutines.delay
+
+internal enum class ShelfTab { HOME, LIBRARY, STUDY }
+
+// Device-local, bounded history. Renaming, starring and sync must not change reading order.
+private fun history(context: Context) = context.getSharedPreferences("recent_reading", 0)
+
+internal fun recordRead(context: Context, id: String) {
+  val prefs = history(context)
+  val now = System.currentTimeMillis()
+  val edit = prefs.edit()
+  prefs.all.entries.filter { it.key != id }.sortedByDescending { it.value as? Long ?: 0L }
+    .drop(49).forEach { edit.remove(it.key) }
+  edit.putLong(id, now).apply()
+}
+
+internal fun homeOrder(notes: List<NotebookMeta>, folders: List<NotebookFolder>, reads: Map<String, *>): List<NotebookMeta> {
+  val parents = folders.associateBy { it.id }
+  return notes.filter { note ->
+    var id = note.folderId
+    var remaining = parents.size
+    while (id != null) {
+      val folder = parents[id] ?: return@filter false
+      if (folder.isLocked || remaining-- <= 0) return@filter false
+      id = folder.parentId
+    }
+    !note.isLocked && note.deletedAtMs == null
+  }.sortedWith(compareByDescending<NotebookMeta> { reads[it.id] as? Long ?: 0L }.thenByDescending { it.updatedAtMs })
+}
+
+internal fun since(ms: Long): String = when (val minutes = ms.coerceAtLeast(0L) / 60000L) {
+  0L -> "たった今"
+  in 1..59 -> "${minutes}分前"
+  in 60..1439 -> "${minutes / 60}時間前"
+  else -> "${minutes / 1440}日前"
+}
+
+@Composable
+internal fun ShelfNavigation(tab: ShelfTab, due: Int, select: (ShelfTab) -> Unit) {
+  NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
+    ShelfTab.entries.forEach { item ->
+      val (text, icon) = when (item) {
+        ShelfTab.HOME -> "ホーム" to Icons.Default.Home
+        ShelfTab.LIBRARY -> "ライブラリ" to Icons.AutoMirrored.Filled.LibraryBooks
+        ShelfTab.STUDY -> "学習" to Icons.Default.School
+      }
+      NavigationBarItem(selected = item == tab, onClick = { select(item) }, icon = {
+        if (item == ShelfTab.STUDY && due > 0) BadgedBox(badge = {
+          Badge(Modifier.semantics { contentDescription = "復習が${due}件" }) { Text(if (due > 99) "99+" else due.toString()) }
+        }) { Icon(icon, null) } else Icon(icon, null)
+      }, label = { Text(text, maxLines = 1) })
+    }
+  }
+}
+
+@Composable
+internal fun NotebookHome(
+  notes: List<NotebookMeta>, folders: List<NotebookFolder>, sections: List<String>,
+  open: (NotebookMeta) -> Unit, pin: (NotebookMeta) -> Unit,
+  library: () -> Unit, favorites: () -> Unit, file: (NotebookMeta) -> java.io.File?,
+  preview: suspend (NotebookMeta) -> android.graphics.Bitmap?, notices: (@Composable () -> Unit)?,
+) {
+  val context = LocalContext.current
+  val cover: suspend (NotebookMeta) -> androidx.compose.ui.graphics.ImageBitmap? = { note ->
+    when (note.coverStyle) {
+      CoverStyle.FIRST_PAGE_THUMBNAIL -> preview(note)?.asImageBitmap()
+      CoverStyle.PHOTO -> file(note)?.let { com.mynote.app.ui.editor.UiBitmapCache.loadFileBitmap(it, 300) }
+      else -> null
+    }
+  }
+  val reads = remember(context, notes) { history(context).all }
+  val ordered = remember(notes, folders, reads) { homeOrder(notes, folders, reads) }
+  val latest = ordered.firstOrNull()
+  val stars = remember(ordered) { ordered.filter { it.isPinned } }
+  LazyColumn(Modifier.fillMaxSize().testTag("drive_shelf_grid"),
+    contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    if (latest == null || sections.none { it != "お知らせ" }) item {
+      Text(when {
+        notes.isEmpty() -> "右上の＋から最初のノートを作成するか、PDFを取り込めます。"
+        latest == null -> "ロックしたノートはライブラリから開けます。"
+        else -> "ホームの項目は右上の設定から再表示できます。"
+      }, Modifier.padding(vertical = 16.dp))
+    }
+    for (section in sections) when (section) {
+      "続きから" -> if (latest != null) item("resume") {
+        Column {
+          Heading("続きから", Modifier.padding(vertical = 10.dp))
+          val now by produceState(System.currentTimeMillis(), latest.id) {
+            while (true) { delay(60000); value = System.currentTimeMillis() }
+          }
+          val read = reads[latest.id] as? Long
+          val pages = latest.pageIds.size
+          val index = latest.lastViewedPageIndex.coerceIn(0, (pages-1).coerceAtLeast(0))
+          Surface(onClick = { open(latest) }, modifier = Modifier.fillMaxWidth().testTag("continue_note"),
+            color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(20.dp)) {
+            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+              Cover(latest, Modifier.size(52.dp, 70.dp), cover)
+              Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                  Text(latest.title, Modifier.weight(1f).padding(end = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                  Text(if (latest.mode == NotebookMode.PAGED && pages > 0) "${index+1} / $pages" else latest.mode.displayName,
+                    style = MaterialTheme.typography.labelMedium)
+                }
+                if (latest.mode == NotebookMode.PAGED && pages > 1) LinearProgressIndicator(
+                  progress = { (index+1f)/pages }, modifier = Modifier.fillMaxWidth().height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                  Text(since(now - (read ?: latest.updatedAtMs)) + if (read == null) "に更新" else "",
+                    Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                  Text("開く →", style = MaterialTheme.typography.labelLarge)
+                }
+              }
+            }
+          }
+        }
+      }
+      "ピン留め" -> if (latest != null) item("favorites") {
+        ShelfRow("お気に入り", cover, stars, open, pin, favorites, if ("最近使ったノート" in sections) "最近使ったノートの ☆ を押すと、ここに並びます。" else "ライブラリで ☆ を押すと、ここに並びます。")
+      }
+      "最近使ったノート" -> if (ordered.isNotEmpty()) item("recent") {
+        ShelfRow(section, cover, ordered.take(12), open, pin, library, "")
+      }
+      "お知らせ" -> if (notices != null) item("notices") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { notices() } }
+    }
+  }
+}
+
+@Composable
+private fun Heading(text: String, modifier: Modifier = Modifier) {
+  Text(text, modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+}
+
+@Composable
+private fun ShelfRow(title: String, cover: suspend (NotebookMeta) -> androidx.compose.ui.graphics.ImageBitmap?, books: List<NotebookMeta>, open: (NotebookMeta) -> Unit,
+  pin: (NotebookMeta) -> Unit, all: () -> Unit, hint: String) {
+  Column {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Heading(title, Modifier.weight(1f).padding(vertical = 8.dp))
+      if (books.isNotEmpty()) TextButton(all) { Text("すべて見る") }
+    }
+    if (books.isEmpty()) {
+      Text(hint, Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+    } else BoxWithConstraints(Modifier.fillMaxWidth()) {
+      val columns = (maxWidth.value / 116).toInt().coerceIn(3, 7)
+      val width = ((maxWidth - 10.dp * (columns-1)) / columns).coerceIn(86.dp, 164.dp)
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        items(books, key = { it.id }) { note ->
+          Column(Modifier.width(width)) {
+            Box {
+              Surface(onClick = { open(note) }, shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                  Cover(note, Modifier.fillMaxWidth().height(72.dp), cover)
+                  Text(note.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+              }
+              IconToggleButton(note.isPinned, { pin(note) }, Modifier.align(Alignment.TopEnd)) {
+                Box(Modifier.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp)).padding(5.dp)) {
+                  Icon(if (note.isPinned) Icons.Default.Star else Icons.Default.StarBorder,
+                    note.title + if (note.isPinned) "をお気に入りから外す" else "をお気に入りに追加",
+                    Modifier.size(19.dp), tint = MaterialTheme.colorScheme.primary)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun Cover(note: NotebookMeta, modifier: Modifier, preview: suspend (NotebookMeta) -> androidx.compose.ui.graphics.ImageBitmap?) {
+  val paper = if (note.coverStyle == CoverStyle.CRAFT) Color(0xffc7a57e) else Color(note.coverColorHex)
+  Box(modifier.clip(RoundedCornerShape(4.dp, 10.dp, 10.dp, 4.dp)).background(paper)) {
+    Canvas(Modifier.matchParentSize()) {
+      val step = if (note.coverStyle == CoverStyle.CRAFT) 4.dp.toPx() else 12.dp.toPx()
+      if (note.coverStyle in listOf(CoverStyle.CRAFT, CoverStyle.MINIMAL_GRID)) {
+        var y = step
+        while (y < size.height) {
+          drawLine(Color.White.copy(alpha = .22f), androidx.compose.ui.geometry.Offset(0f,y), androidx.compose.ui.geometry.Offset(size.width,y))
+          y += step
+        }
+        if (note.coverStyle == CoverStyle.MINIMAL_GRID) {
+          var x = step
+          while (x < size.width) {
+            drawLine(Color.White.copy(alpha = .22f), androidx.compose.ui.geometry.Offset(x,0f), androidx.compose.ui.geometry.Offset(x,size.height))
+            x += step
+          }
+        }
+      }
+      drawRect(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Black.copy(alpha = .16f), Color.Transparent, Color.White.copy(alpha = .06f))))
+    }
+    if (note.coverStyle == CoverStyle.SPINE_BAND) Box(Modifier.width(7.dp).fillMaxHeight().background(Color.Black.copy(alpha = .18f)))
+    Box(Modifier.align(Alignment.Center).fillMaxWidth(.52f).height(20.dp).background(Color.White.copy(alpha = .92f), RoundedCornerShape(3.dp)),
+      contentAlignment = Alignment.Center) {
+      Text(if (note.hasPdf) "PDF" else when (note.mode) {
+        NotebookMode.INFINITE -> "∞"
+        NotebookMode.DOCUMENT -> "Aa"
+        else -> note.pageIds.size.takeIf { it > 0 }?.let { "${it}p" } ?: "—"
+      }, color = Color(0xff273240), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+    }
+    if (!note.isLocked && (note.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL || note.coverStyle == CoverStyle.PHOTO)) {
+      key(note.id, note.updatedAtMs) {
+        val sample by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null) {
+          delay(350)
+          value = preview(note)
+        }
+        sample?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+      }
+    }
+  }
+}

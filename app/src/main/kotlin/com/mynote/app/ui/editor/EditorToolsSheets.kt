@@ -163,7 +163,7 @@ fun PenCustomizerSheet(
         .padding(horizontal = 20.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Text("ペンスロット詳細設定（${slot.label}）", style = MaterialTheme.typography.titleMedium)
+      Text("${slot.toolType.displayName}の設定（${slot.label}）", style = MaterialTheme.typography.titleMedium)
 
       Row(
         modifier = Modifier.horizontalScroll(rememberScrollState()),

@@ -849,7 +849,9 @@ internal fun EditorMoreMenuSheet(
         hub("学習・録音", "Wikipedia事典", "wikipedia")
         hub("表示・移動", if (uiState.settings.einkModeEnabled) "E-Inkモード解除" else "E-Ink高コントラスト", "eink_toggle")
       }
-      EditorDirectory(actions, uiState, group, { group = it }, query, { query = it }, listState, onDismiss)
+      EditorDirectory(actions, uiState, group, { group = it }, query, { query = it }, listState, onDismiss) { guided ->
+        onWritingOptions { it.copy(guideMode = guided) }
+      }
       return@ActionDialog
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -861,6 +863,7 @@ internal fun EditorMoreMenuSheet(
       modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+      val defaults = remember { com.mynote.app.data.AppSettings() }
       if (section == "ペン・指・ページ表示") {
 
         // Stylus / Finger Touch Mode & Dedicated Text-Conversion Pen & Eraser Mode
@@ -877,7 +880,8 @@ internal fun EditorMoreMenuSheet(
           }
         }
 
-        SettingSwitch("消したらペンに戻る", uiState.settings.returnAfterErase) {
+        ResetSetting("指の動作", uiState.settings.fingerTouchMode != defaults.fingerTouchMode) { onSetFingerMode(defaults.fingerTouchMode) }
+        DefaultSwitch("消したらペンに戻る", uiState.settings.returnAfterErase, defaults.returnAfterErase) {
           onWritingOptions { it.copy(returnAfterErase = !it.returnAfterErase) }
         }
         Text("消しゴムモード", style = MaterialTheme.typography.labelLarge)
@@ -892,6 +896,7 @@ internal fun EditorMoreMenuSheet(
           }
         }
 
+        ResetSetting("消しゴム", uiState.eraserMode != defaults.eraserMode) { onSetEraserMode(defaults.eraserMode) }
         Text("ページ表示", style = MaterialTheme.typography.labelLarge)
         Text(uiState.pageLayoutMode.hint(), style = MaterialTheme.typography.bodySmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -904,6 +909,9 @@ internal fun EditorMoreMenuSheet(
           }
         }
 
+        ResetSetting("ページ表示", uiState.pageLayoutMode != com.mynote.app.data.PageLayoutMode.VERTICAL_CONTINUOUS) {
+          onSetPageLayout(com.mynote.app.data.PageLayoutMode.VERTICAL_CONTINUOUS)
+        }
         uiState.meta?.takeIf { it.mode == com.mynote.app.data.NotebookMode.PAGED }?.let { book ->
           Text("このノートの見開き", style = MaterialTheme.typography.titleMedium)
           fun change(link: Boolean = book.linkedSpread, rtl: Boolean = book.rightBinding,
@@ -928,10 +936,11 @@ internal fun EditorMoreMenuSheet(
         HorizontalDivider()
 
       } else if (section == "ツールバー・操作設定") {
-        SettingSwitch("上下2本にまとめる", uiState.settings.simpleToolbar, onToggleSimpleToolbar)
-        SettingSwitch("書き始めたら道具を隠す", uiState.settings.hideToolsWhileWriting, onToggleWritingFocus)
+        ToolbarPreview(uiState.settings)
+        DefaultSwitch("上下2本にまとめる", uiState.settings.simpleToolbar, defaults.simpleToolbar, onToggleSimpleToolbar)
+        DefaultSwitch("書き始めたら道具を隠す", uiState.settings.hideToolsWhileWriting, defaults.hideToolsWhileWriting, onToggleWritingFocus)
         if (uiState.settings.hideToolsWhileWriting) {
-          if (uiState.settings.simpleToolbar) SettingSwitch("筆記中もお気に入りペンを残す", uiState.settings.keepPenBar) {
+          if (uiState.settings.simpleToolbar) DefaultSwitch("筆記中もお気に入りペンを残す", uiState.settings.keepPenBar, defaults.keepPenBar) {
             onWritingOptions { it.copy(keepPenBar = !it.keepPenBar) }
           }
           Text("隠すまでの時間", style = MaterialTheme.typography.labelLarge)
@@ -942,9 +951,12 @@ internal fun EditorMoreMenuSheet(
               }, label = { Text(label) })
             }
           }
+          ResetSetting("隠すまでの時間", uiState.settings.focusDelayMs != defaults.focusDelayMs) {
+            onWritingOptions { it.copy(focusDelayMs = defaults.focusDelayMs) }
+          }
           Text("「道具を表示」か端末の戻る操作で再表示できます。", style = MaterialTheme.typography.bodySmall)
         }
-        SettingSwitch("機能一覧に使い方の説明を表示", uiState.settings.guideMode) {
+        DefaultSwitch("機能一覧に使い方の説明を表示", uiState.settings.guideMode, defaults.guideMode) {
           onWritingOptions { it.copy(guideMode = !it.guideMode) }
         }
         TextButton(onClick = { onWritingOptions { it.copy(simpleToolbar = true, hideToolsWhileWriting = true,
@@ -960,10 +972,12 @@ internal fun EditorMoreMenuSheet(
           }
         }
 
+        ResetSetting("スキン", uiState.settings.toolbarSkin != defaults.toolbarSkin) { onSetToolbarSkin(defaults.toolbarSkin) }
         if (!uiState.settings.simpleToolbar) listOf(false, true).forEach { landscape ->
           val name = if (landscape) "横向き" else "縦向き"
           Text("$name のツールバー" + if (isLandscape == landscape) "（現在）" else "", style = MaterialTheme.typography.labelLarge)
           val selected = if (landscape) uiState.settings.landscapeToolbarPosition else uiState.settings.portraitToolbarPosition
+          ResetSetting(name, selected != ToolbarPosition.BOTTOM) { onSetOrientationToolbarPosition(landscape, ToolbarPosition.BOTTOM) }
           FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             ToolbarPosition.entries.forEach { pos ->
               FilterChip(selected = selected == pos,
@@ -972,29 +986,32 @@ internal fun EditorMoreMenuSheet(
             }
           }
         }
-        SettingSwitch("ツール名ラベルを表示", uiState.settings.showToolLabels, onToggleToolLabels)
-        SettingSwitch("片手で使うミニバー", uiState.settings.oneHandedFloatingBar, onToggleOneHandedBar)
+        DefaultSwitch("ツール名ラベルを表示", uiState.settings.showToolLabels, defaults.showToolLabels, onToggleToolLabels)
+        DefaultSwitch("片手で使うミニバー", uiState.settings.oneHandedFloatingBar, defaults.oneHandedFloatingBar, onToggleOneHandedBar)
         if (uiState.settings.oneHandedFloatingBar) {
-          SettingSwitch("片手ミニバーを右側に配置", uiState.settings.oneHandedBarOnRight, onToggleOneHandedBarOnRight)
+          DefaultSwitch("片手ミニバーを右側に配置", uiState.settings.oneHandedBarOnRight, defaults.oneHandedBarOnRight, onToggleOneHandedBarOnRight)
         }
 
         HorizontalDivider()
 
         // Stylus / Scribble / Canvas Accessibility & Display (C-11, C-12, C-16, C-17, C-21, C-22, R2-06, N-05)
       } else if (section == "利き手・画面表示") {
-        SettingSwitch("左利き用にペン色とズームの位置を入れ替える", uiState.settings.leftHandedMode, onToggleLeftHandedMode)
-        SettingSwitch("ダークUIでも白紙キャンバスを維持", uiState.settings.keepPaperWhiteInDarkMode, onToggleKeepPaperWhiteInDarkMode)
-        SettingSwitch("ページ番号を表示", uiState.settings.showPageNumberHud, onToggleShowPageNumberHud)
-        if (!uiState.settings.simpleToolbar) SettingSwitch("ズームとロックのボタンを表示", uiState.settings.showQuickHud, onToggleShowQuickHud)
-        SettingSwitch("画面端「前へ/次へ」ページ送りボタンを表示", uiState.settings.showPersistentPageNavButtons, onTogglePersistentPageNavButtons)
+        DefaultSwitch("左利き用にペン色とズームの位置を入れ替える", uiState.settings.leftHandedMode, defaults.leftHandedMode, onToggleLeftHandedMode)
+        DefaultSwitch("ダークUIでも白紙キャンバスを維持", uiState.settings.keepPaperWhiteInDarkMode, defaults.keepPaperWhiteInDarkMode, onToggleKeepPaperWhiteInDarkMode)
+        DefaultSwitch("ページ番号を表示", uiState.settings.showPageNumberHud, defaults.showPageNumberHud, onToggleShowPageNumberHud)
+        if (!uiState.settings.simpleToolbar) DefaultSwitch("ズームとロックのボタンを表示", uiState.settings.showQuickHud, defaults.showQuickHud, onToggleShowQuickHud)
+        DefaultSwitch("画面端「前へ/次へ」ページ送りボタンを表示", uiState.settings.showPersistentPageNavButtons, defaults.showPersistentPageNavButtons, onTogglePersistentPageNavButtons)
 
       } else if (section == "感度・温色・音量") {
-        SettingLevel("塗りつぶし消しゴムの感度", uiState.settings.scribbleEraseSensitivity, 0.1f..1f, onSetScribbleSensitivity)
-        SettingLevel("目に優しい温色フィルタの強さ", uiState.settings.eyeCareStrength, 0.05f..0.55f, onSetEyeCareStrength)
-        SettingLevel("環境音の音量", uiState.settings.ambientSoundVolume, 0.05f..1f, onSetAmbientVolume)
+        SettingLevel("塗りつぶし消しゴムの感度", uiState.settings.scribbleEraseSensitivity, 0.1f..1f, defaults.scribbleEraseSensitivity, onSetScribbleSensitivity)
+        SettingLevel("目に優しい温色フィルタの強さ", uiState.settings.eyeCareStrength, 0.05f..0.55f, defaults.eyeCareStrength, onSetEyeCareStrength)
+        SettingLevel("環境音の音量", uiState.settings.ambientSoundVolume, 0.05f..1f, defaults.ambientSoundVolume, onSetAmbientVolume)
       } else if (section == "ペンのボタン割り当て") {
         Text("スタイラス第1ボタン割当", style = MaterialTheme.typography.labelMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          ResetSetting("第1ボタン", uiState.settings.stylusPrimaryButtonAction != defaults.stylusPrimaryButtonAction) {
+            onSetStylusPrimaryAction(defaults.stylusPrimaryButtonAction)
+          }
           StylusButtonAction.entries.forEach { act ->
             FilterChip(
               selected = uiState.settings.stylusPrimaryButtonAction == act,
@@ -1005,6 +1022,9 @@ internal fun EditorMoreMenuSheet(
         }
         Text("スタイラス第2ボタン割当", style = MaterialTheme.typography.labelMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          ResetSetting("第2ボタン", uiState.settings.stylusSecondaryButtonAction != defaults.stylusSecondaryButtonAction) {
+            onSetStylusSecondaryAction(defaults.stylusSecondaryButtonAction)
+          }
           StylusButtonAction.entries.forEach { act ->
             FilterChip(
               selected = uiState.settings.stylusSecondaryButtonAction == act,
@@ -1015,6 +1035,9 @@ internal fun EditorMoreMenuSheet(
         }
         Text("「ペン」ボタンを2回タップしたとき", style = MaterialTheme.typography.labelMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          ResetSetting("ダブルタップ", uiState.settings.stylusDoubleTapAction != defaults.stylusDoubleTapAction) {
+            onSetStylusDoubleTapAction(defaults.stylusDoubleTapAction)
+          }
           StylusButtonAction.entries.forEach { act ->
             FilterChip(
               selected = uiState.settings.stylusDoubleTapAction == act,

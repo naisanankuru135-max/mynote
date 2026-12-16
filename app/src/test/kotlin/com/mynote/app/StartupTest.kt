@@ -71,10 +71,13 @@ class StartupTest {
       rule.onNode(matcher).assertIsDisplayed().performClick()
     }
     repeat(3) {
-      tap("作成")
+      rule.waitUntil(15000) { rule.onAllNodesWithContentDescription("作成").fetchSemanticsNodes().isNotEmpty() }
+      rule.onNodeWithContentDescription("作成").assertIsDisplayed().performClick()
       tap("ドキュメント形式")
       tap("一覧へ戻る")
-      tap("すぐ書く")
+      rule.waitUntil(15000) { rule.onAllNodesWithContentDescription("作成").fetchSemanticsNodes().isNotEmpty() }
+      rule.onNodeWithContentDescription("作成").assertIsDisplayed().performClick()
+      tap("方眼にすぐ書く")
       tap("一覧へ戻る")
     }
     rule.waitUntil(10000) { rule.onAllNodesWithTag("drive_shelf_grid").fetchSemanticsNodes().isNotEmpty() }
@@ -89,7 +92,8 @@ class StartupTest {
 
   @Test fun launchThroughNavigation() {
     rule.setContent { MyNoteTheme { MainNavigation() } }
-    rule.waitUntil(10000) { rule.onAllNodesWithText("すぐ書く").fetchSemanticsNodes().isNotEmpty() }
-    rule.onAllNodesWithText("すぐ書く").onFirst().assertIsDisplayed()
+    rule.waitUntil(10000) { rule.onAllNodesWithContentDescription("作成").fetchSemanticsNodes().isNotEmpty() }
+    rule.onNodeWithContentDescription("作成").assertIsDisplayed()
+    rule.onNodeWithText("すぐ書く").assertDoesNotExist()
   }
 }

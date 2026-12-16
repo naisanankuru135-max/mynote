@@ -125,13 +125,13 @@ fun QuickCreateTileSheet(
   ActionDialog(onDismiss) {
     ActionPanel("作成・取り込み", "PDF、録音、フォルダなど",
       listOf(
+        PanelAction("ノートを作成", "方眼にすぐ書く", Icons.Default.Draw, featured = true) { onDismiss(); onQuickCanvas() },
         PanelAction("ノートを作成", "用紙・表紙を選ぶ", Icons.Default.TextFields, featured = true) { onDismiss(); onQuickText() },
-        PanelAction("ノートを作成", "方眼にすぐ書く", Icons.Default.Draw) { onDismiss(); onQuickCanvas() },
         PanelAction("ノートを作成", "ドキュメント形式", Icons.Default.TextFields, featured = true) { onDismiss(); onQuickDocument() },
         PanelAction("ノートを作成", "音声録音ノート", Icons.Default.Mic) { onDismiss(); onQuickAudio() },
         PanelAction("ノートを作成", "フォルダ作成", Icons.Default.CreateNewFolder, featured = true) { onDismiss(); onCreateFolder() },
         PanelAction("ノートを作成", "デジタルダイアリー", Icons.Default.Draw) { onDismiss(); onCreateDiary() },
-        PanelAction("ファイルを取り込む", "PDF読込", Icons.Default.PictureAsPdf) { onDismiss(); onImportPdf() },
+        PanelAction("ファイルを取り込む", "PDF読込", Icons.Default.PictureAsPdf, featured = true) { onDismiss(); onImportPdf() },
         PanelAction("ファイルを取り込む", "複数PDF一括", Icons.Default.PictureAsPdf) { onDismiss(); onImportMultiPdf() },
         PanelAction("ファイルを取り込む", "書類スキャン", Icons.Default.DocumentScanner, featured = true) { onDismiss(); onDocumentScan() },
         PanelAction("ファイルを取り込む", "カメラ撮影", Icons.Default.CameraAlt) { onDismiss(); onTakePhoto() },
@@ -160,6 +160,7 @@ fun StudyDashboardSheet(
   dueCount: Int = 0,
   onReview: () -> Unit = {},
   onBundle: () -> Unit = {},
+  embedded: Boolean = false,
   onDismiss: () -> Unit,
 ) {
   val totalStrokes = stats.sumOf { it.strokeCount }
@@ -182,8 +183,8 @@ fun StudyDashboardSheet(
   val primary = MaterialTheme.colorScheme.primary
   val surfaceVar = MaterialTheme.colorScheme.surfaceVariant
 
-  ActionDialog(onDismiss) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+  val content: @Composable () -> Unit = {
+    if (!embedded) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
       Text("今日の学習", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
       TextButton(onClick = onDismiss) { Text("閉じる") }
     }
@@ -268,6 +269,7 @@ fun StudyDashboardSheet(
       Spacer(Modifier.height(12.dp))
     }
   }
+  if (embedded) content() else ActionDialog(onDismiss) { content() }
 }
 
 @Composable

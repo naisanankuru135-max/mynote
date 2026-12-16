@@ -18,7 +18,7 @@ import com.mynote.app.data.NotebookFolder
 import com.mynote.app.ui.editor.reordered
 import kotlin.math.roundToInt
 
-internal val shelfSections = listOf("続きから", "ピン留め", "お知らせ")
+internal val shelfSections = listOf("続きから", "ピン留め", "最近使ったノート", "お知らせ")
 internal fun shelfOrder(raw: String) = (raw.split("|").filter { it in shelfSections } + shelfSections).distinct()
 
 @Composable
@@ -32,7 +32,7 @@ internal fun ShelfLayoutDialog(initial: List<String>, hidden: Set<String>, folde
       Column(Modifier.verticalScroll(rememberScrollState())) {
         Text("右のつまみを上下にドラッグして並べ替えます。", style = MaterialTheme.typography.bodySmall)
         order.forEachIndexed { i, label ->
-          SortHandle(i, order.size, label, { j -> order = reordered(order, i, j) }) {
+          SortHandle(i, order.size, if (label == "ピン留め") "お気に入り" else label, { j -> order = reordered(order, i, j) }) {
             Checkbox(label !in off, { yes -> off = if (yes) off - label else off + label })
           }
         }
@@ -52,7 +52,7 @@ internal fun ShelfLayoutDialog(initial: List<String>, hidden: Set<String>, folde
 }
 
 @Composable
-private fun SortHandle(index: Int, count: Int, label: String, move: (Int) -> Unit, leading: @Composable () -> Unit) {
+internal fun SortHandle(index: Int, count: Int, label: String, move: (Int) -> Unit, leading: @Composable () -> Unit) {
   var dy by remember { mutableFloatStateOf(0f) }
   val latest by rememberUpdatedState(move)
   val step = with(LocalDensity.current) { 56.dp.toPx() }

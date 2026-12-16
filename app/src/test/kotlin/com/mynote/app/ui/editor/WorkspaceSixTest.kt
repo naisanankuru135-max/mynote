@@ -59,11 +59,14 @@ class WorkspaceSixTest {
   @Test fun quickPensHandleDeletedCasesAndPreserveOrder() {
     val box = defaultPenBox()
     assertEquals(4,penRail(box,emptyList()).size)
+    val small = visiblePens(penRail(box,emptyList()), 2, box[2].id)
+    assertEquals(box[2].id, small.first().id)
+    assertEquals(PenToolType.HIGHLIGHTER, small.last().toolType)
     assertEquals(PenToolType.HIGHLIGHTER,penRail(box,listOf("old")).last().toolType)
     assertEquals(listOf(box[3],box[1]),penRail(box,listOf(box[3].id,"stale",box[1].id,box[1].id)))
     assertEquals(listOf(3,1,2),reordered(listOf(1,2,3),2,0))
     assertEquals(listOf(1,2,3),reordered(listOf(1,2,3),0,-1))
-    assertEquals(listOf("ピン留め","続きから","お知らせ"),shelfOrder("ピン留め|old|ピン留め"))
+    assertEquals(listOf("ピン留め","続きから","最近使ったノート","お知らせ"),shelfOrder("ピン留め|old|ピン留め"))
   }
 }
 
@@ -80,6 +83,8 @@ class WorkspaceSixUiTest {
       EditorToolBar(EditorTool.PEN,false,false,false,simple=true,mini=true,pens=slots,
         onPick={ slot, _ -> picked=slot.id },onExpand={expanded=true},onSelectTool={})
     } }
+    rule.onNodeWithText("蛍光").assertIsDisplayed().performClick()
+    assertEquals(slots.last().id, picked)
     rule.onNodeWithContentDescription(slots[2].label,substring=true).assertIsDisplayed().performClick()
     assertEquals(slots[2].id,picked)
     rule.onNodeWithContentDescription("道具を表示").performClick()

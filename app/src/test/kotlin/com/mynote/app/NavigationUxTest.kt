@@ -22,17 +22,47 @@ import org.robolectric.annotation.Config
 class NavigationUxTest {
   @get:Rule val rule = createComposeRule()
 
-  @Test fun dockShowsAllFourActionsOnSmallPhone() {
-    val taps = mutableListOf<String>()
-    rule.setContent {
-      MyNoteTheme {
-        HomeActionBar(true, 12, { taps.add("write") }, { taps.add("pdf") }, { taps.add("create") }, { taps.add("study") })
-      }
-    }
-    listOf("すぐ書く", "PDF読込", "作成", "復習 12件").forEach {
+  @Test fun dockShowsThreeDestinationsOnSmallPhone() {
+    val taps = mutableListOf<ShelfTab>()
+    rule.setContent { MyNoteTheme { ShelfNavigation(ShelfTab.HOME, 12) { taps.add(it) } } }
+    listOf("ホーム", "ライブラリ", "学習").forEach {
       rule.onNodeWithText(it).assertIsDisplayed().performClick()
     }
-    assertEquals(listOf("write", "pdf", "create", "study"), taps)
+    assertEquals(ShelfTab.entries.toList(), taps)
+  }
+
+  @Test fun homeRespectsReadingOrderAndPrivateFolders() {
+    val hidden = com.mynote.app.data.NotebookFolder(name = "非公開", isLocked = true)
+    val child = hidden.copy(id = "child", parentId = hidden.id, isLocked = false)
+    fun book(id: String) = com.mynote.app.data.NotebookMeta(id = id, title = id, updatedAtMs = 200)
+    val notes = listOf(book("old"), book("reading").copy(updatedAtMs = 1),
+      book("private").copy(folderId = child.id), book("deleted").copy(deletedAtMs = 1),
+      book("broken").copy(folderId = "missing"), book("locked").copy(isLocked = true))
+    assertEquals(listOf("reading","old"), homeOrder(notes, listOf(hidden, child), mapOf("reading" to 50L)).map { it.id })
+    assertEquals("12分前", since(720000))
+    assertEquals("たった今", since(-100))
+  }
+
+  @Test fun oneBookHasProgressAndCanBeStarredWithoutOpening() {
+    val note = com.mynote.app.data.NotebookMeta(title = "微分積分", pageIds = List(84) { it.toString() },
+      lastViewedPageIndex = 31)
+    var opened = false
+    val pinned = mutableStateOf(false)
+    rule.setContent {
+      MyNoteTheme {
+        NotebookHome(listOf(note.copy(isPinned = pinned.value)), emptyList(), shelfSections, { opened = true },
+          { pinned.value = !it.isPinned }, {}, {}, { null }, { null }, null)
+      }
+    }
+    rule.onNodeWithText("32 / 84").assertIsDisplayed()
+    rule.onNodeWithText("お気に入り").assertIsDisplayed()
+    rule.onNodeWithText("最近使ったノート").assertIsDisplayed()
+    rule.onNodeWithContentDescription("微分積分をお気に入りに追加").performClick()
+    rule.onAllNodesWithContentDescription("微分積分をお気に入りから外す").onFirst().assertIsDisplayed()
+    assertTrue(pinned.value)
+    assertFalse(opened)
+    rule.onNodeWithTag("continue_note").performClick()
+    assertTrue(opened)
   }
 
   @Test fun groupNavigationAndSearchCanRecoverFromNoMatches() {
@@ -166,14 +196,14 @@ class NavigationUxTest {
         val sheet = remember { mutableStateOf(false) }
         androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize(),
           contentAlignment = androidx.compose.ui.Alignment.BottomCenter) {
-          HomeActionBar(true, 0, {}, {}, { sheet.value = true }, {})
+          CreateNoteButton { sheet.value = true }
           if (sheet.value) QuickCreateTileSheet(onDismiss = { sheet.value = false },
             onQuickCanvas = {}, onQuickText = { opened = true }, onQuickAudio = {}, onImportPdf = {},
             onDocumentScan = {}, onTakePhoto = {}, onCreateFolder = {})
         }
       }
     }
-    rule.onNodeWithText("作成").performClick()
+    rule.onNodeWithContentDescription("作成").performClick()
     rule.mainClock.advanceTimeBy(1000)
     rule.onNodeWithText("用紙・表紙を選ぶ").assertIsDisplayed().performTouchInput { click() }
     rule.waitForIdle()

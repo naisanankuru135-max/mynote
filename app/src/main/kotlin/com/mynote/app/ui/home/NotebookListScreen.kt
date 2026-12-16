@@ -53,6 +53,9 @@ import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material.icons.filled.AllInclusive
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -477,11 +480,25 @@ fun NotebookListScreen(
     !it.isLocked && it.title.startsWith("Quick Start Guide") && "サンプル" in it.tags
   } == true
 
-  BackHandler(enabled = uiState.isHierarchyMode && activeFolder != null) {
+  var tab by viewModel.shelfTab
+  var focusSearch by remember { mutableStateOf(false) }
+  val searchFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+  val library = tab == ShelfTab.LIBRARY
+  fun navigate(next: ShelfTab) {
+    focusSearch = false
+    if (next != ShelfTab.LIBRARY || tab != ShelfTab.LIBRARY) {
+      viewModel.resetShelfFilters()
+      viewModel.selectFolder(null)
+    }
+    if (next == ShelfTab.STUDY) viewModel.refreshStatsAndFonts()
+    tab = next
+  }
+  BackHandler(enabled = tab != ShelfTab.HOME) { navigate(ShelfTab.HOME) }
+  BackHandler(enabled = library && uiState.isHierarchyMode && activeFolder != null) {
     viewModel.selectFolder(activeFolder?.parentId)
   }
 
-  BackHandler(enabled = !uiState.isHierarchyMode) { viewModel.resetShelfFilters() }
+  BackHandler(enabled = library && !uiState.isHierarchyMode) { viewModel.resetShelfFilters() }
   BackHandler(enabled = uiState.isSelectionMode) { viewModel.clearSelection() }
 
   Scaffold(
@@ -490,7 +507,9 @@ fun NotebookListScreen(
     topBar = {
       TopAppBar(
         title = {
-          if (uiState.isSelectionMode) {
+          if (!library) {
+            Text(if (tab == ShelfTab.HOME) "MyNote" else "今日の学習", fontWeight = FontWeight.Bold)
+          } else if (uiState.isSelectionMode) {
             Text("${uiState.selectedNotebookIds.size}件を選択中", style = MaterialTheme.typography.titleMedium)
           } else {
             OutlinedTextField(
@@ -507,15 +526,25 @@ fun NotebookListScreen(
               placeholder = { Text("ノートを検索") },
               singleLine = true,
               shape = RoundedCornerShape(16.dp),
-              modifier = Modifier.fillMaxWidth(),
+              modifier = Modifier.fillMaxWidth().focusRequester(searchFocus),
             )
+            LaunchedEffect(focusSearch) {
+              if (focusSearch) { searchFocus.requestFocus(); focusSearch = false }
+            }
           }
         },
         actions = {
+          if (!library) {
+            IconButton(onClick = { navigate(ShelfTab.LIBRARY); focusSearch = true }) { Icon(Icons.Default.Search, "検索") }
+            IconButton(onClick = { showSettingsDialog = true }) { Icon(Icons.Default.Settings, "設定") }
+          }
+          if (!uiState.isSelectionMode && uiState.filter != NotebookFilter.TRASH && !uiState.isLoading && !uiState.shelfLoadFailed) {
+            CreateNoteButton { showQuickCreateSheet = true }
+          }
           if (uiState.isSelectionMode) {
             TextButton(onClick = viewModel::clearSelection) { Text("終了") }
           }
-          Box {
+          if (library) Box {
             IconButton(onClick = { showHomeMenu = true }) {
               Icon(Icons.Default.MoreVert, contentDescription = "表示・学習・設定")
             }
@@ -567,17 +596,7 @@ fun NotebookListScreen(
       )
     },
     bottomBar = {
-      if (uiState.filter != NotebookFilter.TRASH && !uiState.isSelectionMode &&
-        !uiState.isLoading && !uiState.shelfLoadFailed) {
-        HomeActionBar(
-          showWrite = !uiState.isCurrentShelfEmpty,
-          due = uiState.dueFsrsTapes.size,
-          write = { viewModel.quickWrite(onOpenNotebook) },
-          pdf = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
-          create = { showQuickCreateSheet = true },
-          study = { viewModel.refreshStatsAndFonts(); showStudyDashboard = true },
-        )
-      }
+      if (!uiState.isSelectionMode) ShelfNavigation(tab, uiState.dueFsrsTapes.size, ::navigate)
     },
   ) { innerPadding ->
     Box(
@@ -585,13 +604,17 @@ fun NotebookListScreen(
         .fillMaxSize()
         .padding(innerPadding),
     ) {
-      Column(
+      if (tab == ShelfTab.STUDY) {
+        StudyDashboardSheet(stats = uiState.studyStats, notebookCount = uiState.allActiveNotebooks.size,
+          dueCount = uiState.dueFsrsTapes.size, embedded = true, onDismiss = {},
+          onReview = { showFsrsDialog = true }, onBundle = { showBundleBuilder = true })
+      } else Column(
         modifier = Modifier
           .fillMaxSize()
           .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        Row(
+        if (library) Row(
           modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
@@ -616,7 +639,7 @@ fun NotebookListScreen(
           if (uiState.filter != NotebookFilter.TRASH) {
             FilterChip(selected = uiState.filter == NotebookFilter.PINNED,
               onClick = { viewModel.onFilterSelected(if (uiState.filter == NotebookFilter.PINNED) NotebookFilter.ALL else NotebookFilter.PINNED) },
-              label = { Text("ピン留め") })
+              label = { Text("お気に入り") })
           }
           if (uiState.allTags.isNotEmpty() && uiState.filter != NotebookFilter.TRASH) {
             Box {
@@ -667,7 +690,9 @@ fun NotebookListScreen(
           filtered = uiState.searchQuery.isNotBlank() || uiState.selectedTag != null ||
             uiState.filter !in listOf(NotebookFilter.ALL, NotebookFilter.TRASH),
           onResetFilters = viewModel::resetShelfFilters,
-          showRecent = uiState.isHierarchyMode && !uiState.isSelectionMode,
+          homeNotes = if (library) null else uiState.allActiveNotebooks,
+          onLibrary = { navigate(ShelfTab.LIBRARY) },
+          onFavorites = { navigate(ShelfTab.LIBRARY); viewModel.onFilterSelected(NotebookFilter.PINNED) },
           sections = shelfOrder.filterNot { it in hiddenShelves },
           notices = if (uiState.isHierarchyMode && !uiState.isSelectionMode &&
             (firstVisit || uiState.dueFsrsTapes.isNotEmpty() || (uiState.showBackupWarningBanner && !dismissBackupBanner))) {
@@ -676,7 +701,7 @@ fun NotebookListScreen(
                 Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.primaryContainer) {
                   Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("最初の1ページ", style = MaterialTheme.typography.titleMedium)
-                    Text("下の「すぐ書く」で方眼ノートを開くか、「PDF読込」で資料に書き込めます。",
+                    Text("右上の＋で方眼ノートやPDFを開けます。",
                       style = MaterialTheme.typography.bodyMedium)
                     if (uiState.settings.stylusOnlyDrawing) Text("指で書くときは、編集画面の「＋」または「道具」から「指で描く」を選びます。",
                       style = MaterialTheme.typography.bodySmall)
@@ -960,7 +985,7 @@ fun NotebookListScreen(
       onImportPdf = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
       onDocumentScan = { launchDocumentScanner() },
       onTakePhoto = { launchCameraCapture() },
-      onCreateFolder = { showCreateFolderDialog = true },
+      onCreateFolder = { navigate(ShelfTab.LIBRARY); showCreateFolderDialog = true },
       onImportMultiPdf = { multiPdfPickerLauncher.launch(arrayOf("application/pdf")) },
       onCreateDiary = { showCreateDiaryDialog = true },
       onOpenSmartViews = {
@@ -1363,6 +1388,7 @@ fun NotebookListScreen(
     }
     AppSettingsDialog(
       settings = uiState.settings,
+      onArrange = { showSettingsDialog = false; arrange = true },
       availableModels = uiState.availableModels,
       customFonts = uiState.customFonts,
       isFetchingModels = uiState.isFetchingModels,
@@ -1492,7 +1518,9 @@ internal fun DriveHomeShelfContent(
   onRetry: () -> Unit = {},
   searching: Boolean = false,
   filtered: Boolean = false,
-  showRecent: Boolean = false,
+  homeNotes: List<NotebookMeta>? = null,
+  onLibrary: () -> Unit = {},
+  onFavorites: () -> Unit = {},
   sections: List<String> = shelfSections,
   notices: (@Composable () -> Unit)? = null,
   onResetFilters: () -> Unit = {},
@@ -1530,16 +1558,11 @@ internal fun DriveHomeShelfContent(
   }
   val isShelfEmpty = visibleFolders.isEmpty() && notebooks.isEmpty()
   val useListLayout = isListView || compactHomeListMode
-  val recent = remember(notebooks, showRecent) {
-    if (showRecent && notebooks.size >= 2) notebooks.filterNot { it.isLocked }.sortedByDescending { it.updatedAtMs }.take(4)
-    else emptyList()
-  }
-
   Column(
     modifier = modifier.fillMaxSize(),
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    if (isHierarchyMode && activeFolder != null) {
+    if (homeNotes == null && isHierarchyMode && activeFolder != null) {
       DriveBreadcrumbBar(
         activeFolder = activeFolder,
         breadcrumb = breadcrumb,
@@ -1565,6 +1588,10 @@ internal fun DriveHomeShelfContent(
           CircularProgressIndicator()
         }
       }
+      homeNotes != null -> {
+        NotebookHome(homeNotes, allFolders, sections, onOpenNotebookClick, onTogglePin,
+          onLibrary, onFavorites, resolveCoverFile, onLoadFirstPagePreview, notices)
+      }
       isShelfEmpty -> {
         EmptyNotebookShelf(
           isTrash = isTrash,
@@ -1588,34 +1615,6 @@ internal fun DriveHomeShelfContent(
             .fillMaxSize()
             .testTag("drive_shelf_grid"),
         ) {
-          for (section in sections) {
-            when (section) {
-              "続きから" -> if (recent.isNotEmpty() && !isTrash && !filtered && !isSelectionMode) {
-                item(key = "recent", span = { GridItemSpan(maxLineSpan) }) {
-                  RecentShelf(recent, onOpenNotebookClick, onLoadFirstPagePreview)
-                }
-              }
-              "ピン留め" -> if (showRecent && !isTrash && !filtered && !isSelectionMode && notebooks.any { it.isPinned && !it.isLocked }) {
-                item(key = "pinned", span = { GridItemSpan(maxLineSpan) }) {
-                  Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("固定", style = MaterialTheme.typography.labelMedium)
-                    notebooks.asSequence().filter { it.isPinned && !it.isLocked }.take(8).forEach { n ->
-                      OutlinedButton(onClick = { onOpenNotebookClick(n) }) {
-                        Box(Modifier.size(10.dp).background(Color(n.coverColorHex), RoundedCornerShape(3.dp)))
-                        Text(n.title, Modifier.padding(start = 6.dp).widthIn(max = 150.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                      }
-                    }
-                  }
-                }
-              }
-              "お知らせ" -> if (notices != null) {
-                item(key = "notices", span = { GridItemSpan(maxLineSpan) }) {
-                  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { notices() }
-                }
-              }
-            }
-          }
           if (visibleFolders.isNotEmpty()) {
             item(key = "section_folders", span = { GridItemSpan(maxLineSpan) }) {
               DriveShelfSectionHeader(
@@ -1833,7 +1832,7 @@ private fun DriveShelfSectionHeader(
         onClick = onCreateFolder,
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
         modifier = Modifier
-          .height(28.dp)
+          .height(48.dp)
           .testTag("root_create_folder_button"),
       ) {
         Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -2006,7 +2005,7 @@ private fun DriveStyleFolderCard(
           IconButton(
             onClick = { menuOpen = true },
             modifier = Modifier
-              .size(28.dp)
+              .size(48.dp)
               .testTag("folder_menu_${folder.id}"),
           ) {
             Icon(
@@ -2102,7 +2101,7 @@ private fun DriveStyleFolderListRow(
         IconButton(
           onClick = { menuOpen = true },
           modifier = Modifier
-            .size(32.dp)
+            .size(48.dp)
             .testTag("folder_menu_${folder.id}"),
         ) {
           Icon(
@@ -2207,10 +2206,10 @@ private fun NotebookActionDropdownMenu(
     if (!inTrash) {
       if (onTogglePin != null) {
         DropdownMenuItem(
-          text = { Text(if (meta.isPinned) "ピン留め解除" else "ピン留め") },
+          text = { Text(if (meta.isPinned) "お気に入りから外す" else "お気に入り") },
           leadingIcon = {
             Icon(
-              imageVector = if (meta.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+              imageVector = if (meta.isPinned) Icons.Filled.Star else Icons.Filled.StarBorder,
               contentDescription = null,
             )
           },
@@ -2434,8 +2433,8 @@ private fun DriveStyleNotebookListRow(
           )
           if (meta.isPinned) {
             Icon(
-              imageVector = Icons.Filled.PushPin,
-              contentDescription = "ピン留め",
+              imageVector = Icons.Filled.Star,
+              contentDescription = "お気に入り",
               modifier = Modifier.size(13.dp),
               tint = MaterialTheme.colorScheme.primary,
             )
@@ -2477,7 +2476,7 @@ private fun DriveStyleNotebookListRow(
         )
       } else {
         Box {
-          IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
+          IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(48.dp)) {
             Icon(
               imageVector = Icons.Default.MoreVert,
               contentDescription = "メニュー",
@@ -2678,16 +2677,16 @@ private fun NotebookCard(
                     .size(18.dp),
                 )
               }
-              IconButton(onClick = onTogglePin, modifier = Modifier.size(28.dp)) {
+              IconButton(onClick = onTogglePin, modifier = Modifier.size(48.dp)) {
                 Icon(
-                  imageVector = if (meta.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                  contentDescription = "ピン留め",
+                  imageVector = if (meta.isPinned) Icons.Filled.Star else Icons.Filled.StarBorder,
+                  contentDescription = "お気に入り",
                   tint = Color.White,
                   modifier = Modifier.size(18.dp),
                 )
               }
               Box {
-                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(28.dp)) {
+                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(48.dp)) {
                   Icon(
                     imageVector = Icons.Default.MoreVert,
                     contentDescription = "メニュー",
@@ -2714,7 +2713,7 @@ private fun NotebookCard(
               }
             } else {
               Box {
-                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(28.dp)) {
+                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(48.dp)) {
                   Icon(
                     imageVector = Icons.Default.MoreVert,
                     contentDescription = "メニュー",
@@ -3484,6 +3483,7 @@ private fun CreateNotebookDialog(
 @Composable
 private fun AppSettingsDialog(
   settings: AppSettings,
+  onArrange: () -> Unit,
   availableModels: List<String>,
   customFonts: List<String>,
   isFetchingModels: Boolean,
@@ -3543,6 +3543,7 @@ private fun AppSettingsDialog(
         modifier = Modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
+        TextButton(onClick = onArrange) { Text("ホームの表示・フォルダの順序") }
         OptionSection("ペンと指の操作", "描画・図形補正・レーザー") {
           Row(verticalAlignment = Alignment.CenterVertically) {
             Text("スタイラスのみで描画（指は移動専用）", modifier = Modifier.weight(1f))
@@ -3568,7 +3569,18 @@ private fun AppSettingsDialog(
 
         }
         OptionSection("画面とフォント", themePreset.displayName) {
+          com.mynote.app.ui.theme.MyNoteTheme(themePreset = themePreset) {
+            Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.medium) {
+              Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("MyNote", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Surface(color = MaterialTheme.colorScheme.primary, shape = MaterialTheme.shapes.small) {
+                  Text(themePreset.displayName, Modifier.padding(8.dp), style = MaterialTheme.typography.labelMedium)
+                }
+              }
+            }
+          }
           Text("アプリ着せ替えテーマ", style = MaterialTheme.typography.labelLarge)
+          if (themePreset != AppThemePreset.TEAL) TextButton({ themePreset = AppThemePreset.TEAL }) { Text("テーマを初期値に戻す") }
           Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -3972,32 +3984,8 @@ private fun RenameNotebookDialog(
 }
 
 @Composable
-internal fun HomeActionBar(
-  showWrite: Boolean, due: Int, write: () -> Unit, pdf: () -> Unit,
-  create: () -> Unit, study: () -> Unit,
-) {
-  Surface(tonalElevation = 3.dp) {
-    Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
-      verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-      @Composable
-      fun item(label: String, image: androidx.compose.ui.graphics.vector.ImageVector,
-        primary: Boolean = false, click: () -> Unit) {
-        Surface(onClick = click, modifier = Modifier.weight(if (primary) 1.35f else 1f),
-          color = if (primary) MaterialTheme.colorScheme.primary else Color.Transparent,
-          shape = RoundedCornerShape(18.dp)) {
-          Column(Modifier.heightIn(min = 56.dp).padding(vertical = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Icon(image, null, Modifier.size(22.dp))
-            Text(label, style = MaterialTheme.typography.labelMedium)
-          }
-        }
-      }
-      if (showWrite) item("すぐ書く", Icons.Default.Edit, true, write)
-      item("PDF読込", Icons.Default.PictureAsPdf, click = pdf)
-      item("作成", Icons.Default.Add, !showWrite, create)
-      item(if (due > 0) "復習 ${due}件" else "学習", Icons.Default.School, click = study)
-    }
-  }
+internal fun CreateNoteButton(create: () -> Unit) {
+  androidx.compose.material3.FilledIconButton(onClick = create) { Icon(Icons.Default.Add, "作成") }
 }
 @Composable
 internal fun OptionSection(
@@ -4027,58 +4015,4 @@ internal fun OptionSection(
     }
   }
   if (open) content()
-}
-@Composable
-private fun RecentShelf(notes: List<NotebookMeta>, open: (NotebookMeta) -> Unit, preview: suspend (NotebookMeta) -> android.graphics.Bitmap?) {
-  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-    Text("続きから", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-    // At most four cards. Keep the first slot stable while an editor opens and the list reorders.
-    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
-      val cardWidth = maxWidth * (if (notes.size == 1) 1f else 0.88f)
-      androidx.compose.runtime.key(notes.firstOrNull()?.id) {
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          notes.forEachIndexed { i, note ->
-            val count = note.pageIds.size
-            Surface(
-              onClick = { open(note) },
-              shape = RoundedCornerShape(18.dp),
-              color = if (i == 0) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-              modifier = Modifier.width(cardWidth)
-                .testTag(if (i == 0) "continue_note" else "recent_${note.id}"),
-            ) {
-              Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                val sample by produceState<ImageBitmap?>(null, note.id, note.updatedAtMs) {
-                  value = null
-                  if (i == 0 && !note.isLocked && note.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) {
-                    kotlinx.coroutines.delay(350)
-                    value = preview(note)?.asImageBitmap()
-                  }
-                }
-                Box(Modifier.size(54.dp, 72.dp).clip(RoundedCornerShape(4.dp, 9.dp, 9.dp, 4.dp))
-                  .background(Color(note.coverColorHex))) {
-                  Box(Modifier.width(6.dp).fillMaxHeight().background(Color.Black.copy(alpha = 0.2f)))
-                  Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp).size(28.dp, 12.dp)
-                    .background(Color.White.copy(alpha = 0.9f), RoundedCornerShape(2.dp)))
-                  Box(Modifier.align(Alignment.CenterEnd).padding(end = 6.dp).width(3.dp).fillMaxHeight()
-                    .background(Color.Black.copy(alpha = 0.15f)))
-                  sample?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                  Text(note.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                  Text(if (note.mode == NotebookMode.PAGED && count > 0)
-                    "${(note.lastViewedPageIndex + 1).coerceIn(1, count)} / $count ページ" else note.mode.displayName,
-                    style = MaterialTheme.typography.bodySmall)
-                  if (count > 1 && note.mode == NotebookMode.PAGED) LinearProgressIndicator(
-                    progress = { ((note.lastViewedPageIndex + 1f) / count).coerceIn(0f,1f) },
-                    modifier = Modifier.fillMaxWidth().height(4.dp))
-                }
-                Text("続ける ›", style = MaterialTheme.typography.labelLarge)
-              }
-            }
-          }
-        }
-      }
-    }
-  }
 }

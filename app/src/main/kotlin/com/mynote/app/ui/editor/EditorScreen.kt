@@ -876,6 +876,7 @@ private fun SingleEditorPane(
   }
 
   LaunchedEffect(notebookId, meta.mode) {
+    com.mynote.app.ui.home.recordRead(context, notebookId)
     com.mynote.app.lastScreenPhase = if (meta.mode == NotebookMode.DOCUMENT) com.mynote.app.ScreenPhase.DOCUMENT
       else com.mynote.app.ScreenPhase.NOTE
   }
@@ -4201,9 +4202,9 @@ internal fun EditorToolBar(
           Icon(Icons.AutoMirrored.Filled.Undo, "元に戻す")
         }
       }
-      val limit = if (mini) ((androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp - 36) / 49 - 3).coerceAtLeast(1)
+      val limit = if (mini) ((androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp - 16) / 49 - 3).coerceAtLeast(1)
         else pens.size
-      pens.take(limit).forEach { slot ->
+      visiblePens(pens, limit, pickedId).forEach { slot ->
         PenKey(slot, activeTool == EditorTool.PEN && slot.id == pickedId, mono, haptic,
           { onPick(slot, false) }, { onPick(slot, true) })
       }
@@ -4215,7 +4216,7 @@ internal fun EditorToolBar(
       ToolChip(pen && marker, Icons.Default.Colorize, "蛍光", showLabels) {
         if (pen && marker) onBrushOptions() else onMarker(true)
       }
-    } else ToolChip(activeTool == EditorTool.PEN, Icons.Default.Edit, "ペン", showLabels) {
+    } else ToolChip(activeTool == EditorTool.PEN, Icons.Default.Edit, if (marker) "蛍光" else "ペン", showLabels) {
       val now = android.os.SystemClock.uptimeMillis()
       if (now - lastPen[0] in 1..timeout && activeTool == EditorTool.PEN) {
         lastPen[0] = -1000L
@@ -4294,12 +4295,13 @@ internal fun EditorToolBar(
     }
     var menu by remember { mutableStateOf(false) }
     var arranging by remember { mutableStateOf(false) }
+    if (arranging) ArrangeTools(tools, favorites, { onLayoutChange(true, it) }) { arranging = false }
     Box {
       if (simple) IconButton(onClick = { menu = true }) {
         Icon(Icons.Default.Add, "道具と挿入")
       } else FilterChip(selected = menu, onClick = { menu = true }, label = { Text("道具 ▾") })
-      DropdownMenu(expanded = menu, onDismissRequest = { menu = false; arranging = false }) {
-        if (simple && !arranging) {
+      DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+        if (simple) {
           DropdownMenuItem(text = { Text("挿入") }, onClick = { menu = false; onInsert() })
           if (pens.isNotEmpty()) {
             DropdownMenuItem(text = { Text("このノートのペンを並べ替え") }, onClick = { menu = false; onOrganize() })
@@ -4313,11 +4315,10 @@ internal fun EditorToolBar(
             onClick = { menu = false; onToggleEditLayerMode() })
         }
         DropdownMenuItem(
-          text = { Text(if (arranging) "完了" else "よく使う道具を選ぶ") },
-          onClick = { arranging = !arranging },
+          text = { Text("道具の表示・並べ替え") },
+          onClick = { menu = false; arranging = true },
         )
-        if (!arranging) {
-          DropdownMenuItem(
+        DropdownMenuItem(
             text = { Text(if (stylusOnlyDrawing) "指で描く" else "指を移動専用にする") },
             leadingIcon = { Icon(Icons.Default.TouchApp, null) },
             onClick = { menu = false; onToggleStylusOnlyDrawing() },
@@ -4326,22 +4327,12 @@ internal fun EditorToolBar(
             text = { Text(if (compact) "すべて横に並べる" else "よく使う道具だけ表示") },
             onClick = { onLayoutChange(!compact, favorites); menu = false },
           )
-        }
-        if (arranging) {
-          DropdownMenuItem(text = { Text("初期配置に戻す") },
-            onClick = { onLayoutChange(true, listOf("LASSO", "SHAPE")) })
-          Text("選んだ順に Ctrl ＋ 1〜9 を割り当て", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
-        }
         androidx.compose.material3.HorizontalDivider()
         tools.forEach { (tool, icon, label) ->
-          val pinned = tool.name in favorites
           DropdownMenuItem(
-            text = { Text(if (arranging && pinned) "✓ $label　${favorites.indexOf(tool.name) + 1}" else label) },
-            leadingIcon = { Icon(icon, contentDescription = null) },
-            onClick = {
-              if (arranging) onLayoutChange(true, if (pinned) favorites - tool.name else favorites + tool.name)
-              else { menu = false; onSelectTool(tool) }
-            },
+            text = { Text(label) },
+            leadingIcon = { ToolSymbol(icon, label) },
+            onClick = { menu = false; onSelectTool(tool) },
           )
         }
       }
@@ -4407,13 +4398,7 @@ internal fun EditorToolBar(
     }
   }
 
-  val skinBgColor = when (toolbarSkin) {
-    ToolbarSkin.GLASS -> MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
-    ToolbarSkin.MINIMAL -> MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
-    ToolbarSkin.HIGH_CONTRAST -> Color(0xFF111827).copy(alpha = 0.95f)
-    ToolbarSkin.PASTEL -> Color(0xFFFDF2F8).copy(alpha = 0.96f)
-    ToolbarSkin.DEFAULT -> MaterialTheme.colorScheme.surface
-  }
+  val skinBgColor = toolbarColor(toolbarSkin)
   val skinContentColor = if (toolbarSkin == ToolbarSkin.HIGH_CONTRAST) Color.White else MaterialTheme.colorScheme.onSurface
   Surface(
     shape = RoundedCornerShape(if (toolbarSkin == ToolbarSkin.MINIMAL) 14.dp else 22.dp),
@@ -4436,7 +4421,7 @@ internal fun EditorToolBar(
       Row(
         modifier = Modifier
           .horizontalScroll(rememberScrollState())
-          .padding(horizontal = 10.dp, vertical = 6.dp),
+          .padding(horizontal = if (mini) 2.dp else 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (simple) 1.dp else 6.dp),
       ) {
@@ -4604,7 +4589,8 @@ private fun BrushQuickSettingsCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
               ) {
-                Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color(pSlot.colorHex)))
+                PenKeyPreview(pSlot)
+                Text(penName(pSlot.toolType), style = MaterialTheme.typography.labelSmall)
                 Text("${idx + 1}", style = MaterialTheme.typography.labelSmall, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
               }
             }
