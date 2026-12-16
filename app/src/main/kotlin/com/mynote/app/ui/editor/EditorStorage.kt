@@ -40,6 +40,27 @@ internal class EditorWriteQueue {
   }
 }
 
+/** Preserve unrelated blocks (and their recorded tiles) during every lasso drag frame. */
+internal fun <T : Any> List<T>.editSelected(selection: Set<Int>, change: (T) -> T?): List<T> {
+  if (selection.isEmpty()) return this
+  val chunks = InkChunks.indexed(this)
+  if (chunks !is InkChunks) return mapIndexedNotNull { i, item -> if (i in selection) change(item) else item }
+  val selected = selection.filter { it in indices }.sorted()
+  var cursor = 0
+  var offset = 0
+  return chunks.transformBlocks { block ->
+    val start = offset
+    offset += block.items.size
+    if (cursor >= selected.size || selected[cursor] >= offset) null
+    else block.items.mapIndexedNotNull { i, item ->
+      if (cursor < selected.size && start + i == selected[cursor]) {
+        cursor++
+        change(item)
+      } else item
+    }
+  }
+}
+
 /** Full chunks are immutable and shared by undo snapshots. Only the partial tail is copied. */
 internal class InkChunks<T> private constructor(
   internal val blocks: List<Block<T>>,

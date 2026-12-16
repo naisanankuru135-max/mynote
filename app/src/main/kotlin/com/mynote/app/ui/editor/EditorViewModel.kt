@@ -379,6 +379,26 @@ private object MyNotePersistenceScope {
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 }
 
+// Keep optional work out of the persistence FIFO and never retain a closed editor's ink or PDF.
+private fun maintenanceQueue(repository: NotebookRepository, app: Application): kotlinx.coroutines.channels.Channel<Int> {
+  val queue = kotlinx.coroutines.channels.Channel<Int>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+  MyNotePersistenceScope.scope.launch {
+    for (first in queue) {
+      WritingLoad.awaitIdle()
+      var count = first
+      while (true) count += queue.tryReceive().getOrNull() ?: break
+      try {
+        if (count > 0) repository.recordStudyActivity(strokesDelta = count)
+        WritingLoad.awaitIdle()
+        repository.runSafAutoBackupIfConfigured(app)
+      } catch (error: Exception) {
+        android.util.Log.w("EditorViewModel", "Deferred maintenance failed", error)
+      }
+    }
+  }
+  return queue
+}
+
 class EditorViewModel(
   application: Application,
   private val repository: NotebookRepository,
@@ -420,6 +440,7 @@ class EditorViewModel(
   @Volatile private var pendingStudyStrokes: Int = 0
   private var suppressMicroStrokeUntilMs: Long = 0L
   private val persistenceQueue = EditorWriteQueue()
+  private val idleWork = maintenanceQueue(repository, application)
   private var copiedLassoBounds: Rect? = null
   private var copiedLassoStrokes: List<TimedStroke> = emptyList()
   private var copiedLassoObjects: PageObjects = PageObjects()
@@ -1623,11 +1644,11 @@ class EditorViewModel(
       secondaryErasePageId = pageId
       secondaryEraseLayerId = layerId
       secondaryErasePrevPoint = currentVec
-      secondaryEraseWorkingStrokes = if (state.currentPage?.id == pageId) {
+      secondaryEraseWorkingStrokes = InkChunks.indexed(if (state.currentPage?.id == pageId) {
         state.layerStrokes[layerId]
       } else {
         state.stripLayerStrokes[pageId]?.get(layerId)
-      } ?: emptyList()
+      } ?: emptyList())
       if (state.eraserMode != EraserMode.PARTIAL_SEGMENT) return
     }
 
@@ -1794,9 +1815,7 @@ class EditorViewModel(
       state.stripLayerStrokes[pageId]?.get(layerId).orEmpty()
     }
     val updatedStrokes = if (strokeIndices.isNotEmpty() && currentStrokes.isNotEmpty()) {
-      currentStrokes.mapIndexed { idx, item ->
-        if (idx in strokeIndices) StrokeTransform.transform(item, dx = dxDp, dy = dyDp) else item
-      }
+      currentStrokes.editSelected(strokeIndices) { StrokeTransform.transform(it, dx = dxDp, dy = dyDp) }
     } else {
       currentStrokes
     }
@@ -1856,7 +1875,7 @@ class EditorViewModel(
     } else {
       state.stripLayerStrokes[pageId]?.get(layerId).orEmpty()
     }
-    val remainingStrokes = currentStrokes.filterIndexed { idx, _ -> idx !in strokeIndices }
+    val remainingStrokes = currentStrokes.editSelected(strokeIndices) { null }
     val currentObjects = if (state.currentPage?.id == pageId) {
       state.pageObjects
     } else {
@@ -1931,7 +1950,7 @@ class EditorViewModel(
     }
     val clones = strokeIndices.sorted().mapNotNull { currentStrokes.getOrNull(it) }
       .map { StrokeTransform.transform(it, dx = 28f, dy = 28f) }
-    val nextStrokes = currentStrokes + clones
+    val nextStrokes = InkChunks.append(currentStrokes, clones)
     val newIndices = (currentStrokes.size until nextStrokes.size).toSet()
 
     val currentObjects = if (state.currentPage?.id == pageId) {
@@ -2431,7 +2450,7 @@ class EditorViewModel(
 
     if (prev == null) {
       previousErasePoint = currentVec
-      eraseWorkingStrokes = state.layerStrokes[state.activeLayerId].orEmpty()
+      eraseWorkingStrokes = InkChunks.indexed(state.layerStrokes[state.activeLayerId].orEmpty())
       if (state.eraserMode != EraserMode.PARTIAL_SEGMENT) return
     }
 
@@ -2777,9 +2796,7 @@ class EditorViewModel(
     val currentStrokes = state.layerStrokes[layerId].orEmpty()
 
     val updatedStrokes = if (indices.isNotEmpty() && currentStrokes.isNotEmpty()) {
-      currentStrokes.mapIndexed { idx, item ->
-        if (idx in indices) StrokeTransform.transform(item, dx = dxDp, dy = dyDp) else item
-      }
+      currentStrokes.editSelected(indices) { StrokeTransform.transform(it, dx = dxDp, dy = dyDp) }
     } else {
       currentStrokes
     }
@@ -2810,20 +2827,9 @@ class EditorViewModel(
 
     val currentStrokes = state.layerStrokes[layerId].orEmpty()
     val updatedStrokes = if (indices.isNotEmpty()) {
-      currentStrokes.mapIndexed { idx, item ->
-        if (idx in indices) {
-          StrokeTransform.transform(
-            item,
-            dx = 0f,
-            dy = 0f,
-            scaleFactor = scaleFactor.coerceIn(0.6f, 1.8f),
-            pivotX = cx,
-            pivotY = cy,
-            rotationRad = rotationRad,
-          )
-        } else {
-          item
-        }
+      currentStrokes.editSelected(indices) { item ->
+        StrokeTransform.transform(item, dx = 0f, dy = 0f, scaleFactor = scaleFactor.coerceIn(0.6f, 1.8f),
+          pivotX = cx, pivotY = cy, rotationRad = rotationRad)
       }
     } else {
       currentStrokes
@@ -2872,7 +2878,7 @@ class EditorViewModel(
     val currentStrokes = state.layerStrokes[layerId].orEmpty()
     val clones = indices.sorted().mapNotNull { currentStrokes.getOrNull(it) }
       .map { StrokeTransform.transform(it, dx = 28f, dy = 28f) }
-    val nextStrokes = currentStrokes + clones
+    val nextStrokes = InkChunks.append(currentStrokes, clones)
     val newIndices = (currentStrokes.size until nextStrokes.size).toSet()
 
     val clonedIds = mutableSetOf<String>()
@@ -2981,7 +2987,7 @@ class EditorViewModel(
     val pasteDy = delta.y
     val currentStrokes = state.layerStrokes[layerId].orEmpty()
     val pastedStrokes = copiedLassoStrokes.map { StrokeTransform.transform(it, dx = pasteDx, dy = pasteDy) }
-    val nextStrokes = currentStrokes + pastedStrokes
+    val nextStrokes = InkChunks.append(currentStrokes, pastedStrokes)
     val newIndices = (currentStrokes.size until nextStrokes.size).toSet()
 
     val newObjIds = mutableSetOf<String>()
@@ -3043,7 +3049,7 @@ class EditorViewModel(
     if (indices.isEmpty() && objIds.isEmpty()) return
     val layerId = state.activeLayerId
     val pageId = state.currentPage?.id ?: return
-    val nextStrokes = state.layerStrokes[layerId].orEmpty().filterIndexed { idx, _ -> idx !in indices }
+    val nextStrokes = state.layerStrokes[layerId].orEmpty().editSelected(indices) { null }
     val o = state.pageObjects
     val nextObjects = if (objIds.isEmpty()) o else o.copy(
       shapes = o.shapes.filterNot { it.id in objIds || it.fromShapeId in objIds || it.toShapeId in objIds },
@@ -5981,23 +5987,6 @@ class EditorViewModel(
   }
 
   @Volatile private var editVersion = 0L
-  // Optional work must never occupy the FIFO that protects page saves and read barriers.
-  private val idleWork = kotlinx.coroutines.channels.Channel<Int>(kotlinx.coroutines.channels.Channel.UNLIMITED)
-  private val idleWorker = MyNotePersistenceScope.scope.launch {
-    for (first in idleWork) {
-      WritingLoad.awaitIdle()
-      var count = first
-      while (true) count += idleWork.tryReceive().getOrNull() ?: break
-      try {
-        if (count > 0) repository.recordStudyActivity(strokesDelta = count)
-        WritingLoad.awaitIdle()
-        repository.runSafAutoBackupIfConfigured(getApplication())
-      } catch (error: Exception) {
-        android.util.Log.w("EditorViewModel", "Deferred maintenance failed", error)
-      }
-    }
-  }
-
   private fun scheduleDeferredMetaFlush() {
     val version = ++editVersion
     _uiState.update { it.copy(savingEdits = true) }
@@ -8123,9 +8112,7 @@ class EditorViewModel(
     if (st.selectedStrokeIndices.isEmpty() && st.selectedObjectIds.isEmpty()) return
     val newGroupId = "grp_${UUID.randomUUID()}"
     val strokes = st.layerStrokes[st.activeLayerId].orEmpty()
-    val updatedStrokes = strokes.mapIndexed { idx, ts ->
-      if (idx in st.selectedStrokeIndices) ts.copy(groupId = newGroupId) else ts
-    }
+    val updatedStrokes = strokes.editSelected(st.selectedStrokeIndices) { it.copy(groupId = newGroupId) }
     val objs = st.pageObjects
     val updatedObjs = objs.copy(
       shapes = objs.shapes.map { if (it.id in st.selectedObjectIds) it.copy(groupId = newGroupId) else it },

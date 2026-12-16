@@ -88,6 +88,27 @@ class InkTileTest {
     assertEquals(0, tiles.entries)
   }
 
+  @Test fun densePageVisitsOnlyVisibleCandidatesAndPreservesMixedInkOrder() {
+    val near = List(128) { line(it, 20f, 5f * it) }
+    val far = List(128) { line(it, 2200f, 5f * it) }
+    val viewport = RectF(0f, 0f, 900f, 900f)
+    // Reuse immutable geometry so this measures the index, not native mesh creation.
+    for (size in listOf(500, 2000, 10000, 50000)) {
+      val strokes = prepareInk(List(size) { if (it < 128) near[it] else far[it % 128] })
+      val visited = mutableListOf<Int>()
+      strokes.visitCandidates(viewport) { i, _ -> visited.add(i) }
+      assertEquals((0 until 128).toList(), visited)
+      assertEquals(size, strokes.size)
+    }
+    val brush = defaultPenBox().first { it.toolType == PenToolType.HIGHLIGHTER }.toBrush()
+    val mixed = near.mapIndexed { i, item ->
+      if (i % 3 == 0) item.copy(stroke = Stroke(brush = brush, inputs = item.stroke.inputs)) else item
+    }
+    val geometry = InkGeometry(mixed)
+    assertEquals(mixed.indices.filter { it % 3 == 0 }, geometry.markers.take(geometry.markerCount))
+    assertEquals(mixed.indices.filter { it % 3 != 0 }, geometry.normal.take(geometry.normalCount))
+  }
+
   @Test fun indexSkipsDistantInkAndOnlyChangesTouchedBlock() {
     val group = List(128) { line(it, 20f, 5f * it) }
     val distant = List(128) { line(it, 2000f, 5f * it) }

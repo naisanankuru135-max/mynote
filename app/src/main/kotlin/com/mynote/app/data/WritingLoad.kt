@@ -20,10 +20,13 @@ internal object WritingLoad {
   private val trimGeneration = mutableIntStateOf(0)
   val generation: Int get() = trimGeneration.intValue
 
+  private val pointers = java.util.concurrent.atomic.AtomicInteger()
+  fun start() { pointers.incrementAndGet(); touch() }
+  fun stop() { touch(); pointers.decrementAndGet() }
   fun touch() { last = now() }
-  fun busy() = now() - last < 420L
+  fun busy() = pointers.get() > 0 || now() - last < 420L
   suspend fun awaitIdle() {
-    while (busy()) delay((420L - (now() - last)).coerceIn(1L, 420L))
+    while (busy()) delay(if (pointers.get() > 0) 150L else (420L - (now() - last)).coerceIn(1L, 420L))
   }
 
   fun trim() {

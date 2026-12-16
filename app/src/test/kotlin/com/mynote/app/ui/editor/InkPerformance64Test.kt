@@ -89,7 +89,9 @@ class InkPerformance64Test {
     var list = initial
     repeat(10) { i ->
       list = InkChunks.append(list,listOf(2000+i))
-      assertTrue(writer.stage(target,requireNotNull(delta.prefixOf(target, list)), list, ::encode))
+      var encoded = 0
+      assertTrue(writer.stage(target,requireNotNull(delta.prefixOf(target, list)), list) { encoded++; encode(it) })
+      assertEquals(1, encoded)
       assertTrue(pending.length() < original.size / 10)
       assertArrayEquals(original, target.readBytes())
     }
@@ -123,6 +125,8 @@ class InkPerformance64Test {
     val replacement = target.readBytes()
     assertThrows(IOException::class.java) { journal().flush() }
     assertArrayEquals(replacement, target.readBytes())
+    journal().flush()
+    assertEquals(2, temp.root.listFiles().orEmpty().count { it.name.startsWith("ink-recovery-") })
   }
 
   @Test fun fiftyThousandItemsKeepStablePrefixesAndIndexAfterFragmentation() {
@@ -139,6 +143,29 @@ class InkPerformance64Test {
     assertEquals(reference, list)
     assertEquals(49999, original.last())
     assertSame(original.blocks[2], (list as InkChunks<Int>).blocks[2])
+  }
+
+  @Test fun lassoDragAndDeleteLeaveUnrelatedTilesIntact() {
+    val items = InkChunks.indexed((0 until 1024).toList()) as InkChunks<Int>
+    val pick = setOf(390, 130, 136, -1, 1400)
+    val moved = items.editSelected(pick) { -it } as InkChunks<Int>
+    assertEquals(items.map { if (it in pick) -it else it }, moved)
+    assertSame(items.blocks[2], moved.blocks[2])
+    assertSame(items.blocks[7], moved.blocks[7])
+    val removed = items.editSelected(pick) { null }
+    assertEquals(items.filterNot { it in pick }, removed)
+    assertEquals(items, items.editSelected(emptySet()) { null })
+  }
+
+  @Test fun idleWorkWaitsForTheLastPointerEvenDuringALongHold() = kotlinx.coroutines.runBlocking {
+    WritingLoad.start()
+    WritingLoad.start()
+    WritingLoad.stop()
+    try {
+      assertNull(kotlinx.coroutines.withTimeoutOrNull(500L) { WritingLoad.awaitIdle() })
+    } finally { WritingLoad.stop() }
+    kotlinx.coroutines.withTimeout(3000L) { WritingLoad.awaitIdle() }
+    assertFalse(WritingLoad.busy())
   }
 
   @Test fun optionalWorkScalesDownBeforeTheHeapIsFull() {

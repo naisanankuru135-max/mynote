@@ -16,8 +16,12 @@ internal class InkTail(private val root: File, private val json: Json,
   private var active: File? = null
   private var verified: LayerDelta.Prefix? = null
   private var modified = 0L
+  private class Encoded(item: Any, val bytes: ByteArray) {
+    val key = java.lang.ref.WeakReference(item)
+  }
+  private var recent: List<Encoded> = emptyList()
 
-  fun <T> stage(file: File, prefix: LayerDelta.Prefix, items: List<T>, encode: (T) -> SerializedStroke): Boolean {
+  fun <T : Any> stage(file: File, prefix: LayerDelta.Prefix, items: List<T>, encode: (T) -> SerializedStroke): Boolean {
     if (!file.isFile || file.length() < prefix.length) return false
     if (active != file) flush()
     val path = file.relativeTo(library).invariantSeparatorsPath
@@ -32,9 +36,14 @@ internal class InkTail(private val root: File, private val json: Json,
     body.writeUTF(path)
     body.writeLong(prefix.length)
     body.writeLong(prefix.checksum)
+    val next = ArrayList<Encoded>()
     for (i in prefix.count until items.size) {
+      val item = items[i]
+      val encoded = recent.getOrNull(i - prefix.count)?.takeIf { it.key.get() === item }
+        ?: Encoded(item, json.encodeToString(encode(item)).toByteArray())
+      next.add(encoded)
       body.writeByte(44)
-      body.write(json.encodeToString(encode(items[i])).toByteArray())
+      body.write(encoded.bytes)
       if (data.size() > 1024 * 1024) return false
     }
     body.writeBytes("]}")
@@ -44,6 +53,7 @@ internal class InkTail(private val root: File, private val json: Json,
       output.write(bytes)
     }
     active = file
+    recent = next
     return true
   }
 
@@ -72,19 +82,34 @@ internal class InkTail(private val root: File, private val json: Json,
 
   fun flush() {
     verified = null
+    recent = emptyList()
     if (!journal.isFile) { active = null; return }
-    if (journal.length() !in 20L..(2L shl 20)) throw IOException("Invalid ink checkpoint length")
+    try {
+      merge()
+    } catch (invalid: InvalidCheckpoint) {
+      // Preserve both sources for recovery without blocking unrelated notebooks indefinitely.
+      // Storage errors are NOT quarantined: retry a valid pending write when space is available.
+      java.nio.file.Files.move(journal.toPath(), File(root, "ink-recovery-${java.util.UUID.randomUUID()}.bin").toPath())
+      active = null
+      throw invalid
+    }
+  }
+
+  private class InvalidCheckpoint(message: String) : IOException(message)
+
+  private fun merge() {
+    if (journal.length() !in 20L..(2L shl 20)) throw InvalidCheckpoint("Invalid ink checkpoint length")
     val record = DataInputStream(journal.readBytes().inputStream())
     val checksum = record.readLong()
     val bytes = record.readBytes()
-    if (CRC32().apply { update(bytes) }.value != checksum) throw IOException("Damaged ink checkpoint")
+    if (CRC32().apply { update(bytes) }.value != checksum) throw InvalidCheckpoint("Damaged ink checkpoint")
     val data = DataInputStream(bytes.inputStream())
-    val target = resolve(data.readUTF()) ?: throw IOException("Unknown ink layer")
+    val target = resolve(data.readUTF()) ?: throw InvalidCheckpoint("Unknown ink layer")
     val length = data.readLong()
     val originalCrc = data.readLong()
-    if (!target.isFile || length !in 1L..target.length()) throw IOException("Missing base ink")
+    if (!target.isFile || length !in 1L..target.length()) throw InvalidCheckpoint("Missing base ink")
     atomic(target) { stream ->
-      if (copyPrefix(target, length, stream) != originalCrc) throw IOException("Ink changed since checkpoint")
+      if (copyPrefix(target, length, stream) != originalCrc) throw InvalidCheckpoint("Ink changed since checkpoint")
       data.copyTo(stream)
     }
     if (!journal.delete()) throw IOException("Cannot finish ink checkpoint")

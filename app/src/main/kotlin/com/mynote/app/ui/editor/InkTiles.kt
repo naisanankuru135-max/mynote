@@ -92,7 +92,7 @@ internal class InkTiles {
       val first = index.normal[start]
       matrix.mapRect(rect, index.boxes[first])
       if (!rect.intersect(0f, 0f, width.toFloat(), height.toFloat())) { start++; continue }
-      if (tiles.size >= remaining) return null
+      if (tiles.size >= remaining) { remaining = 0; return null }
       val left = (rect.centerX() / edge).toInt() * edge
       val top = (rect.centerY() / edge).toInt() * edge
       owner.set(left, top, left + edge, top + edge)
@@ -105,7 +105,7 @@ internal class InkTiles {
           val i = index.normal[start]
           matrix.mapRect(rect, index.boxes[i])
           if (!rect.intersect(0f, 0f, width.toFloat(), height.toFloat())) { start++; continue }
-          if (!RectF.intersects(owner, rect)) break
+          if (i != first && !RectF.intersects(owner, rect)) break
           val stroke = block.items[i].stroke
           cost += stroke.inputs.size
           recording.withSave {

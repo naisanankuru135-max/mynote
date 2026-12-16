@@ -50,6 +50,7 @@ import androidx.core.graphics.withSave
 import androidx.ink.brush.Brush
 import androidx.ink.brush.InputToolType
 import androidx.ink.brush.StockBrushes
+import com.mynote.app.data.WritingLoad
 import androidx.ink.geometry.Intersection.intersects
 import androidx.ink.geometry.MutableVec
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
@@ -302,8 +303,8 @@ fun DrawingSurface(
       val tilePass = if (android.os.Build.VERSION.SDK_INT >= 29 && nativeCanvas.isHardwareAccelerated &&
         settled == camera && inkReplayCutoffMs == null && audioSyncCutoffMs == null && !hideAllAnnotations) tiles else null
       if (android.os.Build.VERSION.SDK_INT >= 29 && tiles != null) {
-        com.mynote.app.data.WritingLoad.generation // request a draw when Android signals memory pressure
-        tiles.begin(size.width.toInt(), size.height.toInt(), com.mynote.app.data.WritingLoad.budget())
+        WritingLoad.generation // request a draw when Android signals memory pressure
+        tiles.begin(size.width.toInt(), size.height.toInt(), WritingLoad.budget())
       }
       val bounds = drawContext.size.toRect()
       var replayTipWorld: Offset? = null
@@ -888,10 +889,14 @@ fun DrawingSurface(
               val event = awaitPointerEvent(PointerEventPass.Initial)
               val pressedChanges = event.changes.filter { it.pressed }
               val pressedCount = pressedChanges.size
-              if (writingStarted || pressedCount > 0 && currentActiveToolState == EditorTool.ERASER) com.mynote.app.data.WritingLoad.touch()
+              if (pressedCount > 0 && currentActiveToolState == EditorTool.ERASER) WritingLoad.touch()
 
               if (pressedCount == 0) {
-                if (writingStarted) railProximity(null)
+                if (writingStarted) {
+                  writingStarted = false
+                  WritingLoad.stop()
+                  railProximity(null)
+                }
                 lastStylusPos = null
                 if (gestureActive) {
                   if (erasingWithStylus) {
@@ -997,7 +1002,7 @@ fun DrawingSurface(
                   (touchChanges.first().position - (firstTouchScreenPos ?: touchChanges.first().position)).getDistance() > 6f * currentDensity
                 if (stylus || fingerDraw) {
                   writingStarted = true
-                  com.mynote.app.data.WritingLoad.touch()
+                  WritingLoad.start()
                   currentOnWritingStart()
                 }
               }
@@ -1179,7 +1184,10 @@ fun DrawingSurface(
             }
             }
           } finally {
-            if (writingStarted) railProximity(null)
+            if (writingStarted) {
+              WritingLoad.stop()
+              railProximity(null)
+            }
           }
         },
     )
