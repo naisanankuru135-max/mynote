@@ -29,12 +29,14 @@ class ShelfPreviewTest {
     assertEquals(CoverStyle.CRAFT, repo.loadNotebookDocument(meta.id)?.meta?.coverStyle)
   }
 
-  @Test fun blankAndCorruptFilesFallBackWithoutChangingTheNote() = runBlocking {
+  @Test fun blankPaperHasAPreviewAndCorruptFilesStayUntouched() = runBlocking {
     val meta = create()
-    assertNull(shelf.load(meta))
+    val paper = requireNotNull(shelf.load(meta))
+    assertTrue(paper.width in 1..288 && paper.height in 1..288)
+    assertSame(paper, shelf.load(meta))
     val file = File(repo.getNotebookDir(meta.id), "meta.json")
     file.writeText("{bad")
-    assertNull(shelf.load(meta))
+    assertNull(ShelfPreview(repo).load(meta))
     assertEquals("{bad", file.readText())
   }
 
@@ -61,6 +63,12 @@ class ShelfPreviewTest {
     val first = requireNotNull(shelf.load(meta))
     assertSame(first, shelf.load(meta))
     repo.savePageObjects(meta.id, page.id, PageObjects())
-    assertNull(shelf.load(meta.copy(updatedAtMs = meta.updatedAtMs + 1)))
+    val blank = requireNotNull(shelf.load(meta.copy(updatedAtMs = meta.updatedAtMs + 1)))
+    assertNotSame(first, blank)
+  }
+
+  @Test fun emptyDocumentShowsPaper() = runBlocking {
+    val book = repo.createNotebook("空", NotebookMode.DOCUMENT, PaperTemplate.GRID, 0xff348899)
+    assertNotNull(shelf.load(book))
   }
 }

@@ -2476,7 +2476,9 @@ private fun DriveStyleNotebookListRow(
         contentAlignment = Alignment.Center,
       ) {
         val currentCoverBmp = if (meta.isLocked || !showCover) null else coverBmp
-        if (currentCoverBmp != null) {
+        if (meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) {
+          PageCover(currentCoverBmp, Modifier.fillMaxSize())
+        } else if (currentCoverBmp != null) {
           Image(
             bitmap = currentCoverBmp,
             contentDescription = null,
@@ -2493,7 +2495,7 @@ private fun DriveStyleNotebookListRow(
           Icon(
             imageVector = if (meta.hasPdf) Icons.Default.PictureAsPdf else Icons.Default.Description,
             contentDescription = null,
-            tint = if (meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) Color(0xFF475569) else Color.White,
+            tint = Color.White,
             modifier = Modifier.size(18.dp),
           )
         }
@@ -2531,7 +2533,7 @@ private fun DriveStyleNotebookListRow(
               tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
-          if (meta.driveSyncedAtMs != null) {
+          if (meta.driveSyncedAtMs > 0L && meta.driveSyncedAtMs >= meta.updatedAtMs) {
             Icon(
               imageVector = Icons.Default.CloudDone,
               contentDescription = "同期済み",
@@ -2668,22 +2670,15 @@ private fun NotebookCard(
           ),
       ) {
         val currentCoverBmp = if (meta.isLocked || !showCover) null else coverBmp
-        if (currentCoverBmp != null) {
+        if (meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) {
+          PageCover(currentCoverBmp, Modifier.fillMaxSize())
+        } else if (currentCoverBmp != null) {
           Image(
             bitmap = currentCoverBmp,
             contentDescription = null,
             contentScale = if (meta.coverStyle == CoverStyle.PHOTO) ContentScale.Crop else ContentScale.Fit,
             modifier = Modifier.fillMaxSize(),
           )
-        } else if (meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) {
-          Canvas(modifier = Modifier.fillMaxSize()) {
-            val step = 12.dp.toPx()
-            var y = step
-            while (y < size.height) {
-              drawLine(Color(0xFF94A3B8).copy(alpha = 0.35f), Offset(0f, y), Offset(size.width, y))
-              y += step
-            }
-          }
         } else {
           // Subtle tactile book spine & right-edge page stack accent (Item 17)
           Box(
@@ -2718,149 +2713,64 @@ private fun NotebookCard(
           )
         }
 
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(10.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.Top,
-        ) {
-          Surface(
-            color = Color.Black.copy(alpha = 0.34f),
-            shape = RoundedCornerShape(8.dp),
-          ) {
-            Text(
-              text = if (meta.hasPdf) "PDF" else "${meta.mode.displayName}・${meta.paperSize.displayName}",
-              style = MaterialTheme.typography.labelSmall,
-              color = Color.White,
-              modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            )
-          }
+      }
 
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            if (isSelectionMode && !inTrash) {
-              Icon(
-                imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                contentDescription = if (isSelected) "選択済み" else "未選択",
-                tint = Color.White,
-                modifier = Modifier.size(22.dp),
-              )
-            } else if (!inTrash) {
-              if (meta.driveSyncedAtMs != null) {
-                Icon(
-                  Icons.Default.CloudDone,
-                  contentDescription = "同期済み",
-                  tint = Color(0xFF4ADE80),
-                  modifier = Modifier
-                    .padding(end = 4.dp)
-                    .size(17.dp),
-                )
-              }
-              if (meta.isLocked) {
-                Icon(
-                  Icons.Default.Lock,
-                  contentDescription = "ロック中",
-                  tint = Color.White,
-                  modifier = Modifier
-                    .padding(end = 4.dp)
-                    .size(18.dp),
-                )
-              }
-              IconButton(onClick = onTogglePin, modifier = Modifier.size(48.dp)) {
-                Icon(
-                  imageVector = if (meta.isPinned) Icons.Filled.Star else Icons.Filled.StarBorder,
-                  contentDescription = "お気に入り",
-                  tint = Color.White,
-                  modifier = Modifier.size(18.dp),
-                )
-              }
-              Box {
-                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(48.dp)) {
-                  Icon(
-                    imageVector = Icons.Default.MoreVert,
-                    contentDescription = "メニュー",
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp),
-                  )
-                }
-                NotebookActionDropdownMenu(
-                  meta = meta,
-                  expanded = menuExpanded,
-                  inTrash = false,
-                  onDismiss = { menuExpanded = false },
-                  onMoveToFolder = onMoveToFolder,
-                  onChangeCover = onChangeCover,
-                  onEditTags = onEditTags,
-                  onShareToDrive = onShareToDrive,
-                  onRename = onRename,
-                  onDuplicateKeepLinks = onDuplicateKeepLinks,
-                  onDuplicateStripLinks = onDuplicateStripLinks,
-                  onToggleLock = onToggleLock,
-                  onMoveToTrash = onMoveToTrash,
-                  onRestore = onRestore,
-                  onDeletePermanently = onDeletePermanently,
-                )
-              }
-            } else {
-              Box {
-                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(48.dp)) {
-                  Icon(
-                    imageVector = Icons.Default.MoreVert,
-                    contentDescription = "メニュー",
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp),
-                  )
-                }
-                NotebookActionDropdownMenu(
-                  meta = meta,
-                  expanded = menuExpanded,
-                  inTrash = true,
-                  onDismiss = { menuExpanded = false },
-                  onMoveToFolder = onMoveToFolder,
-                  onChangeCover = onChangeCover,
-                  onEditTags = onEditTags,
-                  onShareToDrive = onShareToDrive,
-                  onRename = onRename,
-                  onDuplicateKeepLinks = onDuplicateKeepLinks,
-                  onDuplicateStripLinks = onDuplicateStripLinks,
-                  onToggleLock = onToggleLock,
-                  onMoveToTrash = onMoveToTrash,
-                  onRestore = onRestore,
-                  onDeletePermanently = onDeletePermanently,
-                )
-              }
+      val colors = MaterialTheme.colorScheme
+      Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(meta.title, Modifier.weight(1f).padding(vertical = 4.dp),
+          style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+          maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (isSelectionMode && !inTrash) {
+          Icon(if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+            if (isSelected) "選択済み" else "未選択", Modifier.padding(12.dp).size(24.dp),
+            tint = if (isSelected) colors.primary else colors.onSurfaceVariant)
+        } else {
+          if (!inTrash) {
+            IconButton(onClick = onTogglePin, modifier = Modifier.size(48.dp)) {
+              Icon(if (meta.isPinned) Icons.Filled.Star else Icons.Filled.StarBorder,
+                "お気に入り", Modifier.size(22.dp), tint = colors.primary)
             }
+          }
+          Box {
+            IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(48.dp)) {
+              Icon(Icons.Default.MoreVert, "メニュー", Modifier.size(22.dp), tint = colors.onSurfaceVariant)
+            }
+            NotebookActionDropdownMenu(
+              meta = meta,
+              expanded = menuExpanded,
+              inTrash = inTrash,
+              onDismiss = { menuExpanded = false },
+              onMoveToFolder = onMoveToFolder,
+              onChangeCover = onChangeCover,
+              onEditTags = onEditTags,
+              onShareToDrive = onShareToDrive,
+              onRename = onRename,
+              onDuplicateKeepLinks = onDuplicateKeepLinks,
+              onDuplicateStripLinks = onDuplicateStripLinks,
+              onToggleLock = onToggleLock,
+              onMoveToTrash = onMoveToTrash,
+              onRestore = onRestore,
+              onDeletePermanently = onDeletePermanently,
+            )
           }
         }
       }
 
       Column(
-        modifier = Modifier.padding(12.dp),
+        modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
       ) {
-        Text(
-          text = meta.title,
-          style = MaterialTheme.typography.titleSmall,
-          fontWeight = FontWeight.SemiBold,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = "${if (meta.hasPdf) "PDF注釈" else meta.template.displayName}・${meta.pageIds.size.coerceAtLeast(1)}P",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          Text(
-            text = dateLabel,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
+          verticalAlignment = Alignment.CenterVertically) {
+          val type = if (meta.hasPdf) "PDF注釈" else "${meta.mode.displayName}・${meta.paperSize.displayName}・${meta.template.displayName}"
+          Text("$type・${meta.pageIds.size.coerceAtLeast(1)}P", Modifier.weight(1f),
+            style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+          if (!inTrash && meta.driveSyncedAtMs > 0L && meta.driveSyncedAtMs >= meta.updatedAtMs) {
+            Icon(Icons.Default.CloudDone, "同期済み", Modifier.size(16.dp), tint = colors.primary)
+          }
+          if (meta.isLocked) Icon(Icons.Default.Lock, "ロック中", Modifier.size(16.dp), tint = colors.onSurfaceVariant)
         }
+        Text(dateLabel, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
         if (folderName != null || meta.tags.isNotEmpty()) {
           Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -3421,7 +3331,7 @@ private fun CreateNotebookDialog(
         }
         OptionSection("表紙", coverStyle.displayName) {
           Text(when (coverStyle) {
-            CoverStyle.FIRST_PAGE_THUMBNAIL -> "1ページ目を表紙にします。白紙やロック中は内容を表示しません。"
+            CoverStyle.FIRST_PAGE_THUMBNAIL -> "1ページ目を表紙にします。白紙でも用紙の色や罫線を表示します。ロック中は非表示です。"
             CoverStyle.PHOTO -> if (coverPhotoUri == null && aiCoverBytes == null) "「写真を表紙に」から写真を選んでください" else "写真を表紙にします"
             else -> "表紙デザインと色"
           }, style = MaterialTheme.typography.labelLarge)

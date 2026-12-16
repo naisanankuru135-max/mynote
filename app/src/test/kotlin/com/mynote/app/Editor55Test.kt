@@ -5,6 +5,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -51,6 +53,30 @@ class Editor55LogicTest {
 @Config(sdk = [33], qualifiers = "w320dp-h640dp-mdpi")
 class Editor55UiTest {
   @get:Rule val rule = createComposeRule()
+
+  @Test fun categoryTintsStaySoftAndLegibleAcrossThemes() {
+    val all = com.mynote.app.data.AppThemePreset.entries
+    rule.setContent {
+      for (theme in all) for (dark in listOf(false, true)) {
+        MyNoteTheme(darkTheme = dark, themePreset = theme) {
+          val scheme = MaterialTheme.colorScheme
+          val tones = directoryStyles.keys.map { scheme.directoryColors(it, false) }
+          assertEquals(8, tones.map { it.background }.distinct().size)
+          for ((bg, icon) in tones) {
+            for (fg in listOf(icon, scheme.onSurface, scheme.onSurfaceVariant)) {
+              val a = bg.luminance()
+              val b = fg.luminance()
+              assertTrue("$theme dark=$dark bg=$bg fg=$fg", (maxOf(a,b)+.05f)/(minOf(a,b)+.05f) >= 4.5f)
+            }
+            assertTrue(kotlin.math.abs(bg.luminance() - scheme.surface.luminance()) < .2f)
+          }
+          for (name in directoryStyles.keys) {
+            assertEquals(DirectoryColors(scheme.surface, scheme.onSurface), scheme.directoryColors(name, true))
+          }
+        }
+      }
+    }
+  }
 
   @Test fun directoryRecoversAndPinsOnPhone() {
     var launched = false

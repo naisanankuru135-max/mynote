@@ -102,12 +102,16 @@ internal class ShelfPreview(private val repository: NotebookRepository) {
 
   private fun document(input: JsonReader, meta: NotebookMeta): Bitmap? = with(input) {
     beginObject()
+    val bitmap = Bitmap.createBitmap(220, edge, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    canvas.drawColor(meta.paperBackgroundColorHex.toInt())
+    var hasMeta = false
     while (hasNext()) {
-      if (nextName() != "documentBlocks") { skipValue(); continue }
-      beginArray()
-      val bitmap = Bitmap.createBitmap(220, edge, Bitmap.Config.ARGB_8888)
-      val canvas = Canvas(bitmap)
-      canvas.drawColor(meta.paperBackgroundColorHex.toInt())
+      when (nextName()) {
+        "meta" -> { hasMeta = true; skipValue(); continue }
+        "documentBlocks" -> beginArray()
+        else -> { skipValue(); continue }
+      }
       val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = 10f
         color = if (Color.luminance(meta.paperBackgroundColorHex.toInt()) < .4f) Color.WHITE else Color.DKGRAY
@@ -125,9 +129,11 @@ internal class ShelfPreview(private val repository: NotebookRepository) {
         }
         endObject()
       }
-      return if (y > 20f) bitmap else null
+      return bitmap
     }
-    null
+    endObject()
+    // Empty documents can omit the default empty block list.
+    bitmap.takeIf { hasMeta }
   }
 
   private suspend fun render(meta: NotebookMeta): Bitmap? {
@@ -155,7 +161,8 @@ internal class ShelfPreview(private val repository: NotebookRepository) {
     val bg = (page.backgroundColorHex ?: meta.paperBackgroundColorHex).toInt()
     canvas.drawColor(bg)
     val dark = PdfHelper.isColorDark(bg)
-    var drawn = false
+    // Paper and template lines are a complete preview even before the first stroke.
+    var drawn = page.pdfPageIndex == null
     val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     page.pdfPageIndex?.let { index ->
       val file = page.pdfSourceFileName?.takeIf { it.isNotBlank() }?.let { repository.getPdfSourceFile(meta.id, it) }

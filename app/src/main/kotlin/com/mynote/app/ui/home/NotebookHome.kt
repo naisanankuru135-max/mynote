@@ -171,32 +171,33 @@ private fun ShelfRow(title: String, cover: suspend (NotebookMeta) -> androidx.co
       Text(hint, Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
     } else BoxWithConstraints(Modifier.fillMaxWidth()) {
       val columns = (maxWidth.value / 116).toInt().coerceIn(3, 7)
-      val width = ((maxWidth - 10.dp * (columns-1)) / columns).coerceIn(86.dp, 164.dp)
+      val width = ((maxWidth - 10.dp * (columns-1)) / columns).coerceIn(if (compact) 86.dp else 134.dp, 184.dp)
       LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         items(books, key = { it.id }) { note ->
           if (compact) {
             Surface(onClick = { open(note) }, modifier = Modifier.width(width).heightIn(min = 60.dp),
               shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
               Row(Modifier.padding(end = 8.dp).height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
-                Spacer(Modifier.fillMaxHeight().width(6.dp).background(Color(note.coverColorHex)))
+                if (note.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) {
+                  Cover(note, Modifier.width(32.dp).height(44.dp), cover)
+                } else Spacer(Modifier.fillMaxHeight().width(6.dp).background(Color(note.coverColorHex)))
                 Text(note.title, Modifier.padding(start = 8.dp, top = 12.dp, bottom = 12.dp),
                   style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
               }
             }
-          } else Column(Modifier.width(width)) {
-            Box {
-              Surface(onClick = { open(note) }, shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                  Cover(note, Modifier.fillMaxWidth().height(72.dp), cover)
-                  Text(note.title, style = MaterialTheme.typography.labelLarge, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-              }
-              IconToggleButton(note.isPinned, { pin(note) }, Modifier.align(Alignment.TopEnd)) {
-                Box(Modifier.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp)).padding(5.dp)) {
-                  Icon(if (note.isPinned) Icons.Default.Star else Icons.Default.StarBorder,
-                    note.title + if (note.isPinned) "をお気に入りから外す" else "をお気に入りに追加",
-                    Modifier.size(19.dp), tint = MaterialTheme.colorScheme.primary)
+          } else {
+            Surface(onClick = { open(note) }, shape = RoundedCornerShape(14.dp),
+              color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.width(width)) {
+              Column {
+                Cover(note, Modifier.fillMaxWidth().height(96.dp), cover)
+                Row(Modifier.fillMaxWidth().padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                  Text(note.title, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                  IconToggleButton(note.isPinned, { pin(note) }, Modifier.size(48.dp)) {
+                    Icon(if (note.isPinned) Icons.Default.Star else Icons.Default.StarBorder,
+                      note.title + if (note.isPinned) "をお気に入りから外す" else "をお気に入りに追加",
+                      Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+                  }
                 }
               }
             }
@@ -208,7 +209,29 @@ private fun ShelfRow(title: String, cover: suspend (NotebookMeta) -> androidx.co
 }
 
 @Composable
+internal fun PageCover(sample: androidx.compose.ui.graphics.ImageBitmap?, modifier: Modifier) {
+  val colors = MaterialTheme.colorScheme
+  Box(modifier.background(colors.surfaceContainerHigh), contentAlignment = Alignment.Center) {
+    if (sample != null) {
+      Image(sample, null, Modifier.aspectRatio(sample.width.toFloat() / sample.height)
+        .border(1.dp, colors.outlineVariant), contentScale = ContentScale.Fit)
+    } else {
+      Icon(Icons.Default.Description, null, Modifier.size(22.dp), tint = colors.onSurfaceVariant)
+    }
+  }
+}
+
+@Composable
 private fun Cover(note: NotebookMeta, modifier: Modifier, preview: suspend (NotebookMeta) -> androidx.compose.ui.graphics.ImageBitmap?) {
+  if (note.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) {
+    key(note.id, note.updatedAtMs, note.isLocked) {
+      val sample by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null) {
+        if (!note.isLocked) value = preview(note)
+      }
+      PageCover(sample, modifier)
+    }
+    return
+  }
   val paper = if (note.coverStyle == CoverStyle.CRAFT) Color(0xffc7a57e) else Color(note.coverColorHex)
   Box(modifier.clip(RoundedCornerShape(4.dp, 10.dp, 10.dp, 4.dp)).background(paper)) {
     Canvas(Modifier.matchParentSize()) {
@@ -238,13 +261,13 @@ private fun Cover(note: NotebookMeta, modifier: Modifier, preview: suspend (Note
         else -> note.pageIds.size.takeIf { it > 0 }?.let { "${it}p" } ?: "—"
       }, color = Color(0xff273240), style = MaterialTheme.typography.labelSmall, maxLines = 1)
     }
-    if (!note.isLocked && (note.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL || note.coverStyle == CoverStyle.PHOTO)) {
+    if (!note.isLocked && note.coverStyle == CoverStyle.PHOTO) {
       key(note.id, note.updatedAtMs, note.coverStyle) {
         val sample by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null) {
-          if (note.coverStyle == CoverStyle.PHOTO) delay(200)
+          delay(200)
           value = preview(note)
         }
-        sample?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = if (note.coverStyle == CoverStyle.PHOTO) ContentScale.Crop else ContentScale.Fit) }
+        sample?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
       }
     }
   }

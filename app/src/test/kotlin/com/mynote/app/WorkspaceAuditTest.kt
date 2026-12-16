@@ -120,6 +120,34 @@ class WorkspaceAuditUiTest {
     assertEquals(listOf("b","a"),saved)
   }
 
+  @Test fun longLibraryTitleAndButtonsHaveIndependentTouchTargets() {
+    val note = NotebookMeta(id = "long", title = "数学Ⅱ・微分積分の練習問題".repeat(4))
+    var opens = 0
+    var pins = 0
+    rule.setContent {
+      MyNoteTheme {
+        DriveHomeShelfContent(emptyList(), emptyList(), listOf(note), emptyMap(), emptyMap(), null, false, false,
+          onOpenNotebookClick = { opens++ }, onTogglePin = { pins++ })
+      }
+    }
+    rule.onNodeWithContentDescription("同期済み").assertDoesNotExist()
+    val title = rule.onNodeWithText(note.title, useUnmergedTree = true)
+    val star = rule.onNodeWithContentDescription("お気に入り")
+    val menu = rule.onNodeWithContentDescription("メニュー")
+    val bounds = title.fetchSemanticsNode().boundsInRoot
+    val starBounds = star.fetchSemanticsNode().boundsInRoot
+    assertTrue(bounds.right <= starBounds.left && starBounds.right <= menu.fetchSemanticsNode().boundsInRoot.left)
+    star.performTouchInput { click() }
+    assertEquals(1, pins)
+    assertEquals(0, opens)
+    title.performTouchInput { click() }
+    assertEquals(1, opens)
+    menu.performTouchInput { click() }
+    rule.waitForIdle()
+    assertEquals(1, opens)
+    assertEquals(1, pins)
+  }
+
   @Test fun libraryOffersCoverChangesAndHidesLockedFolderContents() {
     val folder = NotebookFolder(id = "private", name = "個人", isLocked = true)
     val note = NotebookMeta(id = "visible", title = "数学", coverStyle = CoverStyle.FIRST_PAGE_THUMBNAIL)

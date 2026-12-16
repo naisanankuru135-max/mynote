@@ -1,6 +1,13 @@
 package com.mynote.app.ui.editor
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.mynote.app.data.AppThemePreset
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.toggleable
@@ -167,6 +174,32 @@ internal fun directoryGroup(action: PanelAction): String = when (featureKey(acti
   }
 }
 
+internal data class DirectoryStyle(val icon: ImageVector, val tint: Color)
+
+// Keep the category order and its visual cues in one place, including mixed search results.
+internal val directoryStyles = linkedMapOf(
+  "書く" to DirectoryStyle(Icons.Default.Draw, Color(0xFF238D80)),
+  "ページ" to DirectoryStyle(Icons.Default.Description, Color(0xFF4485CE)),
+  "編集" to DirectoryStyle(Icons.Default.Edit, Color(0xFFCE6682)),
+  "学習" to DirectoryStyle(Icons.Default.School, Color(0xFFD58D26)),
+  "表示" to DirectoryStyle(Icons.Default.Visibility, Color(0xFF8271CA)),
+  "保存・共有" to DirectoryStyle(Icons.Default.CloudUpload, Color(0xFF639646)),
+  "詳細設定" to DirectoryStyle(Icons.Default.Tune, Color(0xFF73849A)),
+  "AI" to DirectoryStyle(Icons.Default.AutoAwesome, Color(0xFFB064B3)),
+)
+
+internal data class DirectoryColors(val background: Color, val symbol: Color)
+
+internal fun ColorScheme.directoryColors(group: String, monochrome: Boolean): DirectoryColors {
+  val tone = directoryStyles[group]?.tint
+  if (monochrome || tone == null) return DirectoryColors(surface, onSurface)
+  val dark = surface.luminance() < .5f
+  return DirectoryColors(
+    background = lerp(surface, tone, if (dark) .17f else .105f),
+    symbol = lerp(tone, onSurface, if (dark) .52f else .43f),
+  )
+}
+
 @Composable
 internal fun EditorDirectory(
   source: List<PanelAction>, state: EditorUiState,
@@ -178,7 +211,15 @@ internal fun EditorDirectory(
   val prefs = remember(context) { context.getSharedPreferences("editor_workspace", 0) }
   var pins by remember { mutableStateOf(prefs.getStringSet("pins", null)?.toSet()) }
   val focus = LocalFocusManager.current
-  val order = listOf("書く", "ページ", "編集", "学習", "表示", "保存・共有", "詳細設定", "AI")
+  val order = directoryStyles.keys.toList()
+  val mono = state.settings.einkModeEnabled || state.settings.themePreset == AppThemePreset.EINK_HIGH_CONTRAST ||
+    state.settings.themePreset == AppThemePreset.MONOCHROME
+  val scheme = MaterialTheme.colorScheme
+  val row = Modifier.padding(horizontal = 12.dp, vertical = 3.dp).clip(RoundedCornerShape(14.dp))
+  @Composable fun symbol(name: String) {
+    val style = directoryStyles[name] ?: return
+    Icon(style.icon, null, Modifier.size(20.dp), tint = scheme.directoryColors(name, mono).symbol)
+  }
   val groups = actions.groupBy { it.group }.toSortedMap(compareBy<String> { order.indexOf(it) }.thenBy { it })
   val recentKeys = remember { prefs.getString("recent", "").orEmpty().split("\n").filter { it.isNotBlank() } }
   val recent = recentKeys.mapNotNull { id -> actions.firstOrNull { featureKey(it.label) == id } }
@@ -236,7 +277,7 @@ internal fun EditorDirectory(
           TextButton(onClick = { categories = true }) { Text("分類 ▾") }
           DropdownMenu(expanded = categories, onDismissRequest = { categories = false }) {
             groups.forEach { (name, entries) ->
-              DropdownMenuItem(text = { Text("${name}（${entries.size}）") }, onClick = {
+              DropdownMenuItem(leadingIcon = { symbol(name) }, text = { Text("${name}（${entries.size}）") }, onClick = {
                 categories = false
                 navigate(name)
               })
@@ -250,7 +291,11 @@ internal fun EditorDirectory(
       androidx.compose.foundation.lazy.LazyRow(contentPadding = PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(groups.keys.toList()) { name ->
-          AssistChip(onClick = { navigate(name) }, label = { Text(name) })
+          val colors = scheme.directoryColors(name, mono)
+          AssistChip(onClick = { navigate(name) }, label = { Text(name) },
+            leadingIcon = { symbol(name) }, colors = AssistChipDefaults.assistChipColors(
+              containerColor = colors.background, labelColor = scheme.onSurface),
+            border = if (mono) androidx.compose.foundation.BorderStroke(1.dp, scheme.onSurface) else null)
         }
       }
     }
@@ -268,11 +313,13 @@ internal fun EditorDirectory(
       val pinned = pins?.contains(key) ?: action.featured
       val status = state.enabledFeature(key)
       ListItem(
-        modifier = Modifier.clickable { use(action) },
+        modifier = row.clickable { use(action) },
+        colors = ListItemDefaults.colors(containerColor = scheme.directoryColors(action.group, mono).background),
+        leadingContent = { symbol(action.group) },
         headlineContent = { Text(action.label) },
         supportingContent = if (state.settings.guideMode) ({ Text(state.actionHint(key) ?: featureGuides[key]?.description ?: action.group) }) else null,
         overlineContent = if (status != null || searching || group == "すべて") {
-          { Text(action.group + when (status) { true -> "　オン"; false -> "　オフ"; null -> "" }, color = MaterialTheme.colorScheme.primary) }
+          { Text(action.group + when (status) { true -> "　オン"; false -> "　オフ"; null -> "" }, color = scheme.directoryColors(action.group, mono).symbol) }
         } else null,
         trailingContent = {
           IconToggleButton(checked = pinned, onCheckedChange = { checked ->
@@ -290,7 +337,9 @@ internal fun EditorDirectory(
       item { HorizontalDivider(); Text("分類から探す", Modifier.padding(16.dp), style = MaterialTheme.typography.titleSmall) }
       items(groups.keys.toList()) { name ->
         val entries = groups.getValue(name)
-        ListItem(modifier = Modifier.clickable { navigate(name) }, headlineContent = { Text(name) },
+        ListItem(modifier = row.clickable { navigate(name) },
+          colors = ListItemDefaults.colors(containerColor = scheme.directoryColors(name, mono).background),
+          leadingContent = { symbol(name) }, headlineContent = { Text(name) },
           supportingContent = { Text("例　" + entries.take(3).joinToString("、") { it.label }) },
           trailingContent = { Text("${entries.size} 件　›") })
       }

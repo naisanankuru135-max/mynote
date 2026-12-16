@@ -57,7 +57,10 @@ class NavigationUxTest {
     rule.onNodeWithText("32 / 84").assertIsDisplayed()
     rule.onNodeWithText("お気に入り").assertIsDisplayed()
     rule.onNodeWithText("最近使ったノート").assertIsDisplayed()
-    rule.onNodeWithContentDescription("微分積分をお気に入りに追加").performClick()
+    val star = rule.onNodeWithContentDescription("微分積分をお気に入りに追加")
+    val title = rule.onAllNodesWithText(note.title, useUnmergedTree = true).onLast()
+    assertTrue(title.fetchSemanticsNode().boundsInRoot.right <= star.fetchSemanticsNode().boundsInRoot.left)
+    star.performTouchInput { click() }
     rule.onAllNodesWithContentDescription("微分積分をお気に入りから外す").onFirst().assertIsDisplayed()
     assertTrue(pinned.value)
     assertFalse(opened)
