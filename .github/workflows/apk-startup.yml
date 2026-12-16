@@ -67,6 +67,28 @@ jobs:
           exit 1
       - name: Launch twice and check home screen
         run: |
+          # Slow emulator boots can leave a Pixel Launcher ANR over a healthy app.
+          # Only dismiss that exact system dialog. Still require MyNote's home UI.
+          capture_home() {
+            adb shell uiautomator dump /sdcard/home.xml
+            adb pull /sdcard/home.xml .
+            if grep -Fq "Pixel Launcher isn't responding" home.xml; then
+              echo "Closing unresponsive Pixel Launcher on the emulator"
+              adb shell uiautomator dump /sdcard/launcher.xml
+              adb pull /sdcard/launcher.xml .
+              python3 - <<'PY'
+          import re, subprocess, xml.etree.ElementTree as ET
+          nodes = list(ET.parse("launcher.xml").iter("node"))
+          if any(n.get("package") == "android" and n.get("text") == "Pixel Launcher isn't responding" for n in nodes):
+              close = next(n for n in nodes if n.get("package") == "android" and n.get("resource-id") == "android:id/aerr_close")
+              x, y, r, b = map(int, re.findall(r"\d+", close.get("bounds")))
+              subprocess.run(["adb", "shell", "input", "tap", str((x+r)//2), str((y+b)//2)], check=True)
+          PY
+              sleep 4
+              adb shell uiautomator dump /sdcard/home.xml
+              adb pull /sdcard/home.xml .
+            fi
+          }
           adb shell input keyevent 82
           if [[ -f previous.apk ]]; then
             adb install previous.apk
@@ -82,8 +104,7 @@ jobs:
             sleep 12
             adb logcat -b crash -d
             adb shell pidof com.mynote.app
-            adb shell uiautomator dump /sdcard/home.xml
-            adb pull /sdcard/home.xml .
+            capture_home
             if [[ -f previous.apk && "$attempt" == 1 ]] && grep -q "ホームを開く" home.xml; then
               python3 - <<'PY'
           import re, subprocess, xml.etree.ElementTree as ET
@@ -92,8 +113,7 @@ jobs:
           subprocess.run(["adb", "shell", "input", "tap", str((x+r)//2), str((y+b)//2)], check=True)
           PY
               sleep 12
-              adb shell uiautomator dump /sdcard/home.xml
-              adb pull /sdcard/home.xml .
+              capture_home
             fi
             grep -q 'すぐ書く\|ノートを作成\|作成' home.xml || { head -c 3000 home.xml; exit 1; }
           done
