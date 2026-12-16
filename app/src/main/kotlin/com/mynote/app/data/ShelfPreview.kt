@@ -164,7 +164,7 @@ internal class ShelfPreview(private val repository: NotebookRepository) {
     if (page.pdfPageIndex == null && page.showTemplateLines && maxOf(w, h) <= 3000f) {
       PdfHelper.drawTemplateLines(canvas, page.templateOverride ?: meta.template, dark, w, h, 1f)
     }
-    for (image in objects.images    for (image in objects.images.take(3)) {
+    for (image in objects.images.take(3)) {
       if (image.isSvg || image.cropPolygon.isNotEmpty() || !safeName(image.fileName)) continue
       val file = repository.resolveMediaFile(meta.id, image.fileName)
       if (!file.isFile) continue
