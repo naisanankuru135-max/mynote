@@ -46,7 +46,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.util.fastForEach
 import androidx.core.graphics.withSave
-import androidx.ink.authoring.compose.InProgressStrokes
 import androidx.ink.brush.Brush
 import androidx.ink.brush.InputToolType
 import androidx.ink.brush.StockBrushes
@@ -799,7 +798,7 @@ fun DrawingSurface(
       EditorTool.PEN -> {
         val activeBrush = currentBrushState
         if (!activeLayerLocked && activeBrush != null) {
-          InProgressStrokes(
+          GuardedInk(
             defaultBrush = activeBrush,
             nextBrush = { currentBrushState ?: activeBrush },
             pointerEventToWorldTransform = screenToWorldComposeMatrix,

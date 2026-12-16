@@ -96,7 +96,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.withSave
-import androidx.ink.authoring.compose.InProgressStrokes
 import androidx.ink.brush.Brush
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.ink.strokes.Stroke
@@ -515,7 +514,7 @@ fun ZoomWritingBoxOverlay(
           scale(1f / scale, 1f / scale, 1f)
         }
         val identity = androidx.compose.ui.graphics.Matrix()
-        InProgressStrokes(
+        GuardedInk(
           defaultBrush = currentBrush,
           nextBrush = { currentBrush },
           pointerEventToWorldTransform = screenToWorld,

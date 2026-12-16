@@ -13,8 +13,8 @@ on:
       previous:
         description: Base release to update
         type: choice
-        options: ['5.5.3', '5.5.0']
-        default: '5.5.3'
+        options: ['6.0.0', '5.5.3', '5.5.0']
+        default: '6.0.0'
       api:
         description: Android API level
         type: choice
@@ -122,6 +122,20 @@ jobs:
               capture_home
             fi
             grep -q 'すぐ書く\|ノートを作成\|作成' home.xml || { head -c 3000 home.xml; exit 1; }
+            if [[ "$attempt" == 2 ]]; then
+              pid=$(adb shell pidof com.mynote.app)
+              python3 - <<'PY'
+          import re, subprocess, xml.etree.ElementTree as ET
+          node = next(n for n in ET.parse("home.xml").iter("node") if n.get("text") == "すぐ書く")
+          x, y, r, b = map(int, re.findall(r"\d+", node.get("bounds")))
+          subprocess.run(["adb", "shell", "input", "tap", str((x+r)//2), str((y+b)//2)], check=True)
+          PY
+              sleep 10
+              adb shell uiautomator dump /sdcard/editor.xml
+              adb pull /sdcard/editor.xml .
+              grep -q 'content-desc="戻る"' editor.xml || { head -c 3000 editor.xml; exit 1; }
+              test "$pid" = "$(adb shell pidof com.mynote.app)"
+            fi
           done
       - name: Diagnose failed launch on empty emulator
         if: failure()
