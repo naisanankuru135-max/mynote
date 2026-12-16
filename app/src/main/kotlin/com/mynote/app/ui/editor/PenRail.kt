@@ -81,6 +81,34 @@ internal fun ToolGlyph(label: String, ink: Color, width: Float = 3f, modifier: M
   }
 }
 
+internal fun PenSlot.liveName() = "${toolType.displayName} ${einkColorDisplayName(colorHex)}"
+
+@Composable
+internal fun StrokeSample(slot: PenSlot) {
+  val color = Color(slot.colorHex).copy(alpha = slot.alpha.coerceIn(.05f, 1f))
+  val marker = slot.toolType == PenToolType.HIGHLIGHTER
+  Box(Modifier.fillMaxWidth().height(60.dp).clip(RoundedCornerShape(12.dp))
+    .background(if (color.luminance() > .8f && !marker) Color(0xff30333b) else Color(0xfffaf9f4)),
+    contentAlignment = Alignment.Center) {
+    if (marker) Text("大切なところに線を引く", color = Color(0xff243040))
+    Canvas(Modifier.fillMaxSize().padding(horizontal = 28.dp)) {
+      val stroke = slot.sizeDp.dp.toPx().coerceAtLeast(1f)
+      if (marker) drawLine(color, Offset(0f,center.y), Offset(size.width,center.y), stroke, StrokeCap.Square)
+      else {
+        val effect = when (slot.toolType) {
+          PenToolType.DASHED_PEN -> PathEffect.dashPathEffect(floatArrayOf(12.dp.toPx(), 8.dp.toPx()))
+          PenToolType.DOTTED_PEN -> PathEffect.dashPathEffect(floatArrayOf(1f, stroke + 4.dp.toPx()))
+          else -> null
+        }
+        drawPath(Path().apply {
+          moveTo(0f,center.y)
+          cubicTo(size.width*.33f,0f,size.width*.66f,size.height,size.width,center.y)
+        }, color, style = Stroke(stroke, cap = StrokeCap.Round, pathEffect = effect))
+      }
+    }
+  }
+}
+
 internal fun penName(type: PenToolType): String = when (type) {
   PenToolType.HIGHLIGHTER -> "蛍光"
   PenToolType.FOUNTAIN_PEN -> "万年筆"
@@ -112,7 +140,7 @@ internal fun PenKey(slot: PenSlot, picked: Boolean, mono: Boolean, haptic: Boole
   val feedback = LocalHapticFeedback.current
   val color = Color(slot.colorHex).copy(alpha = 1f)
   val name = if (slot.toolType == PenToolType.HIGHLIGHTER) "蛍光" else "ペン"
-  val label = "${slot.toolType.displayName}　${slot.label}　${slot.sizeDp} dp"
+  val label = "${slot.liveName()}　${slot.sizeDp} dp"
   val shape = RoundedCornerShape(12.dp)
   Column(Modifier.width(48.dp).heightIn(min = 48.dp).clip(shape)
     .background(if (picked) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
@@ -130,7 +158,7 @@ internal fun PenKey(slot: PenSlot, picked: Boolean, mono: Boolean, haptic: Boole
     val caption = penName(slot.toolType)
     Text(if (mono) "$caption\n${einkColorDisplayName(slot.colorHex)}" else caption,
       style = MaterialTheme.typography.labelSmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-      color = if (picked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+      color = if (picked) MaterialTheme.colorScheme.onPrimaryContainer else LocalContentColor.current,
       maxLines = if (mono) 2 else 1)
   }
 }
@@ -150,7 +178,7 @@ internal fun PenOrganizer(box: List<PenSlot>, initial: List<String>, commit: (Li
           Box(Modifier.size(48.dp).graphicsLayer { translationX = if (dragging == i) shift else 0f }
             .background(if (i == dragging) MaterialTheme.colorScheme.primaryContainer else Color.Transparent, RoundedCornerShape(12.dp))
             .semantics {
-              contentDescription = slot.label
+              contentDescription = slot.liveName()
               customActions = listOf(CustomAccessibilityAction("左へ") { ids = reordered(ids,i,i-1); true },
                 CustomAccessibilityAction("右へ") { ids = reordered(ids,i,i+1); true })
             }.pointerInput(ids, i) {
@@ -171,7 +199,7 @@ internal fun PenOrganizer(box: List<PenSlot>, initial: List<String>, commit: (Li
             ids = if (selected) ids - slot.id else ids + slot.id
           }, verticalAlignment = Alignment.CenterVertically) {
             PenKeyPreview(slot)
-            Text("${penName(slot.toolType)}　${slot.label}・${slot.sizeDp} dp", Modifier.padding(horizontal = 8.dp).weight(1f))
+            Text("${slot.liveName()}・${slot.sizeDp} dp", Modifier.padding(horizontal = 8.dp).weight(1f))
             Checkbox(selected, null, enabled = enabled)
           }
         }

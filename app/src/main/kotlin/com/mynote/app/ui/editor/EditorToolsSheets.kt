@@ -163,7 +163,14 @@ fun PenCustomizerSheet(
         .padding(horizontal = 20.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Text("${slot.toolType.displayName}の設定（${slot.label}）", style = MaterialTheme.typography.titleMedium)
+      Text("${slot.liveName()}の設定", style = MaterialTheme.typography.titleMedium)
+      StrokeSample(slot)
+      val initial = remember(slot.id) { com.mynote.app.data.defaultPenBox().find { it.id == slot.id } }
+      if (initial != null && initial.copy(pressureGamma = slot.pressureGamma, label = slot.label) != slot) {
+        TextButton(onClick = { onUpdate(initial.toolType, initial.colorHex, initial.sizeDp, initial.alpha, initial.stabilization) }) {
+          Text("このペンを初期値に戻す")
+        }
+      }
 
       Row(
         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -181,7 +188,7 @@ fun PenCustomizerSheet(
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           Text(
-            text = "太さ (0.01mm/dp): ${"%.2f".format(slot.sizeDp)}",
+            text = "太さ (dp)　${"%.2f".format(slot.sizeDp)}",
             style = MaterialTheme.typography.labelLarge,
             modifier = Modifier.weight(1f),
           )
@@ -236,7 +243,7 @@ fun PenCustomizerSheet(
 
       Column {
         Text(
-          text = "手書きスタビライザー (手ブレ補正): ${(slot.stabilization * 100).roundToInt()}%",
+          text = "手ブレ補正　${(slot.stabilization * 100).roundToInt()}%",
           style = MaterialTheme.typography.labelLarge,
         )
         Slider(
@@ -247,7 +254,7 @@ fun PenCustomizerSheet(
       }
 
       if (recentColors.isNotEmpty()) {
-        Text("登録スウォッチ（長押し・×で削除）", style = MaterialTheme.typography.labelLarge)
+        Text("最近使った色（×で削除）", style = MaterialTheme.typography.labelLarge)
         Row(
           modifier = Modifier.horizontalScroll(rememberScrollState()),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -369,7 +376,7 @@ fun PenCustomizerSheet(
         Switch(checked = penSoundEnabled, onCheckedChange = { onTogglePenSound() })
       }
       Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Text("ペン触覚ハプティクス振動", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        Text("ペンや道具を選ぶと振動", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
         Switch(checked = penHapticEnabled, onCheckedChange = { onTogglePenHaptic() })
       }
       Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {

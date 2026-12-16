@@ -221,7 +221,9 @@ fun NotebookListScreen(
   var showHomeMenu by remember { mutableStateOf(false) }
   val shelfPrefs = remember(context) { context.getSharedPreferences("library_layout", 0) }
   var shelfOrder by remember { mutableStateOf(shelfOrder(shelfPrefs.getString("order", "").orEmpty())) }
-  var hiddenShelves by remember { mutableStateOf(shelfPrefs.getStringSet("off", null)?.toSet().orEmpty()) }
+  var hiddenShelves by remember {
+    mutableStateOf(shelfPrefs.getStringSet("off", setOf("お知らせ"))?.toSet().orEmpty())
+  }
   var arrange by remember { mutableStateOf(false) }
   if (arrange) ShelfLayoutDialog(shelfOrder, hiddenShelves, uiState.visibleFolders, { order, hidden, ids ->
     shelfOrder = order
@@ -697,7 +699,7 @@ fun NotebookListScreen(
           notices = if (uiState.isHierarchyMode && !uiState.isSelectionMode &&
             (firstVisit || uiState.dueFsrsTapes.isNotEmpty() || (uiState.showBackupWarningBanner && !dismissBackupBanner))) {
             {
-              if (firstVisit) {
+              if (firstVisit && !library) {
                 Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.primaryContainer) {
                   Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("最初の1ページ", style = MaterialTheme.typography.titleMedium)
@@ -708,7 +710,7 @@ fun NotebookListScreen(
                   }
                 }
               }
-              if (uiState.dueFsrsTapes.isNotEmpty() && uiState.filter != NotebookFilter.TRASH) {
+              if (!library && uiState.dueFsrsTapes.isNotEmpty() && uiState.filter != NotebookFilter.TRASH) {
                 Surface(
                   shape = RoundedCornerShape(12.dp),
                   color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
@@ -790,6 +792,7 @@ fun NotebookListScreen(
           onDeleteFolder = { deleteFolderTarget = it },
           onToggleFolderLock = viewModel::toggleFolderLock,
           onMoveFolderOrder = viewModel::moveFolderOrder,
+          onArrangeFolders = { arrange = true },
           onOpenNotebookClick = { meta ->
             if (uiState.filter != NotebookFilter.TRASH) {
               if (uiState.isSelectionMode) {
@@ -1535,6 +1538,7 @@ internal fun DriveHomeShelfContent(
   onDeleteFolder: (NotebookFolder) -> Unit = {},
   onToggleFolderLock: (String) -> Unit = {},
   onMoveFolderOrder: (String, Boolean) -> Unit = { _, _ -> },
+  onArrangeFolders: (() -> Unit)? = null,
   onOpenNotebookClick: (NotebookMeta) -> Unit = {},
   onNotebookLongClick: (NotebookMeta) -> Unit = {},
   onTogglePin: (NotebookMeta) -> Unit = {},
@@ -1615,10 +1619,16 @@ internal fun DriveHomeShelfContent(
             .fillMaxSize()
             .testTag("drive_shelf_grid"),
         ) {
+          if ("お知らせ" !in sections && notices != null && activeFolder == null) {
+            item(key = "library_notices", span = { GridItemSpan(maxLineSpan) }) {
+              Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { notices() }
+            }
+          }
           if (visibleFolders.isNotEmpty()) {
             item(key = "section_folders", span = { GridItemSpan(maxLineSpan) }) {
               DriveShelfSectionHeader(
                 title = "フォルダ (${visibleFolders.size})",
+                arrange = onArrangeFolders.takeIf { visibleFolders.size > 1 },
                 showCreateFolderButton = activeFolder == null,
                 onCreateFolder = onCreateFolder,
               )
@@ -1811,6 +1821,7 @@ private fun DriveBreadcrumbBar(
 @Composable
 private fun DriveShelfSectionHeader(
   title: String,
+  arrange: (() -> Unit)? = null,
   showCreateFolderButton: Boolean,
   onCreateFolder: () -> Unit,
 ) {
@@ -1827,6 +1838,7 @@ private fun DriveShelfSectionHeader(
       fontWeight = FontWeight.SemiBold,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+    if (arrange != null) TextButton(arrange) { Text("並べ替え", style = MaterialTheme.typography.labelSmall) }
     if (showCreateFolderButton) {
       TextButton(
         onClick = onCreateFolder,

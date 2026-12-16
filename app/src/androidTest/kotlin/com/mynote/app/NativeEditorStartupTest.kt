@@ -83,7 +83,14 @@ class NativeEditorStartupTest {
       listOf("物理", "英語", "数学Ⅱ　微分積分").forEachIndexed { i, name ->
         val book = repo.createNotebook(name, NotebookMode.PAGED, PaperTemplate.GRID,
           listOf(0xff5965b1, 0xffbe7548, 0xff16675f)[i])
-        if (i != 2) repo.togglePin(book.id)
+        if (i != 2) repo.togglePin(book.id) else {
+          val doc = requireNotNull(repo.loadNotebookDocument(book.id))
+          val pages = List(84) { com.mynote.app.data.PageMeta() }
+          repo.saveNotebookDocument(doc.copy(pages = pages,
+            meta = doc.meta.copy(lastViewedPageIndex = 31, pageIds = pages.map { it.id })))
+          context.getSharedPreferences("recent_reading", 0).edit()
+            .putLong(book.id, System.currentTimeMillis() - 720000L).apply()
+        }
       }
     }
     rule.setContent { MyNoteTheme { NotebookListScreen(repo, onOpenNotebook = {}) } }
@@ -91,7 +98,8 @@ class NativeEditorStartupTest {
     rule.onNodeWithText("すぐ書く").assertDoesNotExist()
     rule.onNodeWithText("PDF読込").assertDoesNotExist()
     rule.onNodeWithContentDescription("数学Ⅱ　微分積分をお気に入りに追加").performClick()
-    rule.waitUntil(15000) { rule.onAllNodesWithContentDescription("数学Ⅱ　微分積分をお気に入りから外す").fetchSemanticsNodes().size == 2 }
+    rule.waitUntil(15000) { rule.onAllNodesWithContentDescription("数学Ⅱ　微分積分をお気に入りから外す").fetchSemanticsNodes().size == 1 }
+    rule.onNodeWithText("32 / 84").assertIsDisplayed()
     snapshot("home")
     rule.onNodeWithText("ライブラリ").performClick()
     rule.onNode(hasSetTextAction()).performTextInput("数学")

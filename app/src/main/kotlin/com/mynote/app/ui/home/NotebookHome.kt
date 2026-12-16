@@ -131,7 +131,7 @@ internal fun NotebookHome(
                 if (latest.mode == NotebookMode.PAGED && pages > 1) LinearProgressIndicator(
                   progress = { (index+1f)/pages }, modifier = Modifier.fillMaxWidth().height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                  Text(since(now - (read ?: latest.updatedAtMs)) + if (read == null) "に更新" else "",
+                  Text(since(now - (read ?: latest.updatedAtMs)) + if (read == null && now - latest.updatedAtMs >= 60000L) "に更新" else "",
                     Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                   Text("開く →", style = MaterialTheme.typography.labelLarge)
                 }
@@ -141,10 +141,10 @@ internal fun NotebookHome(
         }
       }
       "ピン留め" -> if (latest != null) item("favorites") {
-        ShelfRow("お気に入り", cover, stars, open, pin, favorites, if ("最近使ったノート" in sections) "最近使ったノートの ☆ を押すと、ここに並びます。" else "ライブラリで ☆ を押すと、ここに並びます。")
+        ShelfRow("お気に入り", cover, stars, open, pin, favorites, true, if ("最近使ったノート" in sections) "最近使ったノートの ☆ を押すと、ここに並びます。" else "ライブラリで ☆ を押すと、ここに並びます。")
       }
       "最近使ったノート" -> if (ordered.isNotEmpty()) item("recent") {
-        ShelfRow(section, cover, ordered.take(12), open, pin, library, "")
+        ShelfRow(section, cover, ordered.take(12), open, pin, library, false, "")
       }
       "お知らせ" -> if (notices != null) item("notices") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { notices() } }
     }
@@ -158,11 +158,11 @@ private fun Heading(text: String, modifier: Modifier = Modifier) {
 
 @Composable
 private fun ShelfRow(title: String, cover: suspend (NotebookMeta) -> androidx.compose.ui.graphics.ImageBitmap?, books: List<NotebookMeta>, open: (NotebookMeta) -> Unit,
-  pin: (NotebookMeta) -> Unit, all: () -> Unit, hint: String) {
+  pin: (NotebookMeta) -> Unit, all: () -> Unit, compact: Boolean, hint: String) {
   Column {
     Row(verticalAlignment = Alignment.CenterVertically) {
       Heading(title, Modifier.weight(1f).padding(vertical = 8.dp))
-      if (books.isNotEmpty()) TextButton(all) { Text("すべて見る") }
+      if (books.isNotEmpty()) TextButton(all, Modifier.semantics { contentDescription = "${title}をすべて見る" }) { Text("すべて見る") }
     }
     if (books.isEmpty()) {
       Text(hint, Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
@@ -171,13 +171,22 @@ private fun ShelfRow(title: String, cover: suspend (NotebookMeta) -> androidx.co
       val width = ((maxWidth - 10.dp * (columns-1)) / columns).coerceIn(86.dp, 164.dp)
       LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         items(books, key = { it.id }) { note ->
-          Column(Modifier.width(width)) {
+          if (compact) {
+            Surface(onClick = { open(note) }, modifier = Modifier.width(width).heightIn(min = 60.dp),
+              shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+              Row(Modifier.padding(end = 8.dp).height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.fillMaxHeight().width(6.dp).background(Color(note.coverColorHex)))
+                Text(note.title, Modifier.padding(start = 8.dp, top = 12.dp, bottom = 12.dp),
+                  style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+              }
+            }
+          } else Column(Modifier.width(width)) {
             Box {
               Surface(onClick = { open(note) }, shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                   Cover(note, Modifier.fillMaxWidth().height(72.dp), cover)
-                  Text(note.title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  Text(note.title, style = MaterialTheme.typography.labelLarge, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
               }
               IconToggleButton(note.isPinned, { pin(note) }, Modifier.align(Alignment.TopEnd)) {

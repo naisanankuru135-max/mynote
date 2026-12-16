@@ -392,9 +392,10 @@ class EditorUiRobolectricTest {
     }
     composeTestRule.onNodeWithText("レーザー").assertDoesNotExist()
     composeTestRule.onNodeWithText("道具 ▾").performScrollTo().performClick()
-    composeTestRule.onNodeWithText("よく使う道具を選ぶ").performClick()
+    composeTestRule.onNodeWithText("道具の表示・並べ替え").performClick()
     composeTestRule.onNodeWithText("レーザー").performScrollTo().performClick()
-    composeTestRule.onNodeWithText("完了").performScrollTo().performClick()
+    composeTestRule.onNodeWithText("完了").performClick()
+    composeTestRule.onNodeWithText("道具 ▾").performScrollTo().performClick()
     composeTestRule.onNodeWithText("図形").performScrollTo().performClick()
     assertEquals(EditorTool.SHAPE, selected)
     composeTestRule.onNodeWithText("レーザー").performScrollTo().performClick()

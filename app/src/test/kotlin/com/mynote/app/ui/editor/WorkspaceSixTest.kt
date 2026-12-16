@@ -83,6 +83,13 @@ class WorkspaceSixUiTest {
       EditorToolBar(EditorTool.PEN,false,false,false,simple=true,mini=true,pens=slots,
         onPick={ slot, _ -> picked=slot.id },onExpand={expanded=true},onSelectTool={})
     } }
+    slots.forEach { slot ->
+      val button = rule.onNodeWithContentDescription(slot.liveName(), substring = true)
+      val bounds = button.fetchSemanticsNode().boundsInRoot
+      assertTrue("${slot.liveName()} $bounds", bounds.left >= 0f && bounds.right <= 360f && bounds.width >= 48f)
+      button.assertIsDisplayed().performTouchInput { click() }
+      assertEquals(slot.id, picked)
+    }
     rule.onNodeWithText("蛍光").assertIsDisplayed().performClick()
     assertEquals(slots.last().id, picked)
     rule.onNodeWithContentDescription(slots[2].label,substring=true).assertIsDisplayed().performClick()

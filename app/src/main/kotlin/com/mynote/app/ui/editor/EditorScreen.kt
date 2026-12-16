@@ -1709,6 +1709,7 @@ private fun SingleEditorPane(
                   resolveMediaFile = { fn -> repository.resolveMediaFile(notebookId, fn) },
                   resolveFontFile = { fn -> File(repository.getFontDir(), fn) },
                   onWritingStart = onWritingStart,
+                  onRailProximity = onRailProximity,
                   onStrokesFinished = { viewModel.onStrokesFinishedForPage(cmpIdx, it) },
                   onEraseStart = { viewModel.startEraseForPage(cmpIdx) },
                   onEraseDrag = { sx, sy, cam, pressure -> viewModel.eraseDragForPage(cmpIdx, sx, sy, density, cam, pressure) },
@@ -1774,6 +1775,7 @@ private fun SingleEditorPane(
                   resolveMediaFile = { fn -> repository.resolveMediaFile(notebookId, fn) },
                   resolveFontFile = { fn -> File(repository.getFontDir(), fn) },
                   onWritingStart = onWritingStart,
+                  onRailProximity = onRailProximity,
                   onStrokesFinished = { viewModel.onStrokesFinishedForPage(cmpIdx, it) },
                   onEraseStart = { viewModel.startEraseForPage(cmpIdx) },
                   onEraseDrag = { sx, sy, cam, pressure -> viewModel.eraseDragForPage(cmpIdx, sx, sy, density, cam, pressure) },
@@ -2050,6 +2052,7 @@ private fun SingleEditorPane(
                 resolveMediaFile = { fn -> repository.resolveMediaFile(notebookId, fn) },
                 resolveFontFile = { fn -> File(repository.getFontDir(), fn) },
                 onWritingStart = onWritingStart,
+                onRailProximity = onRailProximity,
                 onStrokesFinished = { viewModel.onStrokesFinishedForPage(nextIdx, it) },
                 onEraseStart = { viewModel.startEraseForPage(nextIdx) },
                 onEraseDrag = { sx, sy, cam, pressure -> viewModel.eraseDragForPage(nextIdx, sx, sy, density, cam, pressure) },
@@ -2411,6 +2414,8 @@ private fun SingleEditorPane(
 
           if (toolbarPos == ToolbarPosition.TOP && meta.mode != NotebookMode.DOCUMENT) {
             EditorToolBar(
+              marker = uiState.currentSlot.toolType == PenToolType.HIGHLIGHTER,
+              haptic = uiState.settings.penHapticsEnabled,
               activeTool = uiState.activeTool,
               customEraserDiameter = uiState.settings.customEraserDiameter,
               eraserSize = uiState.settings.eraserSize,
@@ -2524,22 +2529,29 @@ private fun SingleEditorPane(
             .padding(8.dp),
         ) {
           Column(
-            modifier = Modifier.padding(vertical = 6.dp, horizontal = 2.dp),
+            modifier = Modifier.verticalScroll(rememberScrollState()).padding(vertical = 6.dp, horizontal = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
           ) {
-            IconButton(onClick = viewModel::undo, enabled = uiState.canUndo, modifier = Modifier.size(34.dp)) {
-              Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", modifier = Modifier.size(18.dp))
+            IconButton(onClick = viewModel::undo, enabled = uiState.canUndo) {
+              Icon(Icons.AutoMirrored.Filled.Undo, "元に戻す")
             }
-            IconButton(onClick = viewModel::redo, enabled = uiState.canRedo, modifier = Modifier.size(34.dp)) {
-              Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", modifier = Modifier.size(18.dp))
+            IconButton(onClick = viewModel::redo, enabled = uiState.canRedo) {
+              Icon(Icons.AutoMirrored.Filled.Redo, "やり直す")
             }
-            IconButton(onClick = { viewModel.selectTool(EditorTool.PEN) }, modifier = Modifier.size(34.dp)) {
-              Icon(Icons.Default.Edit, contentDescription = "ペン", modifier = Modifier.size(18.dp))
+            val highlighter = uiState.currentSlot.toolType == PenToolType.HIGHLIGHTER
+            listOf(false, true).forEach { mark ->
+              ToolChip(uiState.activeTool == EditorTool.PEN && mark == highlighter, Icons.Default.Edit,
+                if (mark) "蛍光" else "ペン", false) {
+                val target = if (mark) lastMarkerId else lastPenId
+                val slot = uiState.penBox.find { it.id == target && (it.toolType == PenToolType.HIGHLIGHTER) == mark }
+                  ?: uiState.penBox.find { (it.toolType == PenToolType.HIGHLIGHTER) == mark }
+                if (slot != null) pickPen(slot, false) else showPenCustomizerSheet = true
+              }
             }
-            IconButton(onClick = { viewModel.selectTool(EditorTool.ERASER) }, modifier = Modifier.size(34.dp)) {
-              Icon(Icons.Default.AutoFixNormal, contentDescription = "消去", modifier = Modifier.size(18.dp))
+            ToolChip(uiState.activeTool == EditorTool.ERASER, Icons.Default.AutoFixNormal, "消去", false) {
+              viewModel.selectTool(EditorTool.ERASER)
             }
-            IconButton(onClick = { viewModel.selectTool(EditorTool.PAN) }, modifier = Modifier.size(34.dp)) {
+            IconButton(onClick = { viewModel.selectTool(EditorTool.PAN) }) {
               Icon(Icons.Default.PanTool, contentDescription = "移動", modifier = Modifier.size(18.dp))
             }
           }
@@ -2555,6 +2567,8 @@ private fun SingleEditorPane(
               .padding(horizontal = 8.dp, vertical = 84.dp),
           ) {
             EditorToolBar(
+              marker = uiState.currentSlot.toolType == PenToolType.HIGHLIGHTER,
+              haptic = uiState.settings.penHapticsEnabled,
               activeTool = uiState.activeTool,
               customEraserDiameter = uiState.settings.customEraserDiameter,
               eraserSize = uiState.settings.eraserSize,
@@ -4192,6 +4206,11 @@ internal fun EditorToolBar(
   onEraserMode: (EraserMode) -> Unit = {},
   onSelectTool: (EditorTool) -> Unit,
 ) {
+  val feedback = androidx.compose.ui.platform.LocalHapticFeedback.current
+  fun selectTool(tool: EditorTool) {
+    if (haptic && activeTool != tool) feedback.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+    onSelectTool(tool)
+  }
   val content: @Composable () -> Unit = content@{
     val lastPen = remember { longArrayOf(-1000L) }
     val timeout = androidx.compose.ui.platform.LocalViewConfiguration.current.doubleTapTimeoutMillis
@@ -4211,7 +4230,7 @@ internal fun EditorToolBar(
     } else if (simple) {
       val pen = activeTool == EditorTool.PEN
       ToolChip(pen && !marker, Icons.Default.Edit, "ペン", showLabels) {
-        if (pen && !marker) onBrushOptions() else if (marker) onMarker(false) else onSelectTool(EditorTool.PEN)
+        if (pen && !marker) onBrushOptions() else if (marker) onMarker(false) else selectTool(EditorTool.PEN)
       }
       ToolChip(pen && marker, Icons.Default.Colorize, "蛍光", showLabels) {
         if (pen && marker) onBrushOptions() else onMarker(true)
@@ -4223,11 +4242,11 @@ internal fun EditorToolBar(
         onDoublePen()
       } else {
         lastPen[0] = now
-        onSelectTool(EditorTool.PEN)
+        selectTool(EditorTool.PEN)
       }
     }
     ToolChip(activeTool == EditorTool.ERASER, Icons.Default.AutoFixNormal, "消去", showLabels && !mini) {
-      if (mini && activeTool == EditorTool.ERASER) onExpand() else onSelectTool(EditorTool.ERASER)
+      if (mini && activeTool == EditorTool.ERASER) onExpand() else selectTool(EditorTool.ERASER)
     }
     if (mini) return@content
     if (activeTool == EditorTool.ERASER) {
@@ -4305,7 +4324,7 @@ internal fun EditorToolBar(
           DropdownMenuItem(text = { Text("挿入") }, onClick = { menu = false; onInsert() })
           if (pens.isNotEmpty()) {
             DropdownMenuItem(text = { Text("このノートのペンを並べ替え") }, onClick = { menu = false; onOrganize() })
-            DropdownMenuItem(text = { Text("ペンの色・太さ") }, onClick = { menu = false; onSelectTool(EditorTool.PEN); onBrushOptions() })
+            DropdownMenuItem(text = { Text("ペンの色・太さ") }, onClick = { menu = false; selectTool(EditorTool.PEN); onBrushOptions() })
             DropdownMenuItem(text = { Text("蛍光ペン") }, onClick = { menu = false; onMarker(true) })
           }
           DropdownMenuItem(text = { Text("ズームとロック") }, onClick = { menu = false; onToggleZoom() })
@@ -4332,7 +4351,7 @@ internal fun EditorToolBar(
           DropdownMenuItem(
             text = { Text(label) },
             leadingIcon = { ToolSymbol(icon, label) },
-            onClick = { menu = false; onSelectTool(tool) },
+            onClick = { menu = false; selectTool(tool) },
           )
         }
       }
@@ -4340,7 +4359,7 @@ internal fun EditorToolBar(
     tools.filter { !compact || it.first.name in favorites || activeTool == it.first }
       .sortedBy { favorites.indexOf(it.first.name).let { index -> if (index < 0) Int.MAX_VALUE else index } }
       .forEach { (tool, icon, label) ->
-        ToolChip(activeTool == tool, icon, label, showLabels) { onSelectTool(tool) }
+        ToolChip(activeTool == tool, icon, label, showLabels) { selectTool(tool) }
       }
 
     if (!simple) {
@@ -4398,10 +4417,14 @@ internal fun EditorToolBar(
     }
   }
 
+  val widthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+  val narrowRail = simple && !showLabels && widthDp < 580
+  val fullSlots = ((widthDp - 16) / 49).coerceAtLeast(1)
   val skinBgColor = toolbarColor(toolbarSkin)
   val skinContentColor = if (toolbarSkin == ToolbarSkin.HIGH_CONTRAST) Color.White else MaterialTheme.colorScheme.onSurface
   Surface(
-    shape = RoundedCornerShape(if (toolbarSkin == ToolbarSkin.MINIMAL) 14.dp else 22.dp),
+    modifier = if (narrowRail) Modifier.widthIn(max = (fullSlots * 49 + 3).dp) else Modifier,
+    shape = RoundedCornerShape(if (toolbarSkin == ToolbarSkin.MINIMAL) 14.dp else 20.dp),
     color = skinBgColor,
     contentColor = skinContentColor,
     tonalElevation = if (toolbarSkin == ToolbarSkin.MINIMAL) 1.dp else 4.dp,
@@ -4421,7 +4444,7 @@ internal fun EditorToolBar(
       Row(
         modifier = Modifier
           .horizontalScroll(rememberScrollState())
-          .padding(horizontal = if (mini) 2.dp else 10.dp, vertical = 6.dp),
+          .padding(horizontal = if (mini || narrowRail) 2.dp else 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (simple) 1.dp else 6.dp),
       ) {
@@ -4566,6 +4589,7 @@ private fun BrushQuickSettingsCard(
           }
         }
       }
+      StrokeSample(slot)
       if (penBox.isNotEmpty()) {
         Text("ペンボックス (1〜${penBox.size})", style = MaterialTheme.typography.labelSmall)
         Row(
@@ -4869,6 +4893,7 @@ private fun SecondaryPageInteractivePane(
   onTapFloodFill: (Offset) -> Unit,
   onLongPressFloodFill: (Offset) -> Unit,
   onWritingStart: () -> Unit = {},
+  onRailProximity: (Boolean) -> Unit = {},
   spreadLeft: PageMeta? = null,
   resetSpread: Int = 0,
 ) {
@@ -4966,6 +4991,7 @@ private fun SecondaryPageInteractivePane(
       currentBrush = currentBrush,
       activeTool = if (isReadingMode) EditorTool.PAN else activeTool,
       onWritingStart = onWritingStart,
+      onRailProximity = onRailProximity,
       camera = paneCamera,
       smartInversion = smartInversion,
       stylusOnlyDrawing = stylusOnlyDrawing,
