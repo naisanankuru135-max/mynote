@@ -1,4 +1,9 @@
 package com.mynote.app.ui.editor
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import com.mynote.app.data.effectiveFingerMode
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
@@ -209,6 +214,10 @@ fun InNoteSearchSheet(
           ) {
             Column(modifier = Modifier.padding(10.dp)) {
               Text("P.${hit.pageIndex + 1} ・ ${hit.sourceLabel}" + if (!replace) "" else if (hit.editable && (ignoreCase || hit.exactCase)) "　置換対象" else "　検索のみ", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+              if (replace && hit.editable && query.isNotBlank() && (ignoreCase || hit.exactCase)) {
+                Text("変更後　" + hit.snippet.replace(query.trim(), replaceWith, ignoreCase).ifBlank { "（空欄）" },
+                  color = MaterialTheme.colorScheme.primary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+              }
               Text(hit.snippet, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
           }
@@ -377,6 +386,7 @@ fun TimelapseSheet(
     ) {
       if (ordered.isNotEmpty()) {
         val seconds = (minOf(45, ordered.size) + 10) / 12f
+        Text("GIFは動く画像、MP4は動画として保存します。")
         Text("MP4の目安　約%.1f秒 · %.1f MB".format(seconds, seconds * .1875f))
       }
       Text("手書きタイムラプス再生 ＆ 動画書き出し (${ordered.size}画)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -473,7 +483,11 @@ fun ZoomWritingBoxOverlay(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        Text("拡大鏡（右端に書くと自動送り）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        Text("拡大鏡　↔ ドラッグで移動", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
+          modifier = Modifier.pointerInput(Unit) {
+            detectDragGestures { change, delta -> change.consume(); onMoveTarget(delta.x / density, delta.y / density) }
+          })
+        Text("右端に書くと自動送り", style = MaterialTheme.typography.labelSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
           TextButton(onClick = { onMoveTarget(-40f, 0f) }) { Text("←") }
           TextButton(onClick = { onMoveTarget(40f, 0f) }) { Text("→") }
@@ -618,7 +632,7 @@ fun InAppGoogleSearchPanel(
         ) {
           Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
           Spacer(Modifier.width(4.dp))
-          Text("URLカード貼付", style = MaterialTheme.typography.labelSmall)
+          Text("URLを貼る", style = MaterialTheme.typography.labelSmall)
         }
         FilledTonalButton(enabled = !failed && loadProgress == 100,
           onClick = {
@@ -640,7 +654,7 @@ fun InAppGoogleSearchPanel(
         ) {
           Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
           Spacer(Modifier.width(4.dp))
-          Text("画面貼付", style = MaterialTheme.typography.labelSmall)
+          Text("表示範囲を画像で貼る", style = MaterialTheme.typography.labelSmall)
         }
       }
 
@@ -716,6 +730,9 @@ internal fun EditorMoreMenuSheet(
   uiState: EditorUiState,
   extraActions: List<com.mynote.app.ui.PanelAction>,
   onDismiss: () -> Unit,
+  onAutomaticCover: () -> Unit = {},
+  onPaperStudio: () -> Unit = {},
+  onSetFilter: (com.mynote.app.data.EraserFilter) -> Unit = {},
   onSetFingerMode: (FingerTouchMode) -> Unit,
   onSetEraserMode: (EraserMode) -> Unit,
   onRotatePage: () -> Unit,
@@ -822,13 +839,13 @@ internal fun EditorMoreMenuSheet(
         setting("タイトル・タグ", "ノート名 名前 変更", true)
         setting("用紙・質感", "テンプレート 背景")
         setting("スタンプ・貼り付け", "図形 クリップボード 履歴")
-        setting("消しゴム", "部分消し 線全体 スライス 消去幅 消し幅 太さ 感度")
-        setting("ページ表示", "横向き 横送り 見開き スクロール 1ページ 縦 横 単ページ")
-        setting("ペン・指・ページ表示", "消しゴム 自動 復帰 ペンに戻る 文字変換 スクロール レイアウト 右開き 表紙 見開き 中央 綴じ A3")
-        setting("ツールバー・操作設定", "位置 片手 ミニバー 向き ラベル スキン 筆記 隠す 時間 自動 ガイド 初心者 上級者", true)
+        setting("消しゴム", "部分消し 線全体 スライス 消去幅 消し幅 消す幅 太さ 感度 筆圧 対象 フィルタ こすって ペンに戻る")
+        setting("ページ表示", "横向き 横送り 見開き スクロール 1ページ 縦 横 単ページ レイアウト 右開き 表紙 見開き 中央 綴じ A3")
+        setting("ペン・指・ページ表示", "タッチ パン 移動 なげなわ 文字変換 無効 指で描く")
+        setting("ツールバー・操作設定", "位置 横向き 縦向き 片手 ミニバー 向き ラベル スキン 筆記 隠す 時間 自動 ガイド 初心者 上級者", true)
         setting("利き手・画面表示", "左利き HUD 白紙 ページ番号 ダーク ズーム")
         setting("感度・温色・音量", "消しゴム 環境音 アイケア ボリューム")
-        setting("ペンのボタン割り当て", "スタイラス ダブルタップ ショートカット")
+        setting("ペンのボタン割り当て", "スタイラス 第1ボタン 第2ボタン ダブルタップ ショートカット")
         tool("表示・移動", "注釈一覧", run = onOpenAnnotationsSidebar)
         tool("表示・移動", "2ノート分割表示", keywords = "比較", run = onOpenSplitNotePicker)
         tool("表示・移動", "クイックアクセス", run = onOpenQuickAccessDrawer)
@@ -859,7 +876,7 @@ internal fun EditorMoreMenuSheet(
         hub("学習・録音", if (uiState.inkReplayActive) "インク再生停止" else "筆順インク再生", "ink_replay")
         hub("共有・連携", "カレンダー連携", "calendar")
         hub("AI", "AIスタジオ・プロ書出し", "pro_studio")
-        hub("共有・連携", "プロ書出し", "pro_studio")
+        tool("共有・連携", "プロ書出し", keywords = "Word PPTX DXF PSD SVG") { onOpenV35ProHub("pro_formats") }
         hub("編集・挿入", "カスタムブラシ", "brush_studio")
         hub("編集・挿入", "CAD実寸縮尺", "cad_scale")
         hub("学習・録音", "STEM数式・化学・単位", "stem_solver")
@@ -879,8 +896,21 @@ internal fun EditorMoreMenuSheet(
       Text(section, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
       TextButton(onClick = { leave(true) }) { Text("閉じる") }
     }
+    val sectionScroll = androidx.compose.runtime.key(section) { rememberScrollState() }
+    val needle = query.trim()
+    var jumped by remember(section, needle) { mutableStateOf(false) }
+    val matchHighlight = MaterialTheme.colorScheme.primaryContainer
+    fun Modifier.anchor(terms: String): Modifier {
+      if (needle.isBlank() || !terms.contains(needle, true)) return this
+      return this.onGloballyPositioned { coords ->
+        if (!jumped) {
+          jumped = true
+          sectionScroll.dispatchRawDelta(coords.positionInParent().y - sectionScroll.value)
+        }
+      }.background(matchHighlight, RoundedCornerShape(8.dp))
+    }
     Column(
-      modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+      modifier = Modifier.fillMaxWidth().verticalScroll(sectionScroll).padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       val defaults = remember { com.mynote.app.data.AppSettings() }
@@ -895,20 +925,35 @@ internal fun EditorMoreMenuSheet(
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           FingerTouchMode.entries.forEach { m ->
             FilterChip(
-              selected = uiState.settings.fingerTouchMode == m,
+              selected = uiState.settings.effectiveFingerMode == m,
               onClick = { onSetFingerMode(m) },
               label = { Text(m.displayName) },
             )
           }
         }
 
-        ResetSetting("指の動作", uiState.settings.fingerTouchMode != defaults.fingerTouchMode) { onSetFingerMode(defaults.fingerTouchMode) }
+        ResetSetting("指の動作", uiState.settings.effectiveFingerMode != defaults.effectiveFingerMode) { onSetFingerMode(defaults.effectiveFingerMode) }
         }
-        if (section != "ページ表示") {
+        if (section == "ペン・指・ページ表示") {
+          Row {
+            TextButton({ section = "消しゴム" }) { Text("消しゴムの設定 ›") }
+            TextButton({ section = "ページ表示" }) { Text("ページ表示の設定 ›") }
+          }
+        }
+        if (section == "消しゴム") {
+        Text("消す対象", Modifier.anchor("消す対象 フィルタ 筆圧"))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          com.mynote.app.data.EraserFilter.entries.forEach { f ->
+            FilterChip(uiState.eraserFilter == f, { onSetFilter(f) }, label = { Text(f.displayName) })
+          }
+        }
+        DefaultSwitch("筆圧で消す幅を変える", uiState.settings.pressureEraseEnabled, defaults.pressureEraseEnabled) {
+          onWritingOptions { it.copy(pressureEraseEnabled = !it.pressureEraseEnabled) }
+        }
         DefaultSwitch("消したらペンに戻る", uiState.settings.returnAfterErase, defaults.returnAfterErase) {
           onWritingOptions { it.copy(returnAfterErase = !it.returnAfterErase) }
         }
-        Text("消しゴムモード", style = MaterialTheme.typography.labelLarge)
+        Text("消しゴムモード", Modifier.anchor("部分消し 線全体 スライス こすって 感度"), style = MaterialTheme.typography.labelLarge)
         Text("細かい修正には「部分消し」。線を切り分けるだけなら「0幅スライス」を選びます。", style = MaterialTheme.typography.bodySmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           EraserMode.entries.forEach { em ->
@@ -921,17 +966,18 @@ internal fun EditorMoreMenuSheet(
         }
 
         ResetSetting("消しゴム", uiState.eraserMode != defaults.eraserMode) { onSetEraserMode(defaults.eraserMode) }
-        SettingLevel("塗りつぶし消しゴムの感度", uiState.settings.scribbleEraseSensitivity, 0.1f..1f, defaults.scribbleEraseSensitivity, onSetScribbleSensitivity)
+        DefaultSwitch("こすって消す（線を往復）", uiState.settings.scratchOutToErase, defaults.scratchOutToErase) { onWritingOptions { it.copy(scratchOutToErase = !it.scratchOutToErase) } }
+        SettingLevel("こすって消す感度（線を往復して塗りつぶす）", uiState.settings.scribbleEraseSensitivity, 0.1f..1f, defaults.scribbleEraseSensitivity, onSetScribbleSensitivity)
         if (uiState.eraserMode != EraserMode.ZERO_WIDTH_SLICE) {
           val width = uiState.settings.customEraserDiameter.takeIf { it > 0 } ?: uiState.settings.eraserSize.radiusDp * 2
           var diameter by remember(width) { mutableStateOf(width) }
-          Text("消す幅　${diameter.toInt()} dp")
-          Slider(value = diameter.coerceIn(1f, 60f), onValueChange = { diameter = kotlin.math.round(it) }, valueRange = 1f..60f,
+          Text("消す幅　${diameter.toInt()} dp", Modifier.anchor("消去幅 消し幅 消す幅 太さ"))
+          Slider(value = diameter.coerceIn(1f, 60f), onValueChange = { diameter = kotlin.math.round(it) }, valueRange = com.mynote.app.data.ERASER_WIDTH,
             onValueChangeFinished = { onWritingOptions { it.copy(customEraserDiameter = diameter) } })
           ResetSetting("消す幅", uiState.settings.customEraserDiameter > 0) { onWritingOptions { it.copy(customEraserDiameter = 0f) } }
         }
         }
-        if (section != "消しゴム") {
+        if (section == "ページ表示") {
         Text("ページ表示", style = MaterialTheme.typography.labelLarge)
         Text(uiState.pageLayoutMode.hint(), style = MaterialTheme.typography.bodySmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -948,7 +994,7 @@ internal fun EditorMoreMenuSheet(
           onSetPageLayout(com.mynote.app.data.PageLayoutMode.VERTICAL_CONTINUOUS)
         }
         uiState.meta?.takeIf { it.mode == com.mynote.app.data.NotebookMode.PAGED }?.let { book ->
-          Text("このノートの見開き", style = MaterialTheme.typography.titleMedium)
+          Text("このノートの見開き", Modifier.anchor("見開き 綴じ 右開き 中央 表紙 A3"), style = MaterialTheme.typography.titleMedium)
           fun change(link: Boolean = book.linkedSpread, rtl: Boolean = book.rightBinding,
             cover: Boolean = book.coverAlone, hide: Boolean = book.hideSpine) = onBookOptions(link, rtl, cover, hide)
           DefaultSwitch("左右を一緒に拡大・移動", book.linkedSpread, true) { change(link = !book.linkedSpread) }
@@ -972,7 +1018,7 @@ internal fun EditorMoreMenuSheet(
         HorizontalDivider()
 
       } else if (section == "ツールバー・操作設定") {
-        ToolbarPreview(uiState.settings)
+        ToolbarPreview(uiState.settings, penRail(uiState.penBox, uiState.meta?.favoritePenIds.orEmpty()))
         DefaultSwitch("上下2本にまとめる", uiState.settings.simpleToolbar, defaults.simpleToolbar, onToggleSimpleToolbar)
         DefaultSwitch("書き始めたら道具を隠す", uiState.settings.hideToolsWhileWriting, defaults.hideToolsWhileWriting, onToggleWritingFocus)
         if (uiState.settings.hideToolsWhileWriting) {
@@ -990,14 +1036,14 @@ internal fun EditorMoreMenuSheet(
           ResetSetting("隠すまでの時間", uiState.settings.focusDelayMs != defaults.focusDelayMs) {
             onWritingOptions { it.copy(focusDelayMs = defaults.focusDelayMs) }
           }
-          Text("「道具を表示」か端末の戻る操作で再表示できます。", style = MaterialTheme.typography.bodySmall)
+          Text("自動で隠す場合のみペンを残せます。録音中は自動で隠れません。手動の集中モードは戻る操作で終了します。", style = MaterialTheme.typography.bodySmall)
         }
         DefaultSwitch("機能一覧に使い方の説明を表示", uiState.settings.guideMode, defaults.guideMode) {
           onWritingOptions { it.copy(guideMode = !it.guideMode) }
         }
         TextButton(onClick = { onWritingOptions { it.copy(simpleToolbar = true, hideToolsWhileWriting = true,
-          keepPenBar = true, focusDelayMs = 0, guideMode = true) } }) { Text("表示と自動非表示を初期設定に戻す") }
-        Text("ツールバースキン", style = MaterialTheme.typography.labelLarge)
+          keepPenBar = true, focusDelayMs = 0) } }) { Text("表示と自動非表示を初期設定に戻す") }
+        Text("ツールバースキン", Modifier.anchor("スキン"), style = MaterialTheme.typography.labelLarge)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           ToolbarSkin.entries.forEach { skin ->
             FilterChip(
@@ -1009,6 +1055,9 @@ internal fun EditorMoreMenuSheet(
         }
 
         ResetSetting("スキン", uiState.settings.toolbarSkin != defaults.toolbarSkin) { onSetToolbarSkin(defaults.toolbarSkin) }
+        if (uiState.settings.simpleToolbar) TextButton(onClick = onToggleSimpleToolbar) {
+          Text("上下2本では下に固定中　固定を解除して位置を選ぶ")
+        }
         if (!uiState.settings.simpleToolbar) listOf(false, true).forEach { landscape ->
           val name = if (landscape) "横向き" else "縦向き"
           Text("$name のツールバー" + if (isLandscape == landscape) "（現在）" else "", style = MaterialTheme.typography.labelLarge)
@@ -1022,6 +1071,7 @@ internal fun EditorMoreMenuSheet(
             }
           }
         }
+        Text("ボタンと片手操作", Modifier.anchor("片手 ミニバー ラベル 位置 横向き 縦向き"), style = MaterialTheme.typography.labelLarge)
         DefaultSwitch("ツール名ラベルを表示", uiState.settings.showToolLabels, defaults.showToolLabels, onToggleToolLabels)
         DefaultSwitch("片手で使うミニバー", uiState.settings.oneHandedFloatingBar, defaults.oneHandedFloatingBar, onToggleOneHandedBar)
         if (uiState.settings.oneHandedFloatingBar) {
@@ -1032,9 +1082,11 @@ internal fun EditorMoreMenuSheet(
 
         // Stylus / Scribble / Canvas Accessibility & Display (C-11, C-12, C-16, C-17, C-21, C-22, R2-06, N-05)
       } else if (section == "利き手・画面表示") {
+        Text(if (uiState.settings.oneHandedFloatingBar) "片手バー　" + (if (uiState.settings.oneHandedBarOnRight) "右側" else "左側") else "片手バー　オフ")
         Text(if (uiState.settings.leftHandedMode) "ズーム　　｜　用紙　｜　　ペン色" else "ペン色　　｜　用紙　｜　　ズーム",
           modifier = Modifier.padding(12.dp), color = MaterialTheme.colorScheme.primary)
         SettingLevel("目に優しい温色フィルタの強さ", uiState.settings.eyeCareStrength, 0.05f..0.55f, defaults.eyeCareStrength, onSetEyeCareStrength)
+        Text("操作する手と表示", Modifier.anchor("左利き HUD 白紙 ページ番号 ダーク ズーム"))
         DefaultSwitch("左利き用にペン色とズームの位置を入れ替える", uiState.settings.leftHandedMode, defaults.leftHandedMode, onToggleLeftHandedMode)
         DefaultSwitch("ダークUIでも白紙キャンバスを維持", uiState.settings.keepPaperWhiteInDarkMode, defaults.keepPaperWhiteInDarkMode, onToggleKeepPaperWhiteInDarkMode)
         DefaultSwitch("ページ番号を表示", uiState.settings.showPageNumberHud, defaults.showPageNumberHud, onToggleShowPageNumberHud)
@@ -1042,11 +1094,15 @@ internal fun EditorMoreMenuSheet(
         DefaultSwitch("画面端「前へ/次へ」ページ送りボタンを表示", uiState.settings.showPersistentPageNavButtons, defaults.showPersistentPageNavButtons, onTogglePersistentPageNavButtons)
 
       } else if (section == "感度・温色・音量") {
-        SettingLevel("塗りつぶし消しゴムの感度", uiState.settings.scribbleEraseSensitivity, 0.1f..1f, defaults.scribbleEraseSensitivity, onSetScribbleSensitivity)
+        SettingLevel("こすって消す感度（線を往復して塗りつぶす）", uiState.settings.scribbleEraseSensitivity, 0.1f..1f, defaults.scribbleEraseSensitivity, onSetScribbleSensitivity)
         SettingLevel("目に優しい温色フィルタの強さ", uiState.settings.eyeCareStrength, 0.05f..0.55f, defaults.eyeCareStrength, onSetEyeCareStrength)
+        DefaultSwitch("温色フィルタを適用", uiState.settings.eyeCareFilterEnabled, defaults.eyeCareFilterEnabled) {
+          onWritingOptions { it.copy(eyeCareFilterEnabled = !it.eyeCareFilterEnabled) }
+        }
         SettingLevel("環境音の音量", uiState.settings.ambientSoundVolume, 0.05f..1f, defaults.ambientSoundVolume, onSetAmbientVolume)
       } else if (section == "ペンのボタン割り当て") {
-        Text("ボタン操作に対応したスタイラスで使えます。簡易バーのペンは長押しで色と太さを変更できます。")
+        Text("下の枠にペン先を近づけてボタンを押すと番号を確認できます。")
+        StylusCheck()
         Text("スタイラス第1ボタン割当", style = MaterialTheme.typography.labelMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           ResetSetting("第1ボタン", uiState.settings.stylusPrimaryButtonAction != defaults.stylusPrimaryButtonAction) {
@@ -1060,7 +1116,7 @@ internal fun EditorMoreMenuSheet(
             )
           }
         }
-        Text("スタイラス第2ボタン割当", style = MaterialTheme.typography.labelMedium)
+        Text("スタイラス第2ボタン割当", Modifier.anchor("第2ボタン ダブルタップ"), style = MaterialTheme.typography.labelMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           ResetSetting("第2ボタン", uiState.settings.stylusSecondaryButtonAction != defaults.stylusSecondaryButtonAction) {
             onSetStylusSecondaryAction(defaults.stylusSecondaryButtonAction)
@@ -1096,6 +1152,13 @@ internal fun EditorMoreMenuSheet(
           singleLine = true, isError = titleEdit.isBlank(), modifier = Modifier.fillMaxWidth())
         ResetSetting("タイトル", titleEdit != title) { titleEdit = title }
         if (titleEdit.isBlank()) Text("タイトルを入力してください", color = MaterialTheme.colorScheme.error)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          (uiState.otherNotebooks.filterNot { it.isLocked }.flatMap { it.tags } + uiState.meta?.tags.orEmpty()).distinct().take(12).forEach { tag ->
+            val current = tagsEdit.split(',', '、', '，').map { it.trim() }.filter { it.isNotEmpty() }
+            FilterChip(tag in current, { tagsEdit = (if (tag in current) current - tag else current + tag).joinToString(", ") },
+              label = { Text(tag) })
+          }
+        }
         OutlinedTextField(tagsEdit, { tagsEdit = it }, label = { Text("タグ（カンマ区切り）") },
           singleLine = true, modifier = Modifier.fillMaxWidth())
         ResetSetting("タグ", tagsEdit != tags) { tagsEdit = tags }
@@ -1116,6 +1179,9 @@ internal fun EditorMoreMenuSheet(
         val currentT = if (applyTemplateCurrentOnly) uiState.currentPage?.templateOverride ?: uiState.meta?.template else uiState.meta?.template
         val texture = uiState.currentPage?.paperTexture ?: uiState.meta?.paperTexture ?: PaperTexture.PLAIN
         val bg = uiState.currentPage?.backgroundColorHex ?: uiState.meta?.paperBackgroundColorHex ?: PAPER_BG_COLOR_PRESETS.first()
+        TextButton({ onAutomaticCover(); onDismiss() }) { Text("表紙を1ページ目の自動表示に戻す") }
+        TextButton({ onDismiss(); onPaperStudio() }) { Text("背景色・罫線・グラデーションを詳しく編集") }
+        if (!applyTemplateCurrentOnly) Text("既存の対象　${uiState.pages.count { it.templateOverride == null || it.id == uiState.currentPage?.id }}ページ")
         PaperSample(currentT ?: PaperTemplate.GRID, texture, bg)
         Text(if (applyTemplateCurrentOnly) "${uiState.currentPageIndex + 1}ページ目だけに反映" else
           "現在のページ・標準用紙のページ・今後追加するページに反映。ほかの個別指定は維持します。", style = MaterialTheme.typography.bodySmall)
@@ -1166,6 +1232,20 @@ internal fun EditorMoreMenuSheet(
       } else if (section == "スタンプ・貼り付け") {
         if (uiState.customStamps.isEmpty()) Text("選択した図形をスタンプに登録すると、ここから使えます。")
         if (uiState.clipboardHistory.isEmpty()) Text("コピーした内容はここから貼り付けられます。")
+        if (uiState.clipboardHistory.isNotEmpty()) {
+          HorizontalDivider()
+          Text("クリップボード履歴（${uiState.currentPageIndex + 1}ページに貼付）", style = MaterialTheme.typography.labelLarge)
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            uiState.clipboardHistory.forEach { entry ->
+              Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(modifier = Modifier.weight(1f), onClick = { onDismiss(); onPasteClipboard(entry) }) {
+                  Text(entry.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
+                DeleteItem("履歴", entry.id, entry.text.take(18)) { onRemoveClipboard(entry) }
+              }
+            }
+          }
+        }
         if (uiState.customStamps.isNotEmpty()) {
           HorizontalDivider()
           val recentStamps = uiState.customStamps.filter { it.lastUsedAtMs > 0L }.sortedByDescending { it.lastUsedAtMs }
@@ -1184,21 +1264,6 @@ internal fun EditorMoreMenuSheet(
             uiState.customStamps.forEach { st ->
               FilledTonalButton(onClick = { onDismiss(); onInsertStamp(st) }) {
                 Text(if (st.vectorStrokes.isNotEmpty()) "${st.name} [編集可]" else st.name)
-              }
-            }
-          }
-        }
-
-        if (uiState.clipboardHistory.isNotEmpty()) {
-          HorizontalDivider()
-          Text("クリップボード履歴（${uiState.currentPageIndex + 1}ページに貼付）", style = MaterialTheme.typography.labelLarge)
-          FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            uiState.clipboardHistory.forEach { entry ->
-              Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(modifier = Modifier.weight(1f), onClick = { onDismiss(); onPasteClipboard(entry) }) {
-                  Text(entry.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                }
-                DeleteItem("履歴", entry.id, entry.text.take(18)) { onRemoveClipboard(entry) }
               }
             }
           }
@@ -1254,4 +1319,29 @@ fun SplitNotebookPickerDialog(
       TextButton(onClick = onDismiss) { Text("閉じる") }
     },
   )
+}
+
+@Composable
+private fun StylusCheck() {
+  var result by remember { mutableStateOf("ペンのボタンを確認") }
+  androidx.compose.ui.viewinterop.AndroidView(
+    modifier = Modifier.fillMaxWidth().height(64.dp),
+    factory = { context ->
+      android.widget.TextView(context).apply {
+        gravity = android.view.Gravity.CENTER
+        setBackgroundColor(0xffd9eee9.toInt())
+        setTextColor(0xff153b39.toInt())
+        fun check(e: android.view.MotionEvent): Boolean {
+          when {
+            e.isButtonPressed(android.view.MotionEvent.BUTTON_STYLUS_PRIMARY) -> result = "第1ボタン"
+            e.isButtonPressed(android.view.MotionEvent.BUTTON_STYLUS_SECONDARY) -> result = "第2ボタン"
+            else -> return false
+          }
+          return true
+        }
+        setOnGenericMotionListener { _, event -> check(event) }
+        setOnHoverListener { _, event -> check(event) }
+        setOnTouchListener { _, event -> check(event) }
+      }
+    }, update = { it.text = result })
 }

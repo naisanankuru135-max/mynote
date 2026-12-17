@@ -96,11 +96,11 @@ fun VideoLectureStudyDialog(
             value = videoInput,
             enabled = !isCapturing,
             onValueChange = { videoInput = it },
-            label = { Text("動画URIまたは YouTube URL") },
+            label = { Text("動画のリンクを貼付（YouTube対応）") },
             singleLine = true,
             modifier = Modifier.weight(1f),
           )
-          FilledTonalButton(enabled = !isCapturing, onClick = onPickLocalVideo) { Text("ファイル") }
+          FilledTonalButton(enabled = !isCapturing, onClick = onPickLocalVideo) { Text("端末から") }
         }
 
         if (lastPosMs > 0 && source == initialVideoUri) Text("前回のメモ　%d:%02d から再開".format(lastPosMs / 60000, lastPosMs / 1000 % 60))

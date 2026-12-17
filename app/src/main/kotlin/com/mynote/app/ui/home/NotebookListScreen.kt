@@ -1,4 +1,5 @@
 package com.mynote.app.ui.home
+import com.mynote.app.data.effectiveFingerMode
 
 import android.app.Activity
 import android.content.Intent
@@ -327,13 +328,33 @@ fun NotebookListScreen(
     }
   }
 
+  var replaceIndex by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Int?>(null) }
+  val scanScope = rememberCoroutineScope()
+  var replacing by remember { mutableStateOf(false) }
+  var scanNotice by remember { mutableStateOf<String?>(null) }
   val scannerLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.StartIntentSenderForResult(),
   ) { result ->
     if (result.resultCode == Activity.RESULT_OK) {
       val scanResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
       val pdfUri = scanResult?.pdf?.uri
-      if (pdfUri != null) {
+      val old = reviewUri
+      val at = replaceIndex
+      replaceIndex = null
+      if (at != null && old != null && importKind == ImportKind.SCAN) {
+        if (pdfUri == null) scanNotice = "読み取れませんでした。元のページを残しました。"
+        else scanScope.launch {
+          replacing = true
+          try {
+            reviewUri = replaceScan(context, old, pdfUri, at)
+            scanNotice = "${at + 1}ページ目を入れ替えました"
+          } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+          catch (_: Exception) { scanNotice = "入れ替えられませんでした。元のページを残しました。" }
+          catch (_: OutOfMemoryError) { scanNotice = "メモリが不足しています。元のページを残しました。" }
+          finally { replacing = false }
+        }
+      } else if (pdfUri != null) {
+        scanNotice = null
         previewImport(pdfUri, ImportKind.SCAN)
       } else {
         val imgUri = scanResult?.pages?.firstOrNull()?.imageUri
@@ -428,7 +449,9 @@ fun NotebookListScreen(
     }
   }
 
-  fun launchDocumentScanner() {
+  fun launchDocumentScanner(index: Int? = null) {
+    replaceIndex = index
+    scanNotice = null
     val activity = context as? Activity
     if (activity == null) {
       viewModel.reportStatus("スキャナを起動できませんでした")
@@ -436,7 +459,7 @@ fun NotebookListScreen(
     }
     val options = GmsDocumentScannerOptions.Builder()
       .setGalleryImportAllowed(true)
-      .setPageLimit(12)
+      .setPageLimit(if (index == null) 12 else 1)
       .setResultFormats(
         GmsDocumentScannerOptions.RESULT_FORMAT_PDF,
         GmsDocumentScannerOptions.RESULT_FORMAT_JPEG,
@@ -604,7 +627,7 @@ fun NotebookListScreen(
               action("無料素材ギャラリー", Icons.Default.Palette) { showAssetGallery = true }
             }
             DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
-              DropdownMenuItem(text = { Text((if (uiState.pinFirst) "✓ " else "") + "お気に入りを先頭に固定") },
+              DropdownMenuItem(enabled = uiState.recent == null, text = { Text(if (uiState.recent != null) "最近順では固定なし" else (if (uiState.pinFirst) "✓ " else "") + "お気に入りを先頭に固定") },
                 onClick = { viewModel.togglePinFirst(); showSortMenu = false })
               DropdownMenuItem(text = { Text(if (uiState.recent != null) "✓ 最近開いた順" else "最近開いた順") },
                 onClick = { recent(); showSortMenu = false })
@@ -699,7 +722,7 @@ fun NotebookListScreen(
                 Text(if (uiState.folderOnly) "このフォルダ ▾" else "全ノート ▾")
               }
             }
-            Text((if (uiState.recent != null) "最近開いた順　" else "") + "${uiState.notebooks.size}件" +
+            Text((if (uiState.recent != null) "最近開いた順　" else uiState.sortOrder.displayName + (if (uiState.pinFirst) "・お気に入り優先　" else "　")) + "${uiState.notebooks.size}件" +
               if (uiState.searching) "　本文を検索中…" else "", style = MaterialTheme.typography.labelMedium)
             TextButton(onClick = viewModel::resetShelfFilters) { Text("条件を解除") }
           }
@@ -1053,7 +1076,7 @@ fun NotebookListScreen(
     ImportReview(uri, importKind, destination, { reviewUri = null }, {
       reviewUri = null
       if (importKind == ImportKind.PHOTO) launchCameraCapture() else launchDocumentScanner()
-    }) {
+    }, rescan = { launchDocumentScanner(it) }, busy = replacing, notice = if (importKind == ImportKind.SCAN) scanNotice else null) {
       reviewUri = null
       when (importKind) {
         ImportKind.PDF, ImportKind.SCAN -> viewModel.importPdf(context, uri, onOpenNotebook)
@@ -1068,7 +1091,8 @@ fun NotebookListScreen(
     val failures = reports.filterNot { it.third }
     AlertDialog(onDismissRequest = viewModel::dismissReport, title = { Text("PDFの取り込み結果") },
       text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-        reports.forEach { Text((if (it.third) "完了　" else "失敗　") + it.second, Modifier.padding(vertical = 4.dp)) }
+        Text("完了 ${reports.size - failures.size}件　未完了 ${failures.size}件")
+        reports.sortedBy { it.third }.forEach { Text((if (it.third) "完了　" else "未完了　") + it.second, Modifier.padding(vertical = 4.dp)) }
       } },
       confirmButton = { TextButton(viewModel::dismissReport) { Text("閉じる") } },
       dismissButton = { if (failures.isNotEmpty()) TextButton({ viewModel.retryPdf(context) }) { Text("失敗した${failures.size}件を再試行") } })
@@ -2926,7 +2950,7 @@ private fun FolderFormDialog(
     title = { Text(title) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (parentPath != null) Text("作成先　$parentPath", style = MaterialTheme.typography.bodySmall)
+        if (parentPath != null) Text("作成先　" + if (parentPath.length > 36) "…" + parentPath.takeLast(36) else parentPath, style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(
           value = name,
           onValueChange = { name = it },
@@ -3585,9 +3609,10 @@ private fun AppSettingsDialog(
   var pinError by remember { mutableStateOf<String?>(null) }
   var isSaving by remember { mutableStateOf(false) }
   var syncDark by androidx.compose.runtime.saveable.rememberSaveable(settings.syncSmartInversionWithOs) { mutableStateOf(settings.syncSmartInversionWithOs) }
-  var stylusOnly by androidx.compose.runtime.saveable.rememberSaveable(settings.stylusOnlyDrawing) { mutableStateOf(settings.stylusOnlyDrawing) }
+  var finger by androidx.compose.runtime.saveable.rememberSaveable(settings.effectiveFingerMode) { mutableStateOf(settings.effectiveFingerMode) }
   var holdToShape by androidx.compose.runtime.saveable.rememberSaveable(settings.holdToShapeEnabled) { mutableStateOf(settings.holdToShapeEnabled) }
-  var autoStraighten by androidx.compose.runtime.saveable.rememberSaveable(settings.autoStraightenHighlighter) { mutableStateOf(settings.autoStraightenHighlighter) }
+  val oldSnap = if (settings.highlighterAutoHorizontalSnap) 1 else if (settings.autoStraightenHighlighter) 2 else 0
+  var snap by androidx.compose.runtime.saveable.rememberSaveable(oldSnap) { mutableStateOf(oldSnap) }
   var scratchOut by androidx.compose.runtime.saveable.rememberSaveable(settings.scratchOutToErase) { mutableStateOf(settings.scratchOutToErase) }
   var drivePdfAutoMirror by androidx.compose.runtime.saveable.rememberSaveable(settings.drivePdfAutoMirror) { mutableStateOf(settings.drivePdfAutoMirror) }
   var laserMs by androidx.compose.runtime.saveable.rememberSaveable(settings.laserDurationMs) { mutableFloatStateOf(settings.laserDurationMs.toFloat()) }
@@ -3606,8 +3631,8 @@ private fun AppSettingsDialog(
   var discard by remember { mutableStateOf(false) }
   val dirty = themePreset != settings.themePreset || compact != settings.compactHomeListMode ||
     accent != settings.accentRgb?.let { "%06X".format(it) }.orEmpty() || newPin.isNotEmpty() || clearPin ||
-    syncDark != settings.syncSmartInversionWithOs || stylusOnly != settings.stylusOnlyDrawing ||
-    holdToShape != settings.holdToShapeEnabled || autoStraighten != settings.autoStraightenHighlighter ||
+    syncDark != settings.syncSmartInversionWithOs || finger != settings.effectiveFingerMode ||
+    holdToShape != settings.holdToShapeEnabled || snap != oldSnap ||
     scratchOut != settings.scratchOutToErase || drivePdfAutoMirror != settings.drivePdfAutoMirror ||
     laserMs.toLong() != settings.laserDurationMs || apiKey != settings.geminiApiKey ||
     model != settings.geminiModel || imageGenModel != settings.imageGenModel ||
@@ -3619,7 +3644,8 @@ private fun AppSettingsDialog(
     dismissButton = { TextButton({ discard = false }) { Text("編集を続ける") } })
   AlertDialog(
     onDismissRequest = ::leaveSettings,
-    title = { Text("MyNote 設定") },
+    title = { Column { Text("MyNote 設定")
+      Text(accentError ?: pinError ?: if (dirty) "変更あり　保存で反映" else "この画面の変更は保存で反映", style = MaterialTheme.typography.bodySmall, color = if (accentError != null || pinError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) } },
     text = {
       Column(
         modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -3627,9 +3653,14 @@ private fun AppSettingsDialog(
       ) {
         TextButton(onClick = onArrange) { Text("ホームの表示・フォルダの順序") }
         OptionSection("ペンと指の操作", "描画・図形補正・レーザー") {
-          com.mynote.app.ui.editor.DefaultSwitch("スタイラスのみで描画（指は移動専用）", stylusOnly, defaults.stylusOnlyDrawing) { stylusOnly = !stylusOnly }
+          Text("ペン使用時の指の動作")
+          androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            com.mynote.app.data.FingerTouchMode.entries.forEach { mode ->
+              androidx.compose.material3.FilterChip(finger == mode, { finger = mode }, label = { Text(mode.displayName) })
+            }
+          }
           com.mynote.app.ui.editor.DefaultSwitch("長押し自動図形認識 (Hold-to-Shape)", holdToShape, defaults.holdToShapeEnabled) { holdToShape = !holdToShape }
-          com.mynote.app.ui.editor.DefaultSwitch("蛍光ペン水平・垂直自動補正", autoStraighten, defaults.autoStraightenHighlighter) { autoStraighten = !autoStraighten }
+          com.mynote.app.ui.editor.MarkerSnap(snap) { snap = it }
           com.mynote.app.ui.editor.DefaultSwitch("スクラッチアウト（塗りつぶし消去）", scratchOut, defaults.scratchOutToErase) { scratchOut = !scratchOut }
 
           Column {
@@ -3667,7 +3698,7 @@ private fun AppSettingsDialog(
             }
           }
           if (themePreset != AppThemePreset.EINK_HIGH_CONTRAST) AccentPicker(accent) { accent = it; accentError = null }
-          com.mynote.app.ui.editor.DefaultSwitch("スマート反転をOSダークモードに連動", syncDark, defaults.syncSmartInversionWithOs) { syncDark = !syncDark }
+          com.mynote.app.ui.editor.DefaultSwitch("原稿の明暗を端末に合わせて反転（アプリのテーマは維持）", syncDark, defaults.syncSmartInversionWithOs) { syncDark = !syncDark }
           com.mynote.app.ui.editor.DefaultSwitch("コンパクト一覧表示", compact, defaults.compactHomeListMode) { compact = !compact }
           OutlinedButton(onClick = onImportFont, modifier = Modifier.fillMaxWidth()) {
             Text("カスタムフォント読込 (.ttf/.otf) — ${customFonts.size}件")
@@ -3743,14 +3774,14 @@ private fun AppSettingsDialog(
           }
           com.mynote.app.ui.editor.DefaultSwitch("ノート終了時にGoogle DriveへPDF自動ミラー保存", drivePdfAutoMirror, defaults.drivePdfAutoMirror) { drivePdfAutoMirror = !drivePdfAutoMirror }
           FilledTonalButton(onClick = onOpenCloudSync, modifier = Modifier.fillMaxWidth()) {
-            Text("SAF (Syncthing) / WebDAV・NAS 同期設定")
+            Text("ほかの端末と同期（フォルダ・WebDAV・NAS）")
           }
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(onClick = onExportPack, modifier = Modifier.weight(1f)) {
-              Text(".mynotepack 出力", style = MaterialTheme.typography.labelSmall)
+              Text("素材を渡す (.mynotepack)", style = MaterialTheme.typography.labelSmall)
             }
             OutlinedButton(onClick = onImportPack, modifier = Modifier.weight(1f)) {
-              Text(".mynotepack 取込", style = MaterialTheme.typography.labelSmall)
+              Text("素材を取り込む", style = MaterialTheme.typography.labelSmall)
             }
           }
         }
@@ -3920,9 +3951,10 @@ private fun AppSettingsDialog(
             accentRgb = accent.accentValue(),
             compactHomeListMode = compact,
             syncSmartInversionWithOs = syncDark,
-            stylusOnlyDrawing = stylusOnly,
+            stylusOnlyDrawing = finger != com.mynote.app.data.FingerTouchMode.DRAW,
+            fingerTouchMode = finger,
             holdToShapeEnabled = holdToShape,
-            autoStraightenHighlighter = autoStraighten,
+            autoStraightenHighlighter = snap == 2, highlighterAutoHorizontalSnap = snap == 1,
             scratchOutToErase = scratchOut,
             drivePdfAutoMirror = drivePdfAutoMirror,
             laserDurationMs = laserMs.toLong(),

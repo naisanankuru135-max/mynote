@@ -1,4 +1,6 @@
 package com.mynote.app.ui.editor
+import com.mynote.app.data.withFingerMode
+import com.mynote.app.data.forExport
 
 import android.app.Application
 import android.app.PendingIntent
@@ -348,6 +350,7 @@ data class EditorUiState(
   val smartAccessBundle: SmartAccessBundle? = null,
   val activeShapeGuide: ShapeGuideMode? = null,
   val magneticSnapTarget: SnapTargetResult? = null,
+  val replayProgress: Int = 0,
   val inkReplayActive: Boolean = false,
   val inkReplayCutoffMs: Long? = null,
   val liveRecordingSummary: String = "",
@@ -1098,7 +1101,7 @@ class EditorViewModel(
   }
 
   fun setFingerTouchMode(mode: FingerTouchMode) {
-    updateSettingsInline { it.copy(fingerTouchMode = mode, stylusOnlyDrawing = mode != FingerTouchMode.DRAW) }
+    updateSettingsInline { it.withFingerMode(mode) }
   }
 
   fun toggleStylusOnlyDrawing() {
@@ -3748,7 +3751,7 @@ class EditorViewModel(
   fun insertImageFromUri(context: Context, uri: Uri, centerWorld: Offset) =
     insertImages(context, listOf(uri), centerWorld, 1f)
 
-  fun insertImages(context: Context, images: List<Uri>, centerWorld: Offset, scale: Float) {
+  fun insertImages(context: Context, images: List<Uri>, centerWorld: Offset, scale: Float, separate: Boolean = false) {
     val pageId = _uiState.value.currentPage?.id ?: return
     viewModelScope.launch {
       val imported = mutableListOf<ImageItem>()
@@ -3790,6 +3793,31 @@ class EditorViewModel(
       }
       if (imported.isEmpty() || pageId != _uiState.value.currentPage?.id) {
         _uiState.update { it.copy(statusMessage = "画像を挿入できません。ページとファイルを確認してください") }
+        return@launch
+      }
+      if (separate) {
+        val source = _uiState.value.currentPage ?: return@launch
+        val additions = imported.map { item ->
+          val blank = PageMeta(widthDp = source.widthDp, heightDp = source.heightDp)
+          val ratio = minOf((blank.widthDp - 24f) / item.widthDp, (blank.heightDp - 24f) / item.heightDp).coerceAtLeast(.01f)
+          val w = item.widthDp * ratio
+          val h = item.heightDp * ratio
+          blank to PageObjects(images = listOf(item.copy(widthDp = w, heightDp = h,
+            x = (blank.widthDp - w) / 2, y = (blank.heightDp - h) / 2)))
+        }
+        try {
+          withContext(Dispatchers.IO) { additions.forEach { (page, objects) -> repository.savePageObjects(notebookId, page.id, objects) } }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { reportStatus("ページを追加できません。空き容量を確認してください"); return@launch }
+        val state = _uiState.value
+        val at = state.pages.indexOfFirst { it.id == pageId } + 1
+        if (at == 0) { reportStatus("追加先が削除されました"); return@launch }
+        val mapping = state.pages.indices.associateWith { if (it >= at) it + additions.size else it }
+        _uiState.update { live -> remapPageIndicesInState(live, mapping).copy(
+          pages = live.pages.toMutableList().apply { addAll(at, additions.map { it.first }) },
+          statusMessage = "${additions.size} / ${images.size}枚を新しいページに追加しました") }
+        persistDocument()
+        if (state.currentPage?.id == pageId) selectPage(at, forceReload = true)
         return@launch
       }
       val pageHeight = if (_uiState.value.meta?.mode == NotebookMode.INFINITE) Float.MAX_VALUE else _uiState.value.currentPage?.effectiveHeightDp ?: 1120f
@@ -4703,6 +4731,13 @@ class EditorViewModel(
   /**
    * Adds or jumps to Page 0 Cover Page so users can hand-decorate the notebook cover (Spec Item 30).
    */
+  fun useFirstPageCover() {
+    _uiState.update { state -> state.copy(
+      meta = state.meta?.copy(coverStyle = com.mynote.app.data.CoverStyle.FIRST_PAGE_THUMBNAIL),
+      statusMessage = "表紙を1ページ目の自動プレビューに戻しました") }
+    persistDocument()
+  }
+
   fun openOrAddCoverPage() {
     val state = _uiState.value
     val existingIdx = state.pages.indexOfFirst { it.isCoverPage }
@@ -4785,20 +4820,23 @@ class EditorViewModel(
     selectPage(nextIdx, forceReload = true)
   }
 
-  fun restoreDeletedPage(pageId: String) {
+  fun restoreDeletedPage(pageId: String) = restoreDeletedPages(setOf(pageId))
+
+  fun restoreDeletedPages(ids: Set<String>) {
     val state = _uiState.value
-    val target = state.deletedPages.firstOrNull { it.id == pageId } ?: return
-    val idx = (target.removedFrom ?: state.pages.size).coerceIn(0, state.pages.size)
-    val pages = state.pages.toMutableList().apply { add(idx, target.copy(removedFrom = null, removedAt = null)) }
-    val mapping = state.pages.indices.associateWith { if (it >= idx) it + 1 else it }
+    val batch = state.deletedPages.filter { it.id in ids }
+    if (batch.isEmpty() || batch.size != ids.size || state.pages.any { it.id in ids }) return
+    val pages = com.mynote.app.data.restoreBatch(state.pages, batch)
+    val positions = pages.mapIndexed { index, page -> page.id to index }.toMap()
+    val mapping = state.pages.indices.associateWith { positions[state.pages[it].id] }
     _uiState.update { cur ->
       remapPageIndicesInState(cur, mapping).copy(
-        pages = pages, deletedPages = cur.deletedPages.filterNot { it.id == pageId },
-        statusMessage = "${idx + 1}ページ目に復元しました",
+        pages = pages, deletedPages = cur.deletedPages.filterNot { it.id in ids },
+        statusMessage = "${batch.size}ページを復元しました",
       )
     }
     persistDocument()
-    selectPage(idx, forceReload = true)
+    selectPage(pages.indexOfFirst { it.id in ids }, forceReload = true)
   }
 
   fun duplicatePages(ids: Set<String>) {
@@ -5097,7 +5135,7 @@ class EditorViewModel(
       _uiState.update {
         it.copy(
           audioClips = it.audioClips + clip,
-          statusMessage = "録音を保存しました（Audio-to-Ink 複数ページ同期対応）",
+          statusMessage = "録音を「${state.meta?.title.orEmpty()}」の${clip.pageIndex + 1}ページに保存しました",
         )
       }
       val recMins = (finished.durationMs / 60_000L).toInt().coerceAtLeast(1)
@@ -5151,7 +5189,7 @@ class EditorViewModel(
   fun importAudioFile(context: Context, uri: Uri) {
     val state = _uiState.value
     viewModelScope.launch {
-      val origName = resolveUriFileName(context, uri)
+      val origName = withContext(Dispatchers.IO) { runCatching { resolveUriFileName(context, uri) }.getOrDefault("音声") }
       val ext = origName.substringAfterLast('.', "m4a").lowercase(Locale.ROOT)
       val targetName = "imp_${System.currentTimeMillis()}.$ext"
       val targetFile = repository.getAudioFile(notebookId, targetName)
@@ -5186,7 +5224,7 @@ class EditorViewModel(
       _uiState.update {
         it.copy(
           audioClips = it.audioClips + clip,
-          statusMessage = "外部音声「${clip.title}」を取り込みました",
+          statusMessage = "${clip.pageIndex + 1}ページに「${clip.title}」を追加（${durationMs / 1000}秒）",
         )
       }
       persistDocument()
@@ -5937,13 +5975,7 @@ class EditorViewModel(
     options: PdfExportOptions,
     onDone: (Boolean) -> Unit,
   ) {
-    val doc = snapshotCurrentDocument()?.let { all ->
-      if (options.pageSelection.isEmpty()) all else {
-        val chosen = all.pages.filter { it.id in options.pageSelection }
-        if (chosen.size != options.pageSelection.size) null else
-          all.copy(pages = chosen, meta = all.meta.copy(pageIds = chosen.map { it.id }))
-      }
-    } ?: run {
+    val doc = snapshotCurrentDocument()?.forExport(options.pageSelection) ?: run {
       outputStream.close()
       _uiState.update { it.copy(statusMessage = "PDFの書き出しに失敗しました") }
       onDone(false)
@@ -5987,7 +6019,7 @@ class EditorViewModel(
     options: PdfExportOptions,
     onDone: (Boolean) -> Unit,
   ) {
-    val doc = snapshotCurrentDocument() ?: run {
+    val doc = snapshotCurrentDocument()?.forExport(options.pageSelection) ?: run {
       onDone(false)
       return
     }
@@ -9176,7 +9208,7 @@ class EditorViewModel(
       val startMs = allStrokes.first().timestampMs
       val endMs = allStrokes.last().timestampMs
       val totalSteps = 36
-      _uiState.update { it.copy(inkReplayActive = true, inkReplayCutoffMs = startMs) }
+      _uiState.update { it.copy(inkReplayActive = true, replayProgress = 0, inkReplayCutoffMs = startMs) }
       for (step in 0..totalSteps) {
         val t = step.toFloat() / totalSteps
         val cutoff = if (endMs > startMs) {
@@ -9185,7 +9217,7 @@ class EditorViewModel(
           val idx = (allStrokes.lastIndex * t).toInt().coerceIn(0, allStrokes.lastIndex)
           allStrokes[idx].timestampMs
         }
-        _uiState.update { it.copy(inkReplayCutoffMs = cutoff) }
+        _uiState.update { it.copy(inkReplayCutoffMs = cutoff, replayProgress = step * 100 / totalSteps) }
         delay(140L)
       }
       _uiState.update { it.copy(inkReplayActive = false, inkReplayCutoffMs = null, statusMessage = "インク再生が完了しました") }
@@ -9349,13 +9381,13 @@ class EditorViewModel(
     reportStatus("本日の予定 (${events.size}件) をページへ挿入しました")
   }
 
-  fun pushTaskToCalendar(context: Context, calendarId: Long, title: String) {
+  fun pushTaskToCalendar(context: Context, calendarId: Long, title: String, start: Long, minutes: Int) {
     viewModelScope.launch {
       DeviceCalendarSyncManager.insertEventToCalendar(
         context = context,
         calendarId = calendarId,
         title = title,
-        startMillis = System.currentTimeMillis() + 3_600_000L,
+        startMillis = start, durationMinutes = minutes,
       ).onSuccess {
         refreshCalendarEvents(context)
         reportStatus("カレンダーに予定を登録しました")

@@ -1,4 +1,5 @@
 package com.mynote.app.ui.editor
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -197,7 +198,7 @@ internal fun PenOrganizer(box: List<PenSlot>, initial: List<String>, wasLocal: B
       Text(if (local) "ペンの種類・色・太さをこのノートだけに保存します。"
         else if (wasLocal) "完了すると専用のペン設定を解除し、共通のペンに戻ります。"
         else "色や太さの変更は共通のペンを使う他のノートにも反映されます。", style = MaterialTheme.typography.bodySmall)
-      Text("上のペンを左右にドラッグして並べ替えます。最大8本まで選べます。", style = MaterialTheme.typography.bodySmall)
+      Text("${ids.size} / 8本　長押しして左右に移動。1本以上残してください。", style = MaterialTheme.typography.bodySmall)
       Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
         ids.forEachIndexed { i, id ->
           val slot = box.firstOrNull { it.id == id } ?: return@forEachIndexed
@@ -210,7 +211,7 @@ internal fun PenOrganizer(box: List<PenSlot>, initial: List<String>, wasLocal: B
                 if (i < ids.lastIndex) add(CustomAccessibilityAction("右へ") { ids = reordered(ids,i,i+1); true })
               }
             }.pointerInput(ids, i) {
-              detectDragGestures(onDragStart = { dragging = i }, onDragEnd = {
+              detectDragGesturesAfterLongPress(onDragStart = { dragging = i }, onDragEnd = {
                 ids = reordered(ids, i, (i + (shift / pitch).roundToInt()).coerceIn(ids.indices))
                 dragging = -1; shift = 0f
               }, onDragCancel = { dragging = -1; shift = 0f }) { change, delta -> change.consume(); shift += delta.x }
@@ -246,3 +247,6 @@ internal fun PenKeyPreview(slot: PenSlot) {
     ToolGlyph(penName(slot.toolType), ink, slot.sizeDp)
   }
 }
+
+// 8dp outside, 4dp inside, 48dp per target and 1dp between targets.
+internal fun toolbarSlots(widthDp: Int): Int = ((widthDp - 11) / 49).coerceAtLeast(1)

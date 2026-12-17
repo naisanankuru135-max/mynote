@@ -234,7 +234,7 @@ fun WikipediaSidebarPanel(
         ) {
           Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(15.dp))
           Spacer(Modifier.width(4.dp))
-          Text("要点を貼付", style = MaterialTheme.typography.labelSmall)
+          Text("出典付きで貼付", style = MaterialTheme.typography.labelSmall)
         }
         OutlinedButton(
           onClick = {
@@ -251,7 +251,7 @@ fun WikipediaSidebarPanel(
             }
           },
         ) {
-          Text("選択文を抜粋", style = MaterialTheme.typography.labelSmall)
+          Text("選択文を引用", style = MaterialTheme.typography.labelSmall)
         }
         if (!reading && summary?.thumbnailUrl != null) {
           OutlinedButton(

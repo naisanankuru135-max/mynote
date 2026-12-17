@@ -67,6 +67,30 @@ object InfiniteCanvasTilingExporter {
     return if (out.isNotEmpty()) out else listOf(TilePageSpec(0, 0, 1, Rect(0f, 0f, w, h)))
   }
 
+  internal suspend fun pageTiles(
+    repository: NotebookRepository, notebookId: String, page: PageMeta,
+    objects: PageObjects, effectiveTile: InfiniteTileSize,
+  ): List<TilePageSpec> {
+    val bounds = mutableListOf<Rect>()
+
+    page.layers.filter { it.isVisible }.forEach { layer ->
+      repository.loadLayerStrokes(notebookId, page.id, layer.id).forEach { ts ->
+        ts.stroke.shape.computeBoundingBox()?.let { b ->
+          bounds += Rect(min(b.xMin, b.xMax), min(b.yMin, b.yMax), max(b.xMin, b.xMax), max(b.yMin, b.yMax))
+        }
+      }
+    }
+    objects.shapes.forEach { s ->
+      bounds += Rect(min(s.x1, s.x2), min(s.y1, s.y2), max(s.x1, s.x2), max(s.y1, s.y2))
+    }
+    objects.textBoxes.forEach { t -> bounds += Rect(t.x, t.y, t.x + t.widthDp, t.y + 80f) }
+    objects.images.forEach { img -> bounds += Rect(img.x, img.y, img.x + img.widthDp, img.y + img.heightDp) }
+    objects.stickyNotes.forEach { sn -> bounds += Rect(sn.x, sn.y, sn.x + sn.widthDp, sn.y + 120f) }
+    objects.tapes.forEach { tp -> bounds += Rect(tp.x, tp.y, tp.x + tp.widthDp, tp.y + tp.heightDp) }
+
+    return computeNonEmptyTiles(bounds, effectiveTile)
+  }
+
   /**
    * Exports all tiles across [document] pages into a multi-page PDF ready for print or external viewers.
    */
@@ -88,24 +112,7 @@ object InfiniteCanvasTilingExporter {
     try {
       document.pages.forEach { page ->
         val objects = repository.loadPageObjects(notebookId, page.id)
-        val bounds = mutableListOf<Rect>()
-
-        page.layers.filter { it.isVisible }.forEach { layer ->
-          repository.loadLayerStrokes(notebookId, page.id, layer.id).forEach { ts ->
-            ts.stroke.shape.computeBoundingBox()?.let { b ->
-              bounds += Rect(min(b.xMin, b.xMax), min(b.yMin, b.yMax), max(b.xMin, b.xMax), max(b.yMin, b.yMax))
-            }
-          }
-        }
-        objects.shapes.forEach { s ->
-          bounds += Rect(min(s.x1, s.x2), min(s.y1, s.y2), max(s.x1, s.x2), max(s.y1, s.y2))
-        }
-        objects.textBoxes.forEach { t -> bounds += Rect(t.x, t.y, t.x + t.widthDp, t.y + 80f) }
-        objects.images.forEach { img -> bounds += Rect(img.x, img.y, img.x + img.widthDp, img.y + img.heightDp) }
-        objects.stickyNotes.forEach { sn -> bounds += Rect(sn.x, sn.y, sn.x + sn.widthDp, sn.y + 120f) }
-        objects.tapes.forEach { tp -> bounds += Rect(tp.x, tp.y, tp.x + tp.widthDp, tp.y + tp.heightDp) }
-
-        val tiles = computeNonEmptyTiles(bounds, effectiveTile)
+        val tiles = pageTiles(repository, notebookId, page, objects, effectiveTile)
         tiles.forEach { tile ->
           val pageInfo = PdfDocument.PageInfo.Builder(tileW, tileH, totalPagesWritten + 1).create()
           val pdfPage = pdfDoc.startPage(pageInfo)
@@ -120,7 +127,7 @@ object InfiniteCanvasTilingExporter {
             meta = document.meta,
             page = page,
             scalePxPerDp = 1f,
-            options = PdfExportOptions(includeBackground = false, includeTemplateLines = false, includeTapes = true),
+            options = PdfExportOptions(includeBackground = false, includeTemplateLines = false, includeTapes = true, coverRevealedTapes = true),
             allowSaveLayer = true,
             context = context,
             preloadedObjects = objects,

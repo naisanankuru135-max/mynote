@@ -112,6 +112,45 @@ object SnapshotHistoryManager {
 
   private fun safePart(id: String) = id.isNotBlank() && id != "." && id != ".." && '/' !in id && '\\' !in id
 
+  /** Compare persisted bytes in small chunks, never deserialize ink just to show a diff. */
+  internal suspend fun comparePages(notebook: File, id: String, current: List<PageMeta>): String = withContext(Dispatchers.IO) {
+    try {
+      require(safePart(id))
+      val dir = File(snapshotsDir(notebook), id)
+      val saved = json.decodeFromString<NotebookDocument>(File(dir, "document.json").readText())
+      val old = saved.pages.associateBy { it.id }
+      val live = current.mapTo(hashSetOf()) { it.id }
+      fun parts(folder: File) = listOf(folder, File(folder, "layers")).flatMap { base ->
+        base.listFiles().orEmpty().filter { it.isFile && it.extension in listOf("json", "strokes") }
+      }.associateBy { it.relativeTo(folder).invariantSeparatorsPath }
+      fun identical(a: File, b: File): Boolean {
+        if (a.length() != b.length()) return false
+        a.inputStream().buffered().use { left -> b.inputStream().buffered().use { right ->
+          val x = ByteArray(8192)
+          val y = ByteArray(8192)
+          while (true) {
+            val n = left.read(x)
+            if (n != right.read(y)) return false
+            if (n == -1) return true
+            if (!x.contentEquals(y)) return false
+          }
+        } }
+      }
+      val changed = mutableListOf<Int>()
+      for ((index, page) in current.withIndex()) {
+        kotlinx.coroutines.yield()
+        require(safePart(page.id))
+        val before = parts(File(dir, "pages/${page.id}"))
+        val after = parts(File(notebook, "pages/${page.id}"))
+        if (page != old[page.id] || saved.pages.getOrNull(index)?.id != page.id ||
+          before.keys != after.keys || before.any { (name, file) -> !identical(file, after.getValue(name)) }) changed.add(index + 1)
+      }
+      "保存済みのページ・筆跡・配置の差分　" + (if (changed.isEmpty()) "なし" else changed.joinToString(limit = 10)) +
+        "　復元で戻るページ ${old.keys.count { it !in live }}枚"
+    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+    catch (_: Exception) { "差分を確認できませんでした。現在の状態を保存してから復元してください。" }
+  }
+
   suspend fun restoreSnapshotInPlace(
     notebookDir: File,
     snapshotId: String,

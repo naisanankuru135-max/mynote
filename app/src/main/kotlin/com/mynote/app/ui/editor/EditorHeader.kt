@@ -112,21 +112,22 @@ internal fun EditorTopBar(
         .semantics { contentDescription = "保存中" })
       val paged = mode == NotebookMode.PAGED
       val drawing = mode != NotebookMode.DOCUMENT
-      val room = maxWidth - (if (isRecording) 48.dp else 0.dp)
+      val headerWidth = maxWidth
+      val room = headerWidth - (if (isRecording) 48.dp else 0.dp)
       Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         HintButton("戻る", onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "戻る") }
         Box(Modifier.weight(1f)) {
           if (simple && paged && onOpenTabs != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
               TextButton(onClick = onOpenTabs, modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp)) {
+                Icon(Icons.Default.Tab, "ノート切替", Modifier.size(18.dp))
                 Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(" ▾")
               }
               TextButton(onClick = { if (onJump == null) pages = true else jumpOpen = true }, contentPadding = PaddingValues(horizontal = 3.dp)) {
                 Text(if (showPageNumberHud) display.pageLabel(pageIndex, pageCount) else "ページ ▾",
                   maxLines = 1, style = MaterialTheme.typography.labelMedium)
               }
-              if (onJump != null) HintButton("ページ操作", { pages = true }) { Icon(Icons.Default.ExpandMore, "ページ操作") }
+              if (onJump != null) HintButton("ページ操作", { pages = true }) { Icon(Icons.Default.GridView, "ページ操作") }
             }
           } else Surface(onClick = { if (paged) pages = true else if (onOpenTabs != null) onOpenTabs() else onOpenMoreMenu() },
             shape = RoundedCornerShape(12.dp), color = androidx.compose.ui.graphics.Color.Transparent) {
@@ -146,18 +147,20 @@ internal fun EditorTopBar(
               DropdownMenuItem(text = { Text(label) }, enabled = enabled, onClick = { pages = false; run() })
             }
             if (onLayout != null) item("ページ表示　${layout.displayName}") { choosingLayout = true }
-            if (onOpenTabs != null) item("ノートの切り替え・比較", run = onOpenTabs)
+            if (!simple && onOpenTabs != null) item("ノートの切り替え・比較", run = onOpenTabs)
             item("ページ一覧・並び替え", run = onOpenPageOverview)
             item("次にページを追加", run = onAddPage)
             item("前のページ", pageIndex > 0, onPrevPage)
             item("次のページ", pageIndex + display.pageStep < pageCount, onNextPage)
             HorizontalDivider()
             if (simple) {
+              Text("ノート全体", Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.labelSmall)
               item("閲覧モード", run = onEnterReadingMode)
               item("ノート内検索", run = onSearch)
               item("書き出し", run = onOpenExport)
               item("集中モード", run = onFocus)
             }
+            HorizontalDivider()
             item("このページの前に挿入", run = onInsertPageBefore)
             item("方眼ページを挿入", run = onInsertPageGrid)
             item("2ページを並べて比較", run = onToggleFoldCompare)
@@ -181,14 +184,14 @@ internal fun EditorTopBar(
         if (isRecording) {
           HintButton("録音を停止", onClick = onStopRecord) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-              Icon(Icons.Default.Stop, "録音を停止", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+              Icon(Icons.Default.Stop, "録音を停止", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
               Text("%d:%02d".format(elapsedMs / 60000, elapsedMs / 1000 % 60), style = MaterialTheme.typography.labelSmall, maxLines = 1)
             }
           }
         }
         if (drawing && room >= 200.dp) {
           HintButton("元に戻す　$undoHint", onClick = onUndo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "元に戻す") }
-          if (room >= (if (simple) 324.dp else 258.dp)) {
+          if ((simple && headerWidth >= 300.dp) || (!simple && room >= 258.dp)) {
             HintButton("やり直し　$redoHint", onClick = onRedo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "やり直し") }
           }
         }

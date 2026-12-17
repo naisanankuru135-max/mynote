@@ -249,6 +249,7 @@ fun AnnotationsSidebarPanel(
               ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                   Text("${index + 1}ページ　${notes.size}件", style = MaterialTheme.typography.labelLarge)
+                  Text(if (locate == null) "ページを開く ›" else "見出しでページを開く・注釈で該当位置へ", style = MaterialTheme.typography.labelSmall)
                   notes.forEach { row ->
                     Row(modifier = if (locate == null) Modifier else Modifier.fillMaxWidth().clickable {
                       locate(index, row.y)

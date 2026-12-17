@@ -161,7 +161,7 @@ fun CustomBrushStudioDialog(
           FilterChip(!before, { before = false }, { Text("変更後") })
           TextButton({ path.clear() }) { Text("見本に戻す") }
         }
-        Text("下の枠で試し書き", style = MaterialTheme.typography.labelSmall)
+        Text("選択したブラシを試す（変更前と変更後で同じ線を比較）", style = MaterialTheme.typography.labelSmall)
         Surface(
           shape = RoundedCornerShape(10.dp),
           color = Color(0xFFFDFCFB),
@@ -357,7 +357,7 @@ fun CadScaleCalibrationDialog(
           text = if (lastDrawnSpanDp != null) {
             "最後に描いた線分長 (${String.format("%.1f", lastDrawnSpanDp)} dp) を以下の実寸として逆算します:"
           } else {
-            "写真図面の基準線上に直線/線分を1本引いてから実行すると自動較正します（未描画時は 200 dp を基準計算）。"
+            "未校正　下の値は仮の200 dpです。図面に長さが分かる線を1本引くと実寸に合わせられます。"
           },
           style = MaterialTheme.typography.bodySmall,
         )
@@ -387,7 +387,7 @@ fun CadScaleCalibrationDialog(
               ).copy(enabled = enabled, showDynamicDimensions = showDim)
               onApplyScale(cal)
             },
-          ) { Text("逆算適用") }
+          ) { Text(if (lastDrawnSpanDp == null) "仮の200 dpで適用" else "線分で校正") }
         }
       }
     },
@@ -444,6 +444,7 @@ fun StemSolverDialog(
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         var exampleQuery by remember { mutableStateOf("") }
+        if (exampleQuery.isNotBlank()) TextButton({ exampleQuery = "" }) { Text("例をすべて表示") }
         OutlinedTextField(exampleQuery, { exampleQuery = it }, label = { Text("例を検索　数式・化学・単位") }, singleLine = true)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
           listOf(
@@ -509,6 +510,7 @@ fun StemSolverDialog(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InfiniteTilingAndAnkiDialog(
+  countItems: (suspend (Boolean, InfiniteTileSize) -> Int)? = null,
   currentTileGuide: InfiniteTileSize,
   onSelectTileGuide: (InfiniteTileSize) -> Unit,
   onExportTiledPdf: (InfiniteTileSize) -> Unit,
@@ -517,13 +519,29 @@ fun InfiniteTilingAndAnkiDialog(
 ) {
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("A4タイルPDF分割 ＆ Anki (.apkg) 書出し") },
+    title = { Text("分割印刷・暗記カード") },
     text = {
       Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         var cards by remember { mutableStateOf(false) }
         Row {
           FilterChip(!cards, { cards = false }, { Text("分割印刷") })
           FilterChip(cards, { cards = true }, { Text("暗記カード") })
+        }
+        if (countItems != null) androidx.compose.runtime.key(cards, currentTileGuide) {
+          var requested by remember { mutableStateOf(false) }
+          if (!requested) TextButton({ requested = true }) { Text(if (cards) "カード数を確認" else "印刷枚数を確認") }
+          else {
+            val count by androidx.compose.runtime.produceState<Int?>(null) {
+              try { value = countItems(cards, currentTileGuide) }
+              catch (e: kotlinx.coroutines.CancellationException) { throw e }
+              catch (_: Exception) { value = -1 }
+            }
+            Text(when (count) {
+              null -> "確認中…"
+              -1 -> "件数を取得できませんでした"
+              else -> if (cards) "暗記カード $count 件" else "保存済みの内容で約 $count 枚"
+            })
+          }
         }
         if (!cards) {
         Text("無限キャンバス上に印刷・PDF分割用の用紙境界ガイドを表示し、空白タイルを除いて複数ページPDFへ自動分割できます。", style = MaterialTheme.typography.bodySmall)
@@ -575,7 +593,7 @@ fun CollabAndMirrorDialog(
   @Suppress("DEPRECATION")
   val clipboard = LocalClipboardManager.current
   var sharePassword by remember { mutableStateOf("") }
-  var allowGuestEdit by remember { mutableStateOf(true) }
+  var allowGuestEdit by remember { mutableStateOf(false) }
   var newCommentText by remember { mutableStateOf("") }
 
   AlertDialog(
@@ -630,6 +648,7 @@ fun CollabAndMirrorDialog(
           Checkbox(checked = allowGuestEdit, onCheckedChange = { allowGuestEdit = it })
           Text("ゲストによるライブ書き込み・コメントを許可", style = MaterialTheme.typography.bodySmall)
         }
+        Text(if (allowGuestEdit) "このノートを共有　ゲストは編集できます" else "このノートを共有　閲覧のみ")
         Button(onClick = { onCreateShareLink(sharePassword, allowGuestEdit) }, modifier = Modifier.fillMaxWidth()) {
           Text("共有リンクを発行（サーバー起動込）")
         }

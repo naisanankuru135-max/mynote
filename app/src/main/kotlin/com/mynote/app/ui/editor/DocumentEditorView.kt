@@ -1,4 +1,5 @@
 package com.mynote.app.ui.editor
+import androidx.compose.material.icons.filled.MoreVert
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -332,14 +333,15 @@ private fun DocumentBlockRow(
           }
         }
         IconButton(onClick = { menu = "add" }) { Icon(Icons.Default.Add, "下に追加") }
-        IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(48.dp)) {
-          Icon(Icons.Default.ArrowUpward, contentDescription = "上へ", modifier = Modifier.size(16.dp))
-        }
-        IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(48.dp)) {
-          Icon(Icons.Default.ArrowDownward, contentDescription = "下へ", modifier = Modifier.size(16.dp))
-        }
-        IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
-          Icon(Icons.Default.Delete, contentDescription = "削除", modifier = Modifier.size(16.dp))
+        Box {
+          var actions by remember(block.id) { mutableStateOf(false) }
+          IconButton(onClick = { actions = true }) { Icon(Icons.Default.MoreVert, "段落を移動・削除") }
+          androidx.compose.material3.DropdownMenu(expanded = actions, onDismissRequest = { actions = false }) {
+            listOf(Triple("上へ", canMoveUp, onMoveUp), Triple("下へ", canMoveDown, onMoveDown),
+              Triple("削除", true, onDelete)).forEach { (name, enabled, run) ->
+              androidx.compose.material3.DropdownMenuItem(text = { Text(name) }, enabled = enabled, onClick = { actions = false; run() })
+            }
+          }
         }
       }
 

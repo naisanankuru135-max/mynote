@@ -90,6 +90,47 @@ class PageDisplayTest {
     rule.onNodeWithText("3–4 / 5  ▾").assertIsDisplayed()
   }
 
+  @Test fun allSevenTargetsFitWithoutScrollingAndEraserKeepsTheMenuStill() {
+    val tool = androidx.compose.runtime.mutableStateOf(EditorTool.PEN)
+    val pens = penRail(defaultPenBox(), emptyList())
+    assertEquals(4, pens.size)
+    rule.setContent { MyNoteTheme {
+      EditorToolBar(activeTool = tool.value, hasPdf = false, activeLayerLocked = false,
+        showLabels = true, compact = true, simple = true, availableWidth = 358,
+        pens = pens, pickedId = pens.first().id, favorites = listOf("LASSO","SHAPE"),
+        onSelectTool = { tool.value = it })
+    } }
+    val menu = rule.onNodeWithContentDescription("道具と挿入")
+    val start = menu.fetchSemanticsNode().boundsInRoot
+    val lasso = rule.onNodeWithContentDescription("なげなわ")
+    lasso.assertIsDisplayed()
+    assertTrue(lasso.fetchSemanticsNode().boundsInRoot.width >= 48f)
+    val eraser = rule.onNodeWithContentDescription("消去")
+    eraser.performClick()
+    assertEquals(start, menu.fetchSemanticsNode().boundsInRoot)
+    eraser.performClick()
+    rule.onNodeWithText("消す幅", substring = true).assertIsDisplayed()
+  }
+
+  @Test fun selectedPdfDoesNotOfferUnscopedOutputs() {
+    var saved: PdfExportOptions? = null
+    val selection = setOf("p2", "p4")
+    rule.setContent { MyNoteTheme {
+      ExportSheet(selection = selection, scopeLabel = "選択2枚", onDismiss = {},
+        onExportPdf = { saved = it }, onExportPng = { _, _ -> }, onExportMarkdown = {},
+        onExportBackup = {}, onSharePdfToDrive = {}, onShareBackupToDrive = {})
+    } }
+    rule.onNodeWithText("PNG").assertDoesNotExist()
+    rule.onNodeWithText("編集用PDF").assertDoesNotExist()
+    // Robolectric doesn't route the simulated tap into the separate sheet window reliably.
+    // AnnotationTouchTest.saveSelectedPagesWithPhysicalTap exercises the touch path on Android.
+    rule.onNodeWithText("PDFを保存（選択2枚）").assertIsDisplayed().assertIsEnabled()
+      .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+    rule.waitForIdle()
+    assertEquals(selection, saved?.pageSelection)
+    assertTrue(saved!!.includeTapes && saved!!.coverRevealedTapes)
+  }
+
   @Test fun compactWritingToolsKeepExtrasReachable() {
     var options = false
     var marker = false

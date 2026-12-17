@@ -91,7 +91,9 @@ fun FunctionGraphPlotterDialog(
     title = { Text("📈 2D 関数グラフ作図 (y = f(x))", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
-        Text("複数グラフはセミコロン ( ; ) で区切れます。例: x^2 - 2; sin(x) * 3", style = MaterialTheme.typography.bodySmall)
+        Text("1行に1つ、最大5つの式を描けます。セミコロン区切りにも対応します。")
+        TextButton(enabled = exprInput.isNotBlank() && exprInput.count { it == ';' || it == '\n' } < 4,
+          onClick = { exprInput += "\n" }) { Text("＋ 式の行を追加") }
         OutlinedTextField(
           value = exprInput,
           onValueChange = { exprInput = it; previewError = null },
@@ -100,7 +102,7 @@ fun FunctionGraphPlotterDialog(
         )
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
           listOf("x^2", "sin(x)", "cos(x)", "2*x + 1", "sqrt(x)", "exp(-x^2)").forEach { preset ->
-            FilterChip(selected = false, onClick = { exprInput = preset }, label = { Text(preset) })
+            FilterChip(selected = false, onClick = { exprInput = if (exprInput.endsWith("\n")) exprInput + preset else preset }, label = { Text(preset) })
           }
         }
         OutlinedTextField(
@@ -114,7 +116,7 @@ fun FunctionGraphPlotterDialog(
           value = null
           kotlinx.coroutines.delay(320)
           val range = xRangeText.split("..").mapNotNull { it.trim().toDoubleOrNull() }
-          val expressions = exprInput.split(";").map { it.trim() }.filter { it.isNotBlank() }
+          val expressions = exprInput.split(';', '\n').map { it.trim() }.filter { it.isNotBlank() }
           if (exprInput.length <= 200 && expressions.size in 1..5 && range.size == 2 &&
             range[0] < range[1] && (range[1] - range[0]).isFinite()) {
             value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
@@ -129,7 +131,7 @@ fun FunctionGraphPlotterDialog(
     },
     confirmButton = {
       Button(onClick = {
-        val eqs = exprInput.split(";").map { it.trim() }.filter { it.isNotEmpty() }
+        val eqs = exprInput.split(';', '\n').map { it.trim() }.filter { it.isNotEmpty() }
         if (eqs.isEmpty()) {
           previewError = "数式を入力してください"
           return@Button
@@ -177,6 +179,12 @@ fun PdfFormAndSignatureDialog(
     title = { Text("✍ PDFフォーム入力 ＆ 電子署名", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+        var signing by remember { mutableStateOf(formFields.isEmpty()) }
+        Row {
+          TextButton({ signing = false }) { Text("フォーム ${formFields.size}件") }
+          TextButton({ signing = true }) { Text("署名") }
+        }
+        if (signing) {
         Text("サインは現在のページに貼り付けます。書き込みを含む別ファイルは「書き出し」から保存します。", style = MaterialTheme.typography.bodySmall)
         Text("① 保存済み透過サインスタンプ（1タップ貼付）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         if (savedSignatures.isEmpty()) {
@@ -236,8 +244,8 @@ fun PdfFormAndSignatureDialog(
           ) { Text("登録") }
         }
 
-        HorizontalDivider()
-        Text("② PDF フォーム欄 (${formFields.size}項目)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        } else {
+        Text("PDF フォーム欄 (${formFields.size}項目)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         if (formFields.isEmpty()) {
           Text("このページには編集可能な AcroForm 項目がありません（通常ページまたは平坦化済みPDF）。", style = MaterialTheme.typography.bodySmall)
         } else {
@@ -264,6 +272,7 @@ fun PdfFormAndSignatureDialog(
           Button(onClick = { onSaveFormValues(fieldDrafts.toMap()); onDismiss() }, modifier = Modifier.fillMaxWidth()) {
             Text("PDFフォーム内容を書き込み保存")
           }
+          }
         }
       }
     },
@@ -276,6 +285,8 @@ fun PdfFormAndSignatureDialog(
  */
 @Composable
 fun VersionHistoryDialog(
+  liveCount: Int = 0,
+  differences: (suspend (String) -> String)? = null,
   snapshots: List<NotebookSnapshotMeta>,
   onCreateManualSnapshot: () -> Unit,
   versionImage: (suspend (String) -> android.graphics.Bitmap?)? = null,
@@ -290,6 +301,13 @@ fun VersionHistoryDialog(
     AlertDialog(onDismissRequest = { pending = null },
       title = { Text(if (restore) "この時点に戻しますか？" else "この保存履歴を削除しますか？") },
       text = { Column {
+        if (liveCount > 0) Text("現在 $liveCount ページ → 保存時 ${snap.pageCount}ページ")
+        if (restore && differences != null) {
+          val changes by androidx.compose.runtime.produceState("ページを比較中…", snap.id) {
+            value = differences(snap.id)
+          }
+          Text(changes, style = MaterialTheme.typography.bodySmall)
+        }
         if (versionImage != null) {
           val image by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null, snap.id) { value = versionImage(snap.id) }
           image?.let { androidx.compose.foundation.Image(it.asImageBitmap(), "保存時の先頭ページ", Modifier.fillMaxWidth().height(110.dp)) }
@@ -353,7 +371,7 @@ fun AskNotesAndLatexDialog(
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("🔎 Ask Your Notes ＆ 数式 LaTeX コピー", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
+    title = { Text("ノートに質問・数式のコピー", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
         var math by remember { mutableStateOf(false) }
@@ -362,7 +380,7 @@ fun AskNotesAndLatexDialog(
           FilterChip(math, { math = true }, label = { Text("数式をコピー") })
         }
         if (!math) {
-        Text("① 全ノート横断 AI 質問（根拠ノート＆ページへ 1 タップジャンプ）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        Text("AIに質問して出典へ移動。文字で探す場合はホームの検索へ", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         OutlinedTextField(
           value = question,
           onValueChange = { question = it },
@@ -446,6 +464,10 @@ fun InternalLinkPickerDialog(
         val total = if (targetNbId == null) currentPageCount else selected?.pageIds?.size ?: 0
         val number = pageNumText.trim().toIntOrNull()
         Text("リンク先　" + (selected?.title ?: "このノート"))
+        Row {
+          TextButton(enabled = (number ?: 0) > 1, onClick = { pageNumText = ((number ?: 1) - 1).toString() }) { Text("前へ") }
+          TextButton(enabled = (number ?: 0) < total, onClick = { pageNumText = ((number ?: 0) + 1).toString() }) { Text("次へ") }
+        }
         if (available.isNotEmpty()) {
           OutlinedTextField(query, { query = it }, label = { Text("別のノートを検索") }, singleLine = true)
           if (matches.isEmpty()) Text("一致するノートがありません")
@@ -512,10 +534,15 @@ fun CalendarSyncDialog(
   onRequestPermission: () -> Unit,
   onRefreshEvents: () -> Unit,
   onInsertAgendaIntoPage: (List<CalendarAgendaEvent>) -> Unit,
-  onPushTaskToCalendar: (calendarId: Long, title: String) -> Unit,
+  onPushTaskToCalendar: (Long, String, Long, Int) -> Unit,
   onDismiss: () -> Unit,
 ) {
   var selectedCalId by remember(calendars) { mutableStateOf(calendars.firstOrNull()?.id ?: 0L) }
+  val format = remember { java.time.format.DateTimeFormatter.ofPattern("uuuu/MM/dd HH:mm").withResolverStyle(java.time.format.ResolverStyle.STRICT) }
+  var date by remember { mutableStateOf(java.time.LocalDateTime.now().plusHours(1).format(format)) }
+  var duration by remember { mutableStateOf("60") }
+  val start = runCatching { java.time.LocalDateTime.parse(date, format).atZone(java.time.ZoneId.systemDefault()) }.getOrNull()
+  val minutes = duration.toIntOrNull()?.takeIf { it in 1..1440 }
   var taskTitle by remember { mutableStateOf("") }
 
   LaunchedEffect(hasPermission) {
@@ -556,14 +583,15 @@ fun CalendarSyncDialog(
           Text("ノートのタスクをカレンダー予定へ登録", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
           OutlinedTextField(value = taskTitle, onValueChange = { taskTitle = it }, label = { Text("予定/締切タイトル") }, singleLine = true, modifier = Modifier.fillMaxWidth())
           calendars.firstOrNull { it.id == selectedCalId }?.let { calendar ->
-            val time = java.time.LocalDateTime.now().plusHours(1).format(java.time.format.DateTimeFormatter.ofPattern("M/d HH:mm"))
-            Text("予定の登録先　${calendar.displayName}　$time 頃", style = MaterialTheme.typography.bodySmall)
+            OutlinedTextField(date, { date = it }, label = { Text("開始　年/月/日 時:分") }, singleLine = true, isError = start == null)
+            OutlinedTextField(duration, { duration = it }, label = { Text("長さ（1〜1440分）") }, singleLine = true, isError = minutes == null)
+            if (start != null && minutes != null) Text("${calendar.displayName}　終了 ${start.plusMinutes(minutes.toLong()).format(format)}")
           }
           FilledTonalButton(
-            enabled = selectedCalId > 0L && taskTitle.isNotBlank(),
-            onClick = { onPushTaskToCalendar(selectedCalId, taskTitle); taskTitle = "" },
+            enabled = selectedCalId > 0L && taskTitle.isNotBlank() && minutes != null && start != null,
+            onClick = { onPushTaskToCalendar(selectedCalId, taskTitle, start!!.toInstant().toEpochMilli(), minutes!!); taskTitle = "" },
             modifier = Modifier.fillMaxWidth(),
-          ) { Text("1時間後にカレンダー登録") }
+          ) { Text("この時間で登録") }
         }
       }
     },
@@ -577,6 +605,7 @@ fun CalendarSyncDialog(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProExportAndAiStudioDialog(
+  formatsFirst: Boolean = false,
   isAiBusy: Boolean,
   onSketchToImage: (prompt: String) -> Unit,
   onGenerateEditableDiagram: (topic: String) -> Unit,
@@ -596,7 +625,13 @@ fun ProExportAndAiStudioDialog(
     title = { Text("✨ AI 作図スタジオ ＆ 専門形式書出し", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
-        Text("① AI 手書き・イラスト清書・編集可能図解 (G-30 / G-31 / G-34)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        var formats by remember { mutableStateOf(formatsFirst) }
+        Row {
+          TextButton({ formats = false }) { Text("AI作図") }
+          TextButton({ formats = true }) { Text("ファイル形式") }
+        }
+        if (!formats) {
+        Text("手書き・イラスト清書・編集可能図解", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         OutlinedTextField(
           value = prompt,
           onValueChange = { prompt = it },
@@ -610,14 +645,15 @@ fun ProExportAndAiStudioDialog(
           FilledTonalButton(enabled = !isAiBusy, onClick = { onInsertAiHandwritingSummary(); onDismiss() }) { Text("✍ 手書き風AI要約挿入") }
           OutlinedButton(enabled = !isAiBusy, onClick = { onGenerateAiCoverArt(); onDismiss() }) { Text("📕 内容連動AI表紙生成") }
         }
-        HorizontalDivider()
-        Text("② Office ＆ プロ CAD/デザイン形式書出し (G-37 / G-43)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        } else {
+        Text("Office・CAD・デザイン形式の書き出し", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
           FilledTonalButton(onClick = { onExportDocx(); onDismiss() }) { Text("Word (.docx)") }
           FilledTonalButton(onClick = { onExportPptx(); onDismiss() }) { Text("PowerPoint (.pptx)") }
           OutlinedButton(onClick = { onExportDxf(); onDismiss() }) { Text("CAD (.dxf)") }
           OutlinedButton(onClick = { onExportPsd(); onDismiss() }) { Text("レイヤーPSD (.psd)") }
           OutlinedButton(onClick = { onExportCleanSvg(); onDismiss() }) { Text("クリーンSVG (.svg)") }
+        }
         }
       }
     },

@@ -61,7 +61,7 @@ fun WebClipperDialog(
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val host = android.net.Uri.parse(urlInput.trim()).host
         if (!host.isNullOrBlank()) Text("出典　$host · このURLの本文のみ（リンク先は除外）")
-        Text("Webページの広告・ナビゲーションを自動除去し、読みやすいPDFノートとして取り込みます。", style = MaterialTheme.typography.bodySmall)
+        Text("記事本文から新しいPDFノートを作ります。URLだけを貼る場合は編集画面のブラウザを使えます。", style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(
           value = urlInput,
           onValueChange = { urlInput = it },
@@ -208,7 +208,7 @@ fun WearVoiceSyncDialog(
           Text("ウォッチ録音ファイルを手動取込")
         }
         HorizontalDivider()
-        OutlinedTextField(value = quickTitle, onValueChange = { quickTitle = it }, label = { Text("テスト受信メモ件名") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = quickTitle, onValueChange = { quickTitle = it }, label = { Text("手動で受け取るメモの件名") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(value = quickTranscript, onValueChange = { quickTranscript = it }, label = { Text("文字起こし本文") }, minLines = 2, modifier = Modifier.fillMaxWidth())
         FilledTonalButton(
           enabled = quickTranscript.isNotBlank(),
@@ -217,7 +217,7 @@ fun WearVoiceSyncDialog(
             quickTitle = ""; quickTranscript = ""
           },
           modifier = Modifier.fillMaxWidth(),
-        ) { Text("ウォッチ受信ブリッジを実行") }
+        ) { Text("このメモを受信して保存") }
       }
     },
     confirmButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
@@ -250,12 +250,18 @@ fun ScreenOffAndOverlayControlDialog(
         listOf("オフ画面メモ", "フローティングメモ").forEach { key ->
           Text("$key　" + recent.getString(key, "保存履歴なし"), style = MaterialTheme.typography.bodySmall)
         }
-        Text("① ロック画面対応 AMOLED オフ画面メモ", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        var overlay by remember { mutableStateOf(false) }
+        Row {
+          TextButton({ overlay = false }) { Text("画面オフ") }
+          TextButton({ overlay = true }) { Text("ほかのアプリの上") }
+        }
+        if (!overlay) {
+        Text("画面オフで書く（黒い用紙）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         Button(onClick = { onLaunchScreenOffMemo(); onDismiss() }, modifier = Modifier.fillMaxWidth()) {
           Text("オフ画面メモ（黒画面即起動）を開く")
         }
-        HorizontalDivider()
-        Text("② 他アプリ（YouTube / ブラウザ）上への透過ミニメモ常駐", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        } else {
+        Text("別のアプリを見ながら書く（重ねて表示する権限が必要）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         Text("ミニ窓透過度: ${(opacity * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
         Slider(value = opacity, onValueChange = { opacity = it }, valueRange = 0.25f..1f, onValueChangeFinished = { onSaveOpacity(opacity) })
         if (!hasOverlayPermission) {
@@ -267,6 +273,7 @@ fun ScreenOffAndOverlayControlDialog(
             Button(onClick = { onStartFloatingMiniMemo(); onDismiss() }, modifier = Modifier.weight(1f)) { Text("ミニメモ窓を表示") }
             OutlinedButton(onClick = onStopFloatingMiniMemo, modifier = Modifier.weight(1f)) { Text("終了") }
           }
+        }
         }
       }
     },

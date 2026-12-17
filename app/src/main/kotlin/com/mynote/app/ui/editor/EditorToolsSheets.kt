@@ -1,4 +1,5 @@
 package com.mynote.app.ui.editor
+import androidx.compose.ui.graphics.asImageBitmap
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -140,6 +141,7 @@ fun PenCustomizerSheet(
   onToggleAutoLayerByBrush: () -> Unit = {},
   highlighterAutoHorizontalSnap: Boolean = false,
   onToggleHighlighterAutoHorizontalSnap: () -> Unit = {},
+  snapMode: Int = 0, onSnap: ((Int) -> Unit)? = null,
   zeroSwitchPenGesturesEnabled: Boolean = false,
   onToggleZeroSwitchPenGestures: () -> Unit = {},
   magneticSnapEnabled: Boolean = false,
@@ -352,7 +354,7 @@ fun PenCustomizerSheet(
         Text("蛍光ペン自動レイヤー振り分け", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
         Switch(checked = autoLayerByBrushEnabled, onCheckedChange = { onToggleAutoLayerByBrush() })
       }
-      Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+      if (onSnap != null) MarkerSnap(snapMode, onSnap) else Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Text("蛍光ペン自動水平スナップ補正", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
         Switch(checked = highlighterAutoHorizontalSnap, onCheckedChange = { onToggleHighlighterAutoHorizontalSnap() })
       }
@@ -558,8 +560,15 @@ fun InsertAndPageToolsSheet(
         recent.edit().putString("last", label).apply()
         actions[label]?.invoke()
       }
-      Text("挿入・学習・ページ余白ツール", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      Text("挿入・ページの編集", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
       if (last in actions) TextButton({ onDismiss(); insert(last) }) { Text("前回の挿入　$last") }
+      var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
+      Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("文字・資料", "表・スタンプ", "余白", "PDF・学習", "しおり").forEachIndexed { i, name ->
+          FilterChip(tab == i, { tab = i }, label = { Text(name) })
+        }
+      }
+      if (tab == 0) {
       Text("文字と資料を追加", style = MaterialTheme.typography.labelLarge)
 
       Row(
@@ -618,6 +627,7 @@ fun InsertAndPageToolsSheet(
         }
       }
 
+      } else if (tab == 1) {
       // Direct-input Table builder (1..15 rows x 1..12 cols)
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -690,6 +700,7 @@ fun InsertAndPageToolsSheet(
 
       HorizontalDivider()
 
+      } else if (tab == 2) {
       // Margin Expansion & Trimming
       Text("ページ余白調整（プラスで拡張／マイナスでトリミング）", style = MaterialTheme.typography.labelLarge)
       MarginSliderRow("左", left) { left = it }
@@ -717,7 +728,8 @@ fun InsertAndPageToolsSheet(
       }
 
       HorizontalDivider()
-      Text("PDF高度読解 ＆ 学習・ページ管理", style = MaterialTheme.typography.labelLarge)
+      } else if (tab == 3) {
+      Text("PDF・ページ管理", style = MaterialTheme.typography.labelLarge)
       FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         FilledTonalButton(onClick = { onDismiss(); onOpenFreeMediaSheet() }) { Text("フリー画像/GIF検索", style = MaterialTheme.typography.labelSmall) }
         FilledTonalButton(onClick = { onDismiss(); onOpenImmersiveReader() }) { Text("TTS読み上げ", style = MaterialTheme.typography.labelSmall) }
@@ -740,6 +752,7 @@ fun InsertAndPageToolsSheet(
       HorizontalDivider()
 
       // Linked Excerpt Bookmarks
+      } else {
       Text("抜粋・ページジャンプ（戻るボタン対応）", style = MaterialTheme.typography.labelLarge)
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(
@@ -784,6 +797,7 @@ fun InsertAndPageToolsSheet(
           }
         }
       }
+      }
 
       Spacer(Modifier.height(16.dp))
     }
@@ -801,6 +815,7 @@ private fun MarginSliderRow(label: String, value: Float, onValueChange: (Float) 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AudioAndAiSheet(
+  importSound: (() -> Unit)? = null,
   audioState: AudioPlaybackState,
   clips: List<AudioClipMeta>,
   hasApiKey: Boolean,
@@ -841,6 +856,13 @@ fun AudioAndAiSheet(
         .padding(horizontal = 20.dp, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+      if (clips.isEmpty() && !audioState.isRecording) {
+        Text("まだ録音はありません")
+        Row {
+          Button(onClick = onToggleRecord) { Text("録音を開始") }
+          if (importSound != null) TextButton(onClick = importSound) { Text("音声を取り込む") }
+        }
+      }
       Text("音声同期録音 ＆ Kanaria オフライン文字起こし", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
       // Kanaria v1.0 offline ASR status / on-demand downloader
@@ -937,7 +959,6 @@ fun AudioAndAiSheet(
           onClick = onToggleSilenceSkip,
           label = { Text("無音スキップ", style = MaterialTheme.typography.labelSmall) },
         )
-        if (clips.isEmpty() && !audioState.isRecording) Text("録音を開始するか、「音声を取り込む」でファイルを追加できます。")
       if (clips.isNotEmpty()) {
           OutlinedButton(onClick = onExportAllAudioZip) { Text("全録音ZIP出力", style = MaterialTheme.typography.labelSmall) }
         }
@@ -1326,6 +1347,9 @@ fun ColorPickerSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExportSheet(
+  selection: Set<String> = emptySet(),
+  scopeLabel: String = "全ページ",
+  preview: (suspend (PdfExportOptions, Boolean) -> android.graphics.Bitmap?)? = null,
   onDismiss: () -> Unit,
   onExportPdf: (PdfExportOptions) -> Unit,
   onExportPng: (includeBg: Boolean, includeTapes: Boolean) -> Unit,
@@ -1339,12 +1363,14 @@ fun ExportSheet(
   layers: List<LayerMeta> = emptyList(),
   canSpread: Boolean = false,
 ) {
-  var output by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
+  var output by remember(selection) { mutableStateOf(0) }
   var asSpread by remember { mutableStateOf(false) }
   var includeBg by remember { mutableStateOf(true) }
   var includeTemplateLines by remember { mutableStateOf(true) }
   var includeDecors by remember { mutableStateOf(true) }
-  var includeTapes by remember { mutableStateOf(false) }
+  var includeTapes by remember { mutableStateOf(true) }
+  var pngBg by remember { mutableStateOf(true) }
+  var pngTapes by remember { mutableStateOf(true) }
   var includeHighlighters by remember { mutableStateOf(true) }
   var autoInvertWhiteInk by remember { mutableStateOf(true) }
   var excludedLayerIds by remember { mutableStateOf(emptySet<String>()) }
@@ -1352,6 +1378,7 @@ fun ExportSheet(
 
   fun buildOptions() = PdfExportOptions(
     asSpread = canSpread && asSpread,
+    pageSelection = selection, coverRevealedTapes = includeTapes,
     includeBackground = includeBg,
     includeTemplateLines = includeTemplateLines,
     includeBackgroundDecors = includeDecors,
@@ -1362,9 +1389,12 @@ fun ExportSheet(
     jpegQuality = quality.roundToInt(),
   )
 
-  ModalBottomSheet(onDismissRequest = onDismiss) {
+  ModalBottomSheet(onDismissRequest = onDismiss,
+    sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    Column {
     Column(
       modifier = Modifier
+        .weight(1f, fill = false)
         .fillMaxWidth()
         .verticalScroll(rememberScrollState())
         .padding(horizontal = 20.dp, vertical = 12.dp),
@@ -1374,16 +1404,35 @@ fun ExportSheet(
 
       Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf("PDF","PNG","編集用PDF","バックアップ","その他").forEachIndexed { index, label ->
-          FilterChip(output == index, { output = index }, label = { Text(label) })
+          if (selection.isEmpty() || index == 0) FilterChip(output == index, { output = index }, label = { Text(label) })
         }
       }
-      Text(listOf("全ページ • PDF送信にも下記の設定が反映されます","表示中の1ページを画像にします",
+      Text(listOf("$scopeLabel • PDF送信にも反映","表示中の1ページを画像にします",
         "外部アプリで手書き注釈を編集できます","このノートのページと手書きをまとめて保存","文書・印刷・ミラー同期")[output],
         style = MaterialTheme.typography.bodySmall)
+      if ((output == 0 || output == 1) && preview != null) {
+        val png = output == 1
+        val opts = if (png) com.mynote.app.data.pngOptions(pngBg, pngTapes) else buildOptions()
+        androidx.compose.runtime.key(opts, png) {
+          var requested by remember { mutableStateOf(false) }
+          if (!requested) TextButton({ requested = true }) { Text("先頭の1ページを確認") }
+          else {
+            val sample by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null) {
+              try { value = preview(opts, png) }
+              catch (e: kotlinx.coroutines.CancellationException) { throw e }
+              catch (_: Exception) { value = null }
+            }
+            sample?.let { androidx.compose.foundation.Image(it.asImageBitmap(), "出力ページの見本", Modifier.fillMaxWidth().height(164.dp)) }
+              ?: Text("見本を準備中です。表示されない場合はページを開き直してください")
+          }
+        }
+        Text(if (opts.includeTapes) "テープで覆います。機密情報の削除には使えません" else "答えが見える状態で保存します",
+          style = MaterialTheme.typography.bodySmall)
+      }
       if (output == 0) {
       Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(8.dp)) {
-        Text("出力見本　" + (if (asSpread) "▯▯ 見開き" else "▯ 単ページ") +
-          (if (includeBg) " · 背景あり" else " · 背景なし") + (if (includeTapes) " · テープあり" else " · テープなし"),
+        Text("出力設定　" + (if (asSpread) "▯▯ 見開き" else "▯ 単ページ") +
+          (if (includeBg) " · 背景あり" else " · 背景なし") + (if (includeTapes) " · 答えを隠す" else " · 答えを見せる"),
           Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
       }
       if (canSpread) {
@@ -1393,7 +1442,7 @@ fun ExportSheet(
       SettingSwitch("ページ背景・PDF元データを含める", includeBg) { includeBg = !includeBg }
       SettingSwitch("罫線・方眼テンプレを含める", includeTemplateLines) { includeTemplateLines = !includeTemplateLines }
       SettingSwitch("背景デコ・透かしを含める", includeDecors) { includeDecors = !includeDecors }
-      SettingSwitch("暗記テープ（隠した状態）を含める", includeTapes) { includeTapes = !includeTapes }
+      SettingSwitch("答えを隠す（開いたテープも閉じる）", includeTapes) { includeTapes = !includeTapes }
       SettingSwitch("蛍光ペンを含める", includeHighlighters) { includeHighlighters = !includeHighlighters }
       SettingSwitch("白・明色ペンを白紙印刷時に自動黒反転", autoInvertWhiteInk) { autoInvertWhiteInk = !autoInvertWhiteInk }
 
@@ -1425,18 +1474,7 @@ fun ExportSheet(
         Slider(value = quality, onValueChange = { quality = it }, valueRange = 55f..95f)
       }
 
-      Button(
-        onClick = {
-          val opts = buildOptions()
-          onDismiss()
-          onExportPdf(opts)
-        },
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Icon(Icons.Default.FileDownload, contentDescription = null)
-        Spacer(Modifier.width(6.dp))
-        Text("ベクターPDFとして保存（全ページ）")
-      }
+
       }
       if (output == 2) OutlinedButton(
         onClick = {
@@ -1448,9 +1486,9 @@ fun ExportSheet(
         Text("外部編集可能な/Ink注釈付きPDFで保存")
       }
       if (output == 1) {
-        SettingSwitch("背景を含める", includeBg) { includeBg = !includeBg }
-        SettingSwitch("暗記テープを含める", includeTapes) { includeTapes = !includeTapes }
-        Button({ onDismiss(); onExportPng(includeBg, includeTapes) }, Modifier.fillMaxWidth()) { Text("このページをPNGで保存") }
+        SettingSwitch("背景を含める", pngBg) { pngBg = !pngBg }
+        SettingSwitch("答えを隠す（開いたテープも閉じる）", pngTapes) { pngTapes = !pngTapes }
+        Button({ onDismiss(); onExportPng(pngBg, pngTapes) }, Modifier.fillMaxWidth()) { Text("このページをPNGで保存") }
       }
       if (output == 4) FilledTonalButton({ onDismiss(); onExportMarkdown() }, Modifier.fillMaxWidth()) { Text("Markdown (.md)") }
       if (output == 3)       OutlinedButton(
@@ -1460,7 +1498,7 @@ fun ExportSheet(
         },
         modifier = Modifier.fillMaxWidth(),
       ) {
-        Text("ノート丸ごとバックアップ (.mynote.zip)")
+        Text("この1冊を移す（.mynote.zip）")
       }
       if (output == 4) OutlinedButton(
         onClick = {
@@ -1512,6 +1550,22 @@ fun ExportSheet(
         Text("Google DriveへPDFミラー同期（上書き更新）")
       }
       Spacer(Modifier.height(16.dp))
+    }
+    if (output == 0) {
+      HorizontalDivider()
+      Button(
+        onClick = {
+          val opts = buildOptions()
+          onDismiss()
+          onExportPdf(opts)
+        },
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+      ) {
+        Icon(Icons.Default.FileDownload, contentDescription = null)
+        Spacer(Modifier.width(6.dp))
+        Text("PDFを保存（" + (if (selection.isEmpty()) scopeLabel else "選択${selection.size}枚") + "）")
+      }
+    }
     }
   }
 }
@@ -1597,11 +1651,11 @@ fun PomodoroTimerPill(
           }
         }
       }
-      TextButton(onClick = onToggleMode, modifier = Modifier.heightIn(min = 24.dp)) {
-        Text(if (state.isStopwatchMode) "ストップウォッチ" else "タイマー", style = MaterialTheme.typography.labelSmall)
-      }
       IconButton(onClick = onToggleRun, modifier = Modifier.size(48.dp)) {
         Icon(if (state.isRunning) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = if (state.isRunning) "一時停止" else "開始", modifier = Modifier.size(16.dp))
+      }
+      TextButton(onClick = onToggleMode, modifier = Modifier.heightIn(min = 24.dp)) {
+        Text(if (state.isStopwatchMode) "ストップウォッチ" else "タイマー", style = MaterialTheme.typography.labelSmall)
       }
       IconButton(onClick = { onReset(state.presetMinutes) }, modifier = Modifier.size(48.dp)) {
         Icon(Icons.Default.Refresh, contentDescription = "リセット", modifier = Modifier.size(16.dp))
@@ -1908,4 +1962,14 @@ internal fun DeleteItem(kind: String, id: String, name: String, enabled: Boolean
       Text("削除する", color = MaterialTheme.colorScheme.error)
     } },
   )
+}
+
+@Composable
+internal fun MarkerSnap(value: Int, choose: (Int) -> Unit) {
+  Text("蛍光ペンの直線補正", style = MaterialTheme.typography.labelLarge)
+  Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    listOf("なし", "横だけ", "縦と横").forEachIndexed { index, name ->
+      FilterChip(value == index, { choose(index) }, label = { Text(name) })
+    }
+  }
 }

@@ -332,6 +332,7 @@ object PdfHelper {
       scalePxPerDp = 2.0f,
       includeBackground = includeBackground,
       includeTapes = includeTapes,
+      options = pngOptions(includeBackground, includeTapes),
     )
     try {
       bitmap.compress(Bitmap.CompressFormat.PNG, 95, outputStream)
@@ -642,7 +643,7 @@ object PdfHelper {
               objects.tables.isNotEmpty() ||
               objects.textBoxes.isNotEmpty() ||
               objects.stickyNotes.isNotEmpty() ||
-              (options.includeTapes && objects.tapes.any { !it.isRevealed }) ||
+              (options.includeTapes && objects.tapes.any { options.coverRevealedTapes || !it.isRevealed }) ||
               (options.includeBackgroundDecors && objects.backgroundDecors.isNotEmpty())
             if (hasLayerStrokes || hasOverlayObjects) {
               val overlayBmp = createBitmap(
@@ -1125,7 +1126,7 @@ object PdfHelper {
     }
 
     // Layer 4: Over-ink annotations (sticky notes & active memorization tapes)
-    drawOverInkObjects(canvas, objects, scalePxPerDp, options.includeTapes)
+    drawOverInkObjects(canvas, objects, scalePxPerDp, options.includeTapes, options.coverRevealedTapes)
   }
 
   internal fun isColorDark(color: Int): Boolean {
@@ -1812,6 +1813,7 @@ object PdfHelper {
     objects: PageObjects,
     scale: Float,
     includeTapes: Boolean,
+    coverRevealed: Boolean = false,
   ) {
     // Sticky Notes (drawn above ink)
     for (sn in objects.stickyNotes) {
@@ -1862,14 +1864,17 @@ object PdfHelper {
     // Memorization Tapes
     if (includeTapes) {
       for (tape in objects.tapes) {
-        if (tape.isRevealed) continue
+        if (tape.isRevealed && !coverRevealed) continue
         val rect = RectF(
           tape.x * scale,
           tape.y * scale,
           (tape.x + tape.widthDp) * scale,
           (tape.y + tape.heightDp) * scale,
         )
-        val tapePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = tape.colorHex.toInt() }
+        val tapePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+          color = tape.colorHex.toInt()
+          if (coverRevealed) alpha = 255
+        }
         canvas.drawRoundRect(rect, 6f * scale, 6f * scale, tapePaint)
       }
     }

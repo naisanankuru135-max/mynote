@@ -30,7 +30,7 @@ internal fun pageSelection(raw: String, count: Int): List<Int>? {
 }
 
 @Composable
-internal fun ExtractDialog(vm: EditorViewModel, index: Int?, dismiss: () -> Unit, annotated: (() -> Unit)? = null, save: (List<Int>) -> Unit) {
+internal fun ExtractDialog(vm: EditorViewModel, index: Int?, dismiss: () -> Unit, annotated: ((List<Int>) -> Unit)? = null, save: (List<Int>) -> Unit) {
   var input by rememberSaveable { mutableStateOf(((index ?: 0) + 1).toString()) }
   val count by produceState(-1, vm, index) { value = vm.sourcePageCount() }
   val pages = remember(input, count) { pageSelection(input, count) }
@@ -51,7 +51,7 @@ internal fun ExtractDialog(vm: EditorViewModel, index: Int?, dismiss: () -> Unit
     },
     confirmButton = { if (count > 0) Button(enabled = pages != null, onClick = { pages?.let(save) }) { Text("保存先を選ぶ") } },
     dismissButton = { Column {
-      if (annotated != null) TextButton(onClick = annotated) { Text("書き込み付きで書き出す") }
+      if (annotated != null) TextButton(enabled = pages != null, onClick = { pages?.let(annotated) }) { Text("書き込み付きで書き出す") }
       TextButton(onClick = dismiss) { Text("閉じる") }
     } })
 }
@@ -78,6 +78,10 @@ internal fun PolygonPicker(close: () -> Unit, add: (List<com.mynote.app.data.Nor
         }
       }
       Text("正${sides}角形")
+      Row {
+        TextButton(enabled = sides > 3, onClick = { sides-- }) { Text("−1辺") }
+        TextButton(enabled = sides < 12, onClick = { sides++ }) { Text("＋1辺") }
+      }
       Slider(sides.toFloat(), { sides = it.toInt() }, valueRange = 3f..12f, steps = 8)
     } },
     confirmButton = { Button({ add(vertices) }) { Text("画面中央に挿入") } },
@@ -87,6 +91,15 @@ internal fun PolygonPicker(close: () -> Unit, add: (List<com.mynote.app.data.Nor
 @Composable
 internal fun AlignmentDialog(state: EditorUiState, vm: EditorViewModel) {
   val count = ObjectLayoutHelper.collectBounds(state.pageObjects, targetIds = state.selectedObjectIds).size
+  var pending by remember { mutableStateOf<ObjectAlignMode?>(null) }
+  pending?.let { operation ->
+    AlertDialog(onDismissRequest = { pending = null },
+      title = { Text("ページ全体の${count}件を移動しますか？") },
+      text = { Text("一部だけ動かす場合は、なげなわで対象を選んでください。") },
+      confirmButton = { TextButton({ pending = null; vm.alignPageObjects(operation) }) { Text("${count}件に適用") } },
+      dismissButton = { TextButton({ pending = null }) { Text("キャンセル") } })
+    return
+  }
   AlertDialog(onDismissRequest = vm::dismissAlignSheet, title = { Text("整列・均等配置") },
     text = {
       Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -97,7 +110,7 @@ internal fun AlignmentDialog(state: EditorUiState, vm: EditorViewModel) {
             pair.forEach { mode ->
               val distribute = mode == ObjectAlignMode.DISTRIBUTE_H || mode == ObjectAlignMode.DISTRIBUTE_V
               FilledTonalButton(enabled = count >= (if (distribute) 3 else 2),
-                onClick = { vm.alignPageObjects(mode) }, modifier = Modifier.weight(1f)) { Text(when (mode) {
+                onClick = { if (state.selectedObjectIds.isEmpty()) pending = mode else vm.alignPageObjects(mode) }, modifier = Modifier.weight(1f)) { Text(when (mode) {
                   ObjectAlignMode.LEFT -> "⇤ "
                   ObjectAlignMode.RIGHT -> "⇥ "
                   ObjectAlignMode.TOP -> "↑ "
@@ -128,10 +141,11 @@ internal fun DiagramDialog(dismiss: () -> Unit, clean: () -> Unit, export: () ->
 }
 
 @Composable
-internal fun ConfirmCover(dismiss: () -> Unit, add: () -> Unit) {
+internal fun ConfirmCover(dismiss: () -> Unit, add: () -> Unit, auto: () -> Unit = {}) {
   AlertDialog(onDismissRequest = dismiss,
     title = { Text("表紙を追加しますか？") },
-    text = { Text("先頭に表紙を1ページ追加します。今の1ページ目は2ページ目になります。") },
+    text = { Column { Text("先頭に表紙を1ページ追加します。今の1ページ目は2ページ目になります。")
+      TextButton({ dismiss(); auto() }) { Text("追加せず1ページ目を自動表示") } } },
     confirmButton = { Button(onClick = { dismiss(); add() }) { Text("表紙を追加") } },
     dismissButton = { TextButton(onClick = dismiss) { Text("キャンセル") } })
 }

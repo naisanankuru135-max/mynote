@@ -106,6 +106,8 @@ object LocalHttpMirrorServer {
 
   fun getAuthenticatedCompanionUrl(): String = "${getMirrorUrl()}/companion?token=$sessionToken"
 
+  private val guestSessions = java.util.concurrent.ConcurrentHashMap<String, String>()
+
   fun isAuthorized(req: HttpRequestParsed): Boolean {
     if (req.path.startsWith("/share/") || req.path == "/api/collab/auth") return true
     val tokenMatch = req.queryParams["token"] == sessionToken ||
@@ -113,7 +115,13 @@ object LocalHttpMirrorServer {
     if (tokenMatch) return true
     if (req.path == "/api/page.png" || req.path == "/api/collab/ops") {
       val shareTok = req.queryParams["shareToken"]
-      if (!shareTok.isNullOrBlank() && CollabRoomHub.resolveShareToken(shareTok) != null) return true
+      if (shareTok.isNullOrBlank()) return false
+      val (notebook, cfg) = CollabRoomHub.resolveShareToken(shareTok) ?: return false
+      if (notebook != req.queryParams["notebookId"]) return false
+      if (req.method != "GET" && !(req.path == "/api/collab/ops" && req.method == "POST" && cfg.allowGuestEdit)) return false
+      if (cfg.passwordHashSha256 == null) return true
+      val ticket = guestSessions[shareTok] ?: return false
+      return req.headers["cookie"].orEmpty().split(';').any { it.trim() == "mn_$shareTok=$ticket" }
     }
     return false
   }
@@ -167,6 +175,7 @@ object LocalHttpMirrorServer {
   }
 
   fun stop() {
+    guestSessions.clear()
     isRunning = false
     runCatching { serverSocket?.close() }
     serverSocket = null
@@ -350,7 +359,15 @@ object LocalHttpMirrorServer {
         val token = obj?.optString("token").orEmpty()
         val pwd = obj?.optString("password")
         val ok = CollabRoomHub.verifyShareAccess(token, pwd)
-        writeResponse(out, if (ok) 200 else 403, if (ok) "OK" else "Forbidden", "application/json; charset=utf-8", """{"authorized":$ok}""".toByteArray(Charsets.UTF_8))
+        if (ok) {
+          val ticket = guestSessions.getOrPut(token) { java.util.UUID.randomUUID().toString() }
+          val response = """{"authorized":true}""".toByteArray()
+          val header = buildHttpHeader(200, "OK", "application/json", response.size)
+            .replaceFirst("\r\n", "\r\nSet-Cookie: mn_$token=$ticket; Path=/api/; HttpOnly; SameSite=Strict\r\n")
+          out.write(header.toByteArray())
+          out.write(response)
+          out.flush()
+        } else writeResponse(out, 403, "Forbidden", "application/json", """{"authorized":false}""".toByteArray())
       }
       req.path == "/api/collab/ops" -> {
         val nbId = req.queryParams["notebookId"].orEmpty()
@@ -444,7 +461,7 @@ object LocalHttpMirrorServer {
         <p>パスワードで保護されています</p><input id="pw" type="password" placeholder="パスワード" /> <button onclick="unlock()">入室</button>
       </div>
       <div id="room" style="display:${if (needsPw) "none" else "block"}">
-        <div style="margin:8px"><button onclick="p=Math.max(0,p-1);loadImg()">◀ 前</button> <span id="pl">P.1</span> <button onclick="p++;loadImg()">次 ▶</button> <button onclick="sendComment()">💬 コメント投稿</button></div>
+        <div style="margin:8px"><button onclick="p=Math.max(0,p-1);loadImg()">◀ 前</button> <span id="pl">P.1</span> <button onclick="p++;loadImg()">次 ▶</button> <button id="guestComment" onclick="sendComment()">💬 コメント投稿</button></div>
         <div class="wrap"><img id="im"><canvas id="cv"></canvas></div>
       </div>
       <script>
@@ -455,6 +472,7 @@ object LocalHttpMirrorServer {
         }
         function loadImg(){document.getElementById('pl').textContent='P.'+(p+1);const im=document.getElementById('im');im.onload=()=>{cv.width=im.clientWidth;cv.height=im.clientHeight;};im.src='/api/page.png?notebookId='+encodeURIComponent(nb)+'&page='+p+'&shareToken='+encodeURIComponent(shareTok)+'&t='+Date.now();}
         const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+        document.getElementById("guestComment").hidden=!editable;
         if(editable){
           cv.onpointerdown=e=>{dr=true;pts=[{x:e.offsetX/cv.width*794,y:e.offsetY/cv.height*1123}];ctx.beginPath();ctx.moveTo(e.offsetX,e.offsetY);};
           cv.onpointermove=e=>{if(!dr)return;ctx.strokeStyle='#dc2626';ctx.lineWidth=2.5;ctx.lineTo(e.offsetX,e.offsetY);ctx.stroke();pts.push({x:e.offsetX/cv.width*794,y:e.offsetY/cv.height*1123});};

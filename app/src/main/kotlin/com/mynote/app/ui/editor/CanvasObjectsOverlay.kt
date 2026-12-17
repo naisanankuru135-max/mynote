@@ -1309,10 +1309,10 @@ fun CanvasObjectsOverlay(
             modifier = Modifier.align(Alignment.CenterEnd).padding(end = 6.dp),
           ) {
             Row {
-              Text(if (fixed) "固定解除" else "長さ・角度を固定", color = Color.White,
+              Text(if (fixed) "🔒 固定を解除" else "長さと角度を固定", color = Color.White,
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.clickable { fixed = !fixed }.padding(6.dp))
-              Text("${rulerAngleDeg.roundToInt()}° · 戻す", color = Color.White,
+              Text("${rulerAngleDeg.roundToInt()}° · 水平に戻す", color = Color.White,
                 style = MaterialTheme.typography.labelSmall, modifier = Modifier.clickable {
                   fixed = false
                   lengthFactor = 1f
@@ -1385,6 +1385,7 @@ fun CanvasObjectsOverlay(
           modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp),
         ) {
           androidx.compose.foundation.layout.Row {
+            Text("−15°", color = Color.White, modifier = Modifier.clickable { currentOnRotateProtractor(-15f) }.padding(8.dp))
             Text("${protractorAngleDeg.roundToInt()}° ＋15°", color = Color.White,
               modifier = Modifier.clickable { currentOnRotateProtractor(15f) }.padding(8.dp))
             Text("水平", color = Color.White,
@@ -1424,7 +1425,8 @@ fun CanvasObjectsOverlay(
         Box(
           modifier = Modifier
             .align(Alignment.Center)
-            .size(32.dp)
+            .size(44.dp)
+            .border(2.dp, Color(0xff7c3aed), CircleShape)
             .pointerInput(Unit) {
               detectDragGestures { change, drag ->
                 change.consume()
@@ -1433,11 +1435,11 @@ fun CanvasObjectsOverlay(
             },
         )
         if (!radiusLocked) Surface(
-          shape = CircleShape,
+          shape = RoundedCornerShape(6.dp),
           color = Color(0xFF7C3AED),
           modifier = Modifier
             .align(Alignment.CenterEnd)
-            .size(24.dp)
+            .size(36.dp)
             .pointerInput(Unit) {
               detectDragGestures { change, drag ->
                 change.consume()

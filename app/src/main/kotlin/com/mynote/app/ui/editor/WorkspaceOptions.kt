@@ -89,7 +89,7 @@ internal fun toolbarColor(skin: ToolbarSkin): Color = with(MaterialTheme.colorSc
 }
 
 @Composable
-internal fun ToolbarPreview(settings: AppSettings) {
+internal fun ToolbarPreview(settings: AppSettings, pens: List<com.mynote.app.data.PenSlot> = emptyList()) {
   Surface(color = toolbarColor(settings.toolbarSkin), shape = MaterialTheme.shapes.medium,
     contentColor = if (settings.toolbarSkin == ToolbarSkin.HIGH_CONTRAST) Color.White else MaterialTheme.colorScheme.onSurface,
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
@@ -98,11 +98,12 @@ internal fun ToolbarPreview(settings: AppSettings) {
       if (settings.hideToolsWhileWriting && (!settings.simpleToolbar || !settings.keepPenBar)) {
         Text("用紙だけを表示")
       } else Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        val labels = listOf("ペン","蛍光","消去") + if (settings.hideToolsWhileWriting) emptyList() else listOf("なげなわ","図形")
+        pens.forEach { PenKeyPreview(it) }
+        val labels = (if (pens.isEmpty()) listOf("ペン","蛍光","消去") else listOf("消去")) + if (settings.hideToolsWhileWriting) emptyList() else listOf("なげなわ","図形")
         labels.forEach { label ->
           Column(horizontalAlignment = Alignment.CenterHorizontally) {
             ToolGlyph(label, LocalContentColor.current)
-            if (settings.showToolLabels) Text(label, style = MaterialTheme.typography.labelSmall)
+            if (settings.showToolLabels && !settings.simpleToolbar && label !in listOf("ペン","蛍光")) Text(label, style = MaterialTheme.typography.labelSmall)
           }
         }
       }

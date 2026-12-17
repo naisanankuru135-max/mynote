@@ -109,7 +109,16 @@ internal fun EditorWorkspace(
           Box(Modifier.size(4.dp, 64.dp).background(MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp)))
         }
       }
+      var sizing by remember { mutableStateOf(false) }
+      if (sizing) AlertDialog(onDismissRequest = { sizing = false }, title = { Text("パネルの幅") },
+        text = { Column {
+          Text("境界をドラッグして微調整できます")
+          listOf("狭く" to .32f, "標準" to .44f, "広く" to .6f).forEach { (label, part) ->
+            TextButton({ resize(width * part); persist(); sizing = false }) { Text(label) }
+          }
+        } }, confirmButton = { TextButton({ sizing = false }) { Text("閉じる") } })
       val controls: @Composable () -> Unit = {
+        if (split) TextButton({ sizing = true }) { Text("幅") }
         IconButton(onClick = { minimize() }) { Icon(Icons.Default.Remove, "パネルを最小化") }
         if (wide) IconButton(onClick = { expanded = !expanded }) {
           if (expanded) Icon(Icons.Default.FullscreenExit, "ノートと並べる")
@@ -132,7 +141,7 @@ internal fun EditorWorkspace(
       }
       if (minimized) {
         Surface(shape = RoundedCornerShape(20.dp), shadowElevation = 4.dp,
-          modifier = Modifier.align(Alignment.CenterEnd).padding(end = 6.dp)) {
+          modifier = Modifier.align(Alignment.TopCenter).padding(top = 74.dp)) {
           Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { minimized = false }) { Text("$name を再開") }
             IconButton(onClick = close) { Icon(Icons.Default.Close, "パネルを閉じる") }
@@ -178,6 +187,9 @@ internal fun QuickAccessPanel(bundle: SmartAccessBundle?, failed: Boolean, retry
       }
       val filtered = remember(rows, search, type) { rows.filter { (type.isEmpty() || type == it.type) &&
         "${it.type} ${it.title} ${it.label}".contains(search.trim(), true) } }
+      if (type.isNotBlank() || search.isNotBlank()) {
+        TextButton({ type = ""; search = "" }) { Text("${type.ifEmpty { "すべて" }}　${filtered.size}件　条件を解除") }
+      }
       if (filtered.isEmpty()) TextButton(onClick = { search = ""; type = "" }) { Text("一致する項目がありません。すべて表示") }
       key(search) {
         LazyColumn(Modifier.weight(1f)) {

@@ -1,4 +1,5 @@
 package com.mynote.app.ui.home
+import androidx.compose.material.icons.filled.*
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -125,11 +126,14 @@ fun QuickCreateTileSheet(
   destination: String = "マイノート",
 ) {
   ActionDialog(onDismiss) {
-    Text("作成先　$destination", Modifier.padding(horizontal = 16.dp), maxLines = 1)
+    var fullPath by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    TextButton(onClick = { fullPath = !fullPath }) {
+      Text("作成先　" + if (!fullPath && destination.length > 24) "…"+destination.takeLast(24) else destination)
+    }
     ActionPanel("作成・取り込み", "PDF、録音、フォルダなど",
       listOf(
-        PanelAction("ノートを作成", "方眼にすぐ書く", Icons.Default.Draw, featured = true) { onDismiss(); onQuickCanvas() },
-        PanelAction("ノートを作成", "用紙・表紙を選ぶ", Icons.Default.TextFields, featured = true) { onDismiss(); onQuickText() },
+        PanelAction("ノートを作成", "方眼にすぐ書く", Icons.Default.GridOn, featured = true) { onDismiss(); onQuickCanvas() },
+        PanelAction("ノートを作成", "用紙・表紙を選ぶ", Icons.Default.MenuBook, featured = true) { onDismiss(); onQuickText() },
         PanelAction("ノートを作成", "ドキュメント形式", Icons.Default.TextFields, featured = true) { onDismiss(); onQuickDocument() },
         PanelAction("ノートを作成", "音声録音ノート", Icons.Default.Mic) { onDismiss(); onQuickAudio() },
         PanelAction("ノートを作成", "フォルダ作成", Icons.Default.CreateNewFolder, featured = true) { onDismiss(); onCreateFolder() },
@@ -138,16 +142,16 @@ fun QuickCreateTileSheet(
         PanelAction("ファイルを取り込む", "複数PDF一括", Icons.Default.PictureAsPdf) { onDismiss(); onImportMultiPdf() },
         PanelAction("ファイルを取り込む", "書類スキャン", Icons.Default.DocumentScanner, featured = true) { onDismiss(); onDocumentScan() },
         PanelAction("ファイルを取り込む", "カメラ撮影", Icons.Default.CameraAlt) { onDismiss(); onTakePhoto() },
-        PanelAction("ファイルを取り込む", "Office / EPUB取込", Icons.Default.TextFields) { onDismiss(); onImportOfficeEpub() },
-        PanelAction("ファイルを取り込む", "Markdown取込", Icons.Default.TextFields) { onDismiss(); onImportMarkdown() },
+        PanelAction("ファイルを取り込む", "Office / EPUB取込", Icons.Default.Description) { onDismiss(); onImportOfficeEpub() },
+        PanelAction("ファイルを取り込む", "Markdown取込", Icons.Default.Code) { onDismiss(); onImportMarkdown() },
         PanelAction("ファイルを取り込む", "Webクリッパー", Icons.Default.Search) { onDismiss(); onOpenWebClipper() },
         PanelAction("ファイルを取り込む", "メール取込 (.eml/IMAP)", Icons.Default.TextFields) { onDismiss(); onOpenEmailToNote() },
-        PanelAction("学習・整理", "スマート集約", Icons.Default.Search) { onDismiss(); onOpenSmartViews() },
+        PanelAction("学習・整理", "スマート集約", Icons.Default.Dashboard) { onDismiss(); onOpenSmartViews() },
         PanelAction("学習・整理", "AI音声要約", Icons.Default.Mic) { onDismiss(); onOpenAudioOverview() },
-        PanelAction("学習・整理", "引用AI検索", Icons.Default.Search) { onDismiss(); onOpenCitationAsk() },
-        PanelAction("端末と連携", "ウォッチ音声同期", Icons.Default.Mic) { onDismiss(); onOpenWearVoiceSync() },
-        PanelAction("端末と連携", "画面オフ・常駐メモ", Icons.Default.Draw) { onDismiss(); onOpenScreenOffOverlay() },
-        PanelAction("端末と連携", "E-Ink / PC・Web連携", Icons.Default.Search) { onDismiss(); onOpenEinkCompanion() },
+        PanelAction("学習・整理", "引用AI検索", Icons.Default.FormatQuote) { onDismiss(); onOpenCitationAsk() },
+        PanelAction("端末と連携", "ウォッチ音声同期", Icons.Default.Watch) { onDismiss(); onOpenWearVoiceSync() },
+        PanelAction("端末と連携", "画面オフ・常駐メモ", Icons.Default.ScreenLockPortrait) { onDismiss(); onOpenScreenOffOverlay() },
+        PanelAction("端末と連携", "E-Ink / PC・Web連携", Icons.Default.Computer) { onDismiss(); onOpenEinkCompanion() },
       ), onDismiss)
   }
 }
@@ -821,7 +825,7 @@ fun SmartAccessSheet(
   onDismiss: () -> Unit,
 ) {
   var selectedTab by remember { mutableIntStateOf(0) }
-  val tabs = listOf("未完了To-Do", "全写真", "全音声", "全ブックマーク")
+  val tabs = listOf("未完了", "画像", "録音", "しおり")
 
   ModalBottomSheet(onDismissRequest = onDismiss) {
     Column(
@@ -830,7 +834,7 @@ fun SmartAccessSheet(
         .padding(horizontal = 20.dp, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      Text("スマートアクセス (全ノート自動集約)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      Text("スマート集約　全ノートから探す", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
       Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -962,11 +966,11 @@ fun CreateDigitalDiaryDialog(
         val start = java.time.YearMonth.of(year, month)
         val weekly = if (includeWeekly) (0 until monthCount).sumOf { (start.plusMonths(it.toLong()).lengthOfMonth() + 6) / 7 } else 0
         Text("$start 〜 ${start.plusMonths(monthCount - 1L)}　合計${1 + monthCount + weekly}ページ")
-        Text("開始年・月・期間を選ぶと年間・月間・週間ページが相互リンク付きで生成されます。", style = MaterialTheme.typography.bodySmall)
+        Text("開始年（2024〜2035）・月・期間を選ぶと年間・月間・週間ページが相互リンク付きで生成されます。", style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          FilterChip(selected = false, onClick = { year = (year - 1).coerceAtLeast(2024) }, label = { Text("${year - 1}年") })
+          FilterChip(selected = false, enabled = year > 2024, onClick = { year = (year - 1).coerceAtLeast(2024) }, label = { Text("${year - 1}年") })
           FilterChip(selected = true, onClick = {}, label = { Text("${year}年") })
-          FilterChip(selected = false, onClick = { year = (year + 1).coerceAtMost(2035) }, label = { Text("${year + 1}年") })
+          FilterChip(selected = false, enabled = year < 2035, onClick = { year = (year + 1).coerceAtMost(2035) }, label = { Text("${year + 1}年") })
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
           listOf(1, 4, 9, 10).forEach { m ->

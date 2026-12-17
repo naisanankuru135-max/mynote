@@ -105,7 +105,7 @@ object CollabRoomHub {
   fun createShareLink(
     notebookId: String,
     plainPassword: String? = null,
-    allowGuestEdit: Boolean = true,
+    allowGuestEdit: Boolean = false,
   ): SharedWebLinkConfig {
     val cleanPass = plainPassword?.trim()?.takeIf { it.isNotEmpty() }
     val cfg = SharedWebLinkConfig(
@@ -114,7 +114,7 @@ object CollabRoomHub {
       allowGuestEdit = allowGuestEdit,
     )
     shareLinksByToken[cfg.token] = notebookId to cfg
-    shareTokensByNotebook[notebookId] = cfg.token
+    shareTokensByNotebook.put(notebookId, cfg.token)?.let { shareLinksByToken.remove(it) }
     return cfg
   }
 

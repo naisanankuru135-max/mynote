@@ -75,8 +75,8 @@ fun EmailToNoteDialog(
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         Row {
-          androidx.compose.material3.FilterChip(!inbox, { inbox = false }, { Text("1件を取込") })
-          androidx.compose.material3.FilterChip(inbox, { inbox = true }, { Text("受信箱の設定") })
+          androidx.compose.material3.FilterChip(!inbox, { inbox = false }, { Text("端末のファイル") })
+          androidx.compose.material3.FilterChip(inbox, { inbox = true }, { Text("受信箱に接続") })
         }
         if (!inbox) {
         FilledTonalButton(onClick = onImportEmlFile, modifier = Modifier.fillMaxWidth()) {
@@ -164,7 +164,7 @@ fun EinkAndCompanionDialog(
       Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row {
           androidx.compose.material3.FilterChip(!pc, { pc = false }, { Text("電子ペーパー") })
-          androidx.compose.material3.FilterChip(pc, { pc = true }, { Text(if (isServerRunning) "PC 接続中" else "PC 接続") })
+          androidx.compose.material3.FilterChip(pc, { pc = true }, { Text(if (isServerRunning) "PC 受付中" else "PC 接続") })
         }
         if (!pc) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {

@@ -133,7 +133,7 @@ fun PopupMiniNoteOverlay(
         value = noteText,
         onValueChange = onTextChange,
         placeholder = { Text("公式・用語のメモを書き留める…") },
-        supportingText = { Text("貼付すると本文に移り、下書きは空になります") },
+        supportingText = { Text("このページに貼り付けると下書きは空になります") },
         minLines = 3,
         maxLines = 6,
         modifier = Modifier.fillMaxWidth(),
@@ -197,7 +197,7 @@ fun PdfMindMapSidePanel(
         DockTools(onClose)
       }
       Text(
-        "ノードをタップすると元ページの該当箇所へジャンプします",
+        "項目を押すと元のページへ、＋を押すとその下に枝を追加できます",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
@@ -328,7 +328,7 @@ fun PdfMindMapSidePanel(
         enabled = titleInput.isNotBlank(),
         modifier = Modifier.align(Alignment.End),
       ) {
-        Text("ノード追加")
+        Text(if (selectedParentId != null) "枝を追加" else if (nodes.isEmpty()) "最初の項目を作成" else "項目を追加")
       }
     }
   }
@@ -517,7 +517,7 @@ fun LiveCaptionSummaryPanel(
       }
 
       Text(when {
-        isListening -> "文字起こし中"
+        isListening -> "文字起こし中　停止して内容を確認"
         kanariaModelState.isDownloading -> "モデル準備中"
         !kanariaModelState.isInstalled -> "モデル未準備"
         else -> "停止中"

@@ -50,6 +50,7 @@ internal fun PageOverviewSheet(
   onMove: (Set<String>, Int) -> Unit,
   onDeletePage: (Int) -> Unit,
   onRestoreDeletedPage: (String) -> Unit,
+  onRestoreBatch: (Set<String>) -> Unit = { it.forEach(onRestoreDeletedPage) },
   bookmarks: List<ExcerptBookmark> = emptyList(),
   readOnly: Boolean = false,
   onDuplicateMany: ((Set<String>) -> Unit)? = null,
@@ -66,7 +67,7 @@ internal fun PageOverviewSheet(
   var selected by remember { mutableStateOf(emptySet<String>()) }
   var deleting by remember { mutableStateOf<Set<String>?>(null) }
   var locating by remember(selected, selecting) { mutableStateOf(false) }
-  var undoId by remember { mutableStateOf<String?>(null) }
+  var undoIds by remember { mutableStateOf(emptySet<String>()) }
   var dragging by remember { mutableStateOf<String?>(null) }
   var target by remember { mutableStateOf<String?>(null) }
   val scope = rememberCoroutineScope()
@@ -97,11 +98,11 @@ internal fun PageOverviewSheet(
         }
       }
       if (mode == 1 || mode == 2) Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(if (mode == 1) "しおり・目次　画像" else "しおり・目次　一覧", Modifier.weight(1f))
+        Text(if (mode == 1) "しおりを画像で見る" else "しおりを一覧で見る", Modifier.weight(1f))
         if (!readOnly && onBookmark != null) TextButton(onClick = onBookmark) { Text("現在のページに追加") }
       }
-      if (undoId != null && deletedPages.any { it.id == undoId }) {
-        TextButton(onClick = { undoId?.let(onRestoreDeletedPage); undoId = null }) { Text("削除を元に戻す") }
+      if (undoIds.isNotEmpty() && undoIds.all { id -> deletedPages.any { it.id == id } }) {
+        TextButton(onClick = { onRestoreBatch(undoIds); undoIds = emptySet() }) { Text("削除を元に戻す") }
       }
       if (mode < 2) {
         val maxPage = pages.size - (selected.size - 1).coerceAtLeast(0)
@@ -216,7 +217,7 @@ internal fun PageOverviewSheet(
         if (selecting && selected.isNotEmpty()) {
           Row(Modifier.horizontalScroll(rememberScrollState())) {
             if (onDuplicateMany != null) TextButton({ onDuplicateMany(selected); reset() }) { Text("複製") }
-            if (onExportMany != null) TextButton({ onExportMany(selected) }) { Text("選択をPDFに") }
+            if (onExportMany != null) TextButton({ onExportMany(selected); onDismiss() }) { Text("選択をPDFに") }
             if (onDeleteMany != null) TextButton({ deleting = selected },
               enabled = selected.size < pages.size && selected.size <= 20) { Text("ゴミ箱に移動") }
           }
@@ -272,8 +273,8 @@ internal fun PageOverviewSheet(
         confirmButton = { TextButton(onClick = {
           if (ids.size == 1) {
             val index = pages.indexOfFirst { it.id in ids }
-            if (index >= 0 && pages.size > 1) { undoId = ids.first(); onDeletePage(index) }
-          } else { undoId = null; onDeleteMany?.invoke(ids) }
+            if (index >= 0 && pages.size > 1) { undoIds = ids.toSet(); onDeletePage(index) }
+          } else { undoIds = ids.toSet(); onDeleteMany?.invoke(ids) }
           reset()
           deleting = null
         }) { Text("移動する") } }, dismissButton = { TextButton(onClick = { deleting = null }) { Text("キャンセル") } })

@@ -104,7 +104,7 @@ enum class EraserSize(val label: String, val radiusDp: Float) {
 
   fun radiusPx(density: Float, pressure: Float, pressureEnabled: Boolean, diameter: Float = 0f): Float {
     val factor = if (pressureEnabled && pressure.isFinite()) 0.75f + 0.5f * pressure.coerceIn(0f, 1f) else 1f
-    val radius = if (diameter in 2f..48f) diameter / 2f else radiusDp
+    val radius = if (diameter in ERASER_WIDTH) diameter / 2f else radiusDp
     return radius * density * factor
   }
 }
@@ -572,6 +572,7 @@ data class PdfExportOptions(
   val jpegQuality: Int = 82,
   val asSpread: Boolean = false,
   val pageSelection: Set<String> = emptySet(),
+  val coverRevealedTapes: Boolean = false,
 )
 
 /**

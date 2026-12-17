@@ -17,6 +17,19 @@ import org.junit.runner.RunWith
 class AnnotationTouchTest {
   @get:Rule val rule = createComposeRule()
 
+  @Test fun saveSelectedPagesWithPhysicalTap() {
+    var saved: com.mynote.app.data.PdfExportOptions? = null
+    val selection = setOf("p2", "p4")
+    rule.setContent { MyNoteTheme {
+      com.mynote.app.ui.editor.ExportSheet(selection = selection, scopeLabel = "選択2枚　ノート順 2, 4",
+        onDismiss = {}, onExportPdf = { saved = it }, onExportPng = { _, _ -> }, onExportMarkdown = {},
+        onExportBackup = {}, onSharePdfToDrive = {}, onShareBackupToDrive = {})
+    } }
+    rule.waitForIdle()
+    rule.onNodeWithText("PDFを保存（選択2枚）").assertIsDisplayed().performTouchInput { click() }
+    rule.runOnIdle { assertEquals(selection, saved?.pageSelection) }
+  }
+
   @Test fun touchIndexedPageAfterLoadingAnnotations() {
     val pages = List(4) { PageMeta(id = "p$it") }
     val objs = PageObjects(stickyNotes = listOf(StickyNoteItem(x = 0f, y = 0f, title = "重要")))

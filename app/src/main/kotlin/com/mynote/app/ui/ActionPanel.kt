@@ -68,7 +68,7 @@ internal fun ActionPanel(title: String, hint: String, actions: List<PanelAction>
     key(active, query) {
       BoxWithConstraints(Modifier.weight(1f, fill = false).fillMaxWidth()) {
         val columns = when {
-          maxWidth >= 520.dp -> 3
+          maxWidth >= 520.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.4f -> 3
           maxWidth >= 275.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.5f -> 2
           else -> 1
         }
