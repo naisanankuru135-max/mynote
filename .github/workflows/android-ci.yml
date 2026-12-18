@@ -26,6 +26,8 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Run unit & Robolectric Compose UI tests
+        env:
+          JAVA_TOOL_OPTIONS: "-Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2"
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
       - name: Upload test report

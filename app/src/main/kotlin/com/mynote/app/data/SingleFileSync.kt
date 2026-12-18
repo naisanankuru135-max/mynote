@@ -35,6 +35,16 @@ internal suspend fun <T> withVaultUri(context: Context, uri: Uri, writable: Bool
       val output = android.os.ParcelFileDescriptor.AutoCloseOutputStream(android.os.ParcelFileDescriptor.dup(fd.fileDescriptor))
       output.use {
         val writer = output.channel
+        // Android's local MediaProvider can hold its own lock on a newly created file.
+        // Serialize MyNote writers across local URI aliases without locking provider internals.
+        if (uri.authority in setOf("media", "com.android.providers.media.documents",
+            "com.android.externalstorage.documents", "com.android.providers.downloads.documents")) {
+          RandomAccessFile(File(context.noBackupFilesDir,"local-vault.lock"),"rw").use { gate ->
+            val exclusive = gate.channel.tryLock() ?: throw IOException("使用中")
+            try { return body(VaultFile(reader,writer,checkActive)) }
+            finally { exclusive.release() }
+          }
+        }
         val lock = try { writer.tryLock() } catch (_: IOException) {
           throw VaultProblem("この保存先は書き込みロックに対応していません。端末内のファイルを選んでください")
         } ?: throw IOException("使用中")
