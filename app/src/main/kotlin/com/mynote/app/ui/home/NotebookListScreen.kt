@@ -252,6 +252,9 @@ fun NotebookListScreen(
   var showFsrsDialog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
   var showCreateFolderDialog by remember { mutableStateOf(false) }
   var showSettingsDialog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+  var showFileSync by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+  val syncStatus by com.mynote.app.data.SingleFileSync.status.collectAsStateWithLifecycle()
+  if (showFileSync) FileSyncDialog { showFileSync = false }
   var showGoogleDriveSheet by remember { mutableStateOf(false) }
   var showStudyDashboard by remember { mutableStateOf(false) }
   var showBundleBuilder by remember { mutableStateOf(false) }
@@ -580,6 +583,15 @@ fun NotebookListScreen(
           }
         },
         actions = {
+          if (!library && syncStatus.name.isNotBlank()) {
+            IconButton({ showFileSync = true }) {
+              if (syncStatus.busy) CircularProgressIndicator(Modifier.size(20.dp))
+              else Icon(if (!syncStatus.failed && syncStatus.last != 0L &&
+                  (syncStatus.message.startsWith("同期完了") || syncStatus.message == "変更はありません")) Icons.Default.CloudDone
+                else Icons.Default.CloudSync, "1ファイル同期　" + syncStatus.message,
+                tint = if (syncStatus.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+            }
+          }
           if (!library) {
             IconButton(onClick = { navigate(ShelfTab.LIBRARY, false); focusSearch = true }) { Icon(Icons.Default.Search, "検索") }
             IconButton(onClick = { showSettingsDialog = true }) { Icon(Icons.Default.Settings, "設定") }
@@ -617,6 +629,7 @@ fun NotebookListScreen(
               }
               androidx.compose.material3.HorizontalDivider()
               action("設定", Icons.Default.Settings) { showSettingsDialog = true }
+              action("1ファイル同期", Icons.Default.CloudSync) { showFileSync = true }
               action("Google Drive 連携", Icons.Default.CloudSync) { showGoogleDriveSheet = true }
               androidx.compose.material3.HorizontalDivider()
               action("まとめノートを作る", Icons.AutoMirrored.Filled.LibraryBooks) { showBundleBuilder = true }
@@ -1534,6 +1547,7 @@ fun NotebookListScreen(
     AppSettingsDialog(
       settings = uiState.settings,
       onArrange = { arrange = true },
+      onFileSync = { showFileSync = true },
       availableModels = uiState.availableModels,
       customFonts = uiState.customFonts,
       isFetchingModels = uiState.isFetchingModels,
@@ -3209,7 +3223,7 @@ private fun GoogleDriveSheet(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        Text("Drive API 自動クラウド同期 & 資料取込", style = MaterialTheme.typography.labelLarge)
+        Text("従来のDrive同期・資料取込（Google連携）", style = MaterialTheme.typography.labelLarge)
         if (isDriveConnected) {
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Icon(Icons.Default.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
@@ -3220,7 +3234,7 @@ private fun GoogleDriveSheet(
 
       if (!isDriveConnected) {
         Text(
-          text = "1タップで Google アカウントと連携すると、「MyNote_Backups」自動同期と Google ドキュメント・スライドの PDF 変換取込が使えます。",
+          text = "1タップで Google アカウントと連携すると、「MyNote_Backups」への手動同期と Google ドキュメント・スライドの PDF 変換取込が使えます。",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -3595,6 +3609,7 @@ private fun CreateNotebookDialog(
 
 @Composable
 private fun AppSettingsDialog(
+  onFileSync: () -> Unit,
   settings: AppSettings,
   onArrange: () -> Unit,
   availableModels: List<String>,
@@ -3673,6 +3688,7 @@ private fun AppSettingsDialog(
         modifier = Modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
+        OutlinedButton(onFileSync,Modifier.fillMaxWidth()) { Text("1ファイル同期") }
         TextButton(onClick = onArrange) { Text("ホームの表示・フォルダの順序") }
         OptionSection("ペンと指の操作", "描画・図形補正・レーザー") {
           Text("ペン使用時の指の動作")
@@ -3782,7 +3798,7 @@ private fun AppSettingsDialog(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
             Column(modifier = Modifier.weight(1f)) {
-              Text("Google Drive 自動連携", style = MaterialTheme.typography.labelLarge)
+              Text("Google Drive 連携（従来方式）", style = MaterialTheme.typography.labelLarge)
               Text(
                 text = if (isDriveLinked) "連携済み（自動更新・同期/資料取込有効）" else "未連携（1タップで連携可能）",
                 style = MaterialTheme.typography.bodySmall,

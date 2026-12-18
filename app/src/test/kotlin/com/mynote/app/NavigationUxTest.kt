@@ -22,6 +22,27 @@ import org.robolectric.annotation.Config
 class NavigationUxTest {
   @get:Rule val rule = createComposeRule()
 
+  @Test fun singleFileSetupAndRecoveryAreReachableWithoutSigningIn() {
+    val sync = com.mynote.app.data.SingleFileSync
+    val saved = sync.status.value
+    try {
+      sync.status.value = com.mynote.app.data.VaultStatus()
+      rule.setContent { MyNoteTheme { FileSyncDialog {} } }
+      rule.onNodeWithText("同期ファイルを新規作成").performScrollTo().assertIsDisplayed()
+      rule.onNodeWithText("既存の同期ファイルを開く").performScrollTo().assertIsDisplayed()
+      rule.onNodeWithText("Wi-Fi接続時のみ").performScrollTo().assertIsDisplayed()
+      rule.onNodeWithText("連携する").assertDoesNotExist()
+      rule.runOnIdle {
+        sync.status.value = com.mynote.app.data.VaultStatus(name = "sample.mynote",failed = true,message = "要確認")
+      }
+      rule.onNodeWithText("再試行").performScrollTo().assertIsDisplayed()
+      rule.onNodeWithText("過去の版から復元").performScrollTo().assertIsDisplayed()
+      rule.onNodeWithText("この端末の同期を解除").performScrollTo().tapInDialog()
+      rule.onNodeWithText("戻る").performClick()
+      rule.onNodeWithText("sample.mynote").assertExists()
+    } finally { sync.status.value = saved }
+  }
+
   @Test fun dockShowsThreeDestinationsOnSmallPhone() {
     val taps = mutableListOf<ShelfTab>()
     rule.setContent { MyNoteTheme { ShelfNavigation(ShelfTab.HOME, 12) { taps.add(it) } } }

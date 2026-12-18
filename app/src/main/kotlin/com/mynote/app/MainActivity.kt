@@ -94,6 +94,7 @@ class MainActivity : FragmentActivity() {
   }
 
   private fun startContent() {
+    com.mynote.app.data.SingleFileSync.start(applicationContext)
     com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(applicationContext)
 
     enableEdgeToEdge()

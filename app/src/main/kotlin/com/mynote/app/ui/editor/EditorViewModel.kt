@@ -455,6 +455,7 @@ class EditorViewModel(
   private var copiedLassoObjects: PageObjects = PageObjects()
 
   init {
+    if (repository is com.mynote.app.data.FileNotebookRepository) com.mynote.app.data.SingleFileSync.enterEditor()
     startPersistenceWorker()
     loadNotebook()
     observeAudio()
@@ -9971,7 +9972,10 @@ class EditorViewModel(
       }
       if (docSnap != null) repository.pruneOrphanMediaFiles(notebookId)
     }
-    persistenceQueue.trySend { idleWork.close() }
+    persistenceQueue.trySend {
+      idleWork.close()
+      if (repository is com.mynote.app.data.FileNotebookRepository) com.mynote.app.data.SingleFileSync.exitEditor(getApplication<Application>())
+    }
     persistenceQueue.close()
     ambientSoundEngine.stop()
     liveSpeechTranscriber.stop()

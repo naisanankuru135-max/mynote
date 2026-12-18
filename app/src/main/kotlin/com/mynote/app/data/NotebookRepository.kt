@@ -334,6 +334,98 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   }
   @Volatile private var lastAutoBackupAttemptMs: Long = 0L
 
+  // Network and hashing happen outside ioMutex. A late local save invalidates the entire plan.
+  @Volatile internal var vaultEpoch = 0L
+    private set
+  private var applyingVault = false
+  private fun vaultDirty() {
+    vaultEpoch++
+    if (!applyingVault) appContext?.let { SingleFileSync.changed(it) }
+  }
+
+  internal suspend fun vaultShelf(): LocalShelf = ioMutex.withLock {
+    ensureRoot()
+    inkTail.flush()
+    LocalShelf(vaultEpoch, notebooksDir, readIndexStrictLocked(), readFoldersStrictLocked(),
+      if (tombstonesFile.exists()) readJson<SyncTombstones>(tombstonesFile) else SyncTombstones())
+  }
+
+  private val rollbackDir get() = File(rootDir, "vault-rollback")
+  private val vaultCatalog get() = listOf(indexFile,indexMirror,foldersFile,folderMirror,tombstonesFile)
+  private fun recoverVault() {
+    val pending = rollbackDir
+    val journal = File(pending,"pending")
+    if (!journal.exists()) return
+    for (id in journal.readLines().filter { it.isNotBlank() }) {
+      vaultCheck(safeVaultName(id))
+      val old = File(pending,"books/$id")
+      val target = File(notebooksDir,id)
+      if (old.exists()) {
+        if (target.exists()) check(target.deleteRecursively())
+        check(old.renameTo(target))
+      } else if (File(pending,"new/$id").exists()) check(target.deleteRecursively())
+    }
+    for (f in vaultCatalog) {
+      val old = File(pending,f.name)
+      if (old.exists()) atomicWrite(f,old.readText()) else if (f.exists()) check(f.delete())
+    }
+    check(journal.delete())
+    pending.deleteRecursively()
+  }
+
+  internal suspend fun applyVault(
+    before: LocalShelf, plan: VaultPlan, staged: File, incoming: List<NotebookMeta>,
+    checkActive: () -> Unit,
+  ) = ioMutex.withLock {
+    checkActive()
+    vaultCheck(before.epoch == vaultEpoch, "編集が進んだため同期をやり直します")
+    val folders = plan.next.folders
+    if (plan.changed.isEmpty() && plan.removed.isEmpty() && folders.toSet() == before.folders.toSet() &&
+      plan.next.deleted.notebooks.toSet() == before.deleted.notebooks.toSet() &&
+      plan.next.deleted.folders.toSet() == before.deleted.folders.toSet()) return@withLock
+    val now = System.currentTimeMillis()
+    val old = before.books.associateBy { it.id }
+    val updated = before.books.filterNot { it.id in plan.changed }.map {
+      if (it.id in plan.removed) it.copy(deletedAtMs = now) else it
+    } + incoming
+    vaultCheck(updated.distinctBy { it.id }.size == updated.size)
+    val pending = rollbackDir
+    recoverVault()
+    if (pending.exists()) check(pending.deleteRecursively())
+    File(pending,"books").mkdirs()
+    File(pending,"new").mkdirs()
+    for (file in vaultCatalog) if (file.exists()) file.copyTo(File(pending,file.name))
+    for (id in plan.changed) {
+      vaultCheck(safeVaultName(id))
+      val dest = File(notebooksDir,id)
+      if (dest.exists()) vaultCheck(old.containsKey(id),"未登録のノートを保護しました")
+      else File(pending,"new/$id").createNewFile()
+    }
+    val journal = File(pending,"pending")
+    atomicWrite(journal,plan.changed.joinToString("\n"))
+    applyingVault = true
+    try {
+      for (id in plan.changed) {
+        val dest = File(notebooksDir,id)
+        if (dest.exists()) check(dest.renameTo(File(pending,"books/$id")))
+        check(File(staged,id).renameTo(dest))
+        appContext?.let { PdfEditPreviewCache.deleteNotebookCache(it,id) }
+      }
+      layerDelta.invalidateRestoredFiles()
+      pageTextIndex.clear()
+      writeIndexLocked(updated)
+      writeFoldersLocked(folders)
+      writeTombstonesLocked(plan.next.deleted)
+      check(journal.delete())
+      pending.deleteRecursively()
+      _folders.value = folders.sortedBy { it.sortOrder }
+      publishIndex(updated)
+    } finally {
+      applyingVault = false
+      recoverVault()
+    }
+  }
+
   override suspend fun refreshNotebooks() {
     val (loaded, loadedFolders, loadedSettings) = withContext(Dispatchers.IO) {
       ioMutex.withLock {
@@ -936,6 +1028,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   private suspend fun writeInk(file: File, strokes: List<TimedStroke>, incremental: Boolean) = withContext(Dispatchers.IO) {
     ioMutex.withLock {
       file.parentFile?.mkdirs()
+      vaultDirty()
       if (incremental) {
         val prefix = layerDelta.prefixOf(file, strokes)
         if (prefix != null && inkTail.stage(file, prefix, strokes, StrokeSerialization::serialize)) return@withLock
@@ -970,6 +1063,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     ioMutex.withLock {
       val file = objectsFile(notebookId, pageId)
       atomicWrite(file, json.encodeToString(objects), stagePage = true)
+      vaultDirty()
       pageTextIndex.invalidate(file)
     }
   }
@@ -2226,6 +2320,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   private fun ensureRoot() {
     if (!rootDir.exists()) rootDir.mkdirs()
     if (!notebooksDir.exists()) notebooksDir.mkdirs()
+    if (rollbackDir.exists()) recoverVault()
     // Initialize only a genuinely empty library, before the first document is created.
     if (!indexFile.exists() && !indexMirror.exists()) {
       val existing = notebooksDir.listFiles() ?: throw IOException("ノートの保存先を確認できません")
@@ -2296,6 +2391,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   }
 
   private fun writeIndexLocked(items: List<NotebookMeta>) {
+    vaultDirty()
     val raw = json.encodeToString(items)
     atomicWrite(indexFile, raw)
     try {
@@ -2326,6 +2422,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   }
 
   private fun writeFoldersLocked(items: List<NotebookFolder>) {
+    vaultDirty()
     val raw = json.encodeToString(items)
     atomicWrite(foldersFile, raw)
     try {
@@ -2346,6 +2443,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   }
 
   private fun writeTombstonesLocked(tombstones: SyncTombstones) {
+    vaultDirty()
     val pruned = SyncTombstones(
       notebooks = tombstones.notebooks.sortedByDescending { it.deletedAtMs }.take(500),
       folders = tombstones.folders.sortedByDescending { it.deletedAtMs }.take(500),

@@ -1,0 +1,51 @@
+package com.mynote.app
+
+import android.content.Context
+import android.content.ContentValues
+import android.provider.MediaStore
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.mynote.app.data.*
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.UUID
+
+@RunWith(AndroidJUnit4::class)
+class VaultProviderTest {
+  @Test fun mediaStoreAppendReopenAndConflict() = runBlocking {
+    if (android.os.Build.VERSION.SDK_INT < 29) return@runBlocking
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val root = File(context.cacheDir,UUID.randomUUID().toString())
+    val resolver = context.contentResolver
+    val uri = requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,ContentValues().apply {
+      put(MediaStore.MediaColumns.DISPLAY_NAME, "test-" + root.name + ".mynote")
+      put(MediaStore.MediaColumns.MIME_TYPE,"application/octet-stream")
+    }))
+    try {
+      val a = FileNotebookRepository(File(root,"A"))
+      val b = FileNotebookRepository(File(root,"B"))
+      val book = a.createNotebook("test",NotebookMode.PAGED,PaperTemplate.GRID,0xff000000L)
+      val page = book.pageIds.first()
+      val initial = withVaultUri(context,uri,true) { VaultEngine(a,it).sync(null,true,File(root,"localA")) }
+      withVaultUri(context,uri,false) { assertEquals(initial.anchor,it.revision().anchor()) }
+      val second = withVaultUri(context,uri,true) { VaultEngine(b,it).sync(null) }
+      assertEquals(0L,second.sent)
+      val before = resolver.openInputStream(uri)!!.use { it.readBytes() }
+      a.savePageObjects(book.id,page,PageObjects(textBoxes = listOf(TextBoxItem(x=2f,y=3f,text="A"))))
+      b.savePageObjects(book.id,page,PageObjects(textBoxes = listOf(TextBoxItem(x=2f,y=3f,text="B"))))
+      withVaultUri(context,uri,true) { VaultEngine(a,it).sync(initial.anchor) }
+      val result = withVaultUri(context,uri,true) { VaultEngine(b,it).sync(second.anchor,backup = File(root,"localB")) }
+      assertEquals(1,result.conflicts)
+      assertEquals(2,b.notebooks.first().size)
+      assertArrayEquals(before,resolver.openInputStream(uri)!!.use { it.readBytes().copyOf(before.size) })
+      withVaultUri(context,uri,false) { assertEquals(result.anchor,it.revision().anchor()) }
+    } finally {
+      resolver.delete(uri,null,null)
+      root.deleteRecursively()
+    }
+  }
+}
