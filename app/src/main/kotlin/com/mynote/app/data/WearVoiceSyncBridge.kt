@@ -171,7 +171,10 @@ class WearVoiceSyncReceiver : BroadcastReceiver() {
             ),
             apiKey = settings.geminiApiKey,
             geminiModel = settings.geminiModel,
-          )
+          ).onSuccess {
+            context.getSharedPreferences("recent_actions", 0).edit()
+              .putLong("watch_received", System.currentTimeMillis()).apply()
+          }
         }
       } finally {
         pendingResult.finish()

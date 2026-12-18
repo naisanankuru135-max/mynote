@@ -1,11 +1,15 @@
 package com.mynote.app.ui.editor
 
 import androidx.compose.foundation.*
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -89,24 +93,91 @@ internal fun toolbarColor(skin: ToolbarSkin): Color = with(MaterialTheme.colorSc
 }
 
 @Composable
-internal fun ToolbarPreview(settings: AppSettings, pens: List<com.mynote.app.data.PenSlot> = emptyList()) {
-  Surface(color = toolbarColor(settings.toolbarSkin), shape = MaterialTheme.shapes.medium,
-    contentColor = if (settings.toolbarSkin == ToolbarSkin.HIGH_CONTRAST) Color.White else MaterialTheme.colorScheme.onSurface,
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-    Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-      Text("筆記中の表示", style = MaterialTheme.typography.labelMedium)
-      if (settings.hideToolsWhileWriting && (!settings.simpleToolbar || !settings.keepPenBar)) {
-        Text("用紙だけを表示")
-      } else Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        pens.forEach { PenKeyPreview(it) }
-        val labels = (if (pens.isEmpty()) listOf("ペン","蛍光","消去") else listOf("消去")) + if (settings.hideToolsWhileWriting) emptyList() else listOf("なげなわ","図形")
-        labels.forEach { label ->
-          Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            ToolGlyph(label, LocalContentColor.current)
-            if (settings.showToolLabels && !settings.simpleToolbar && label !in listOf("ペン","蛍光")) Text(label, style = MaterialTheme.typography.labelSmall)
+internal fun ToolbarPreview(state: EditorUiState) {
+  val settings = state.settings
+  val config = androidx.compose.ui.platform.LocalConfiguration.current
+  val simple = settings.simpleToolbar
+  val pos = when {
+    simple -> ToolbarPosition.BOTTOM
+    config.screenWidthDp >= config.screenHeightDp -> settings.landscapeToolbarPosition
+    else -> settings.portraitToolbarPosition
+  }
+  val side = pos == ToolbarPosition.LEFT || pos == ToolbarPosition.RIGHT
+  val mini = simple && settings.hideToolsWhileWriting && settings.keepPenBar
+  val pens = penRail(state.penBox, state.meta?.favoritePenIds.orEmpty())
+  Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+    Text("筆記中の表示 · ${pos.displayName}", style = MaterialTheme.typography.labelMedium)
+    if (settings.hideToolsWhileWriting && !mini) {
+      Text("用紙だけを表示")
+    } else {
+      val viewport = if (side) Modifier.heightIn(max = 210.dp).verticalScroll(rememberScrollState())
+        else Modifier.horizontalScroll(rememberScrollState())
+      Box(viewport.clearAndSetSemantics {}) {
+        Box(if (side) Modifier.heightIn(max = config.screenHeightDp.dp) else Modifier.widthIn(max = config.screenWidthDp.dp)) {
+          EditorToolBar(activeTool = state.activeTool, hasPdf = state.meta?.hasPdf == true,
+            activeLayerLocked = state.activeLayer?.isLocked == true, showLabels = settings.showToolLabels,
+            vertical = side, toolbarPosition = pos, toolbarSkin = settings.toolbarSkin, simple = simple,
+            editLayerMode = state.editLayerMode, stylusOnlyDrawing = settings.stylusOnlyDrawing,
+            fingerMode = settings.effectiveFingerMode, isCanvasLocked = state.isCanvasLocked,
+            compact = settings.compactTools, favorites = settings.favoriteTools, groupOrder = settings.toolGroupOrder,
+            pens = pens, pickedId = state.currentSlot.id, mono = settings.einkModeEnabled, mini = mini,
+            marker = state.currentSlot.toolType == PenToolType.HIGHLIGHTER,
+            customEraserDiameter = settings.customEraserDiameter, eraserSize = settings.eraserSize,
+            eraserMode = state.eraserMode, availableWidth = config.screenWidthDp, onSelectTool = {})
+          Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures {} })
+        }
+      }
+    }
+  }
+}
+
+internal fun matchesSetting(query: String, section: String, keywords: String): Boolean {
+  val words = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() && !section.contains(it, true) }
+  return words.isNotEmpty() && words.all { keywords.contains(it, true) }
+}
+
+@Composable
+internal fun PaperContrastSamples() {
+  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    listOf("原稿", "E-Ink", "反転").forEachIndexed { i, name ->
+      Column(Modifier.weight(1f)) {
+        Text(name,style = MaterialTheme.typography.labelMedium)
+        Surface(color = if (i == 2) Color(0xff16202a) else Color.White,shape = MaterialTheme.shapes.small,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
+          Column(Modifier.fillMaxWidth().padding(8.dp)) {
+            Text("ABC", color = if (i == 2) Color.White else Color.Black)
+            Text("x² = 4", color = listOf(Color(0xff2263ab),Color.Black,Color(0xffffcf8c))[i])
           }
         }
       }
     }
   }
+}
+
+@Composable
+internal fun HandPreview(left: Boolean, bar: Boolean, right: Boolean) {
+  Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceVariant) {
+    Row(Modifier.fillMaxWidth().padding(12.dp),horizontalArrangement = Arrangement.SpaceBetween) {
+      listOf(false,true).forEach { side ->
+        Column {
+          Text(if (left == side) "ズーム" else "ペン色")
+          if (bar && right == side) Text("▣ 片手バー")
+          if (left != side) Text("✍ 書く手")
+        }
+      }
+    }
+  }
+}
+
+@Composable
+internal fun MiniPage(repository: NotebookRepository, meta: NotebookMeta, page: PageMeta) {
+  val sample by produceState<android.graphics.Bitmap?>(null,page.id,meta.id) {
+    value = null
+    kotlinx.coroutines.delay(180)
+    value = try { PdfHelper.handoutSample(repository,meta,listOf(page),PdfExportOptions()) }
+    catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+    catch (_: Exception) { null }
+    catch (_: OutOfMemoryError) { null }
+  }
+  sample?.let { Image(it.asImageBitmap(), "保存済みページの見本",Modifier.size(88.dp)) } ?: Text("見本なし")
 }

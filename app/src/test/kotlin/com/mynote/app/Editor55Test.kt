@@ -93,7 +93,7 @@ class Editor55UiTest {
     val field = rule.onNode(hasSetTextAction())
     field.performTextInput("存在しない機能")
     rule.onNodeWithText("すべての機能を見る").assertIsDisplayed().performClick()
-    rule.onNodeWithContentDescription("電卓をお気に入りに追加").performClick()
+    rule.onNodeWithContentDescription("電卓を固定").performClick()
     rule.onNodeWithContentDescription("戻る").performClick()
     rule.onNodeWithText("電卓").assertIsDisplayed().performClick()
     assertTrue(launched)
@@ -142,7 +142,8 @@ class Editor55UiTest {
     for (label in listOf("タイトル・タグ", "用紙・質感", "スタンプ・貼り付け", "ペン・指・ページ表示",
         "ツールバー・操作設定", "利き手・画面表示", "感度・温色・音量", "ペンのボタン割り当て")) {
       rule.onNode(hasSetTextAction()).performTextReplacement(label)
-      rule.onNode(hasText(label) and hasClickAction() and !hasSetTextAction()).assertIsDisplayed().performClick()
+      val shown = if (label == "ペン・指・ページ表示") "ペンと指" else label
+      rule.onNode(hasText(shown) and hasClickAction() and !hasSetTextAction()).assertIsDisplayed().performClick()
       rule.onNodeWithContentDescription("機能一覧へ").performClick()
       rule.onNode(hasSetTextAction()).assertTextContains(label)
     }

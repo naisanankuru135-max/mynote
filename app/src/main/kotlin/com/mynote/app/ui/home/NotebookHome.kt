@@ -116,13 +116,17 @@ internal fun NotebookHome(
             color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(20.dp)) {
             Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-              Cover(latest, Modifier.size(62.dp, 82.dp), cover)
+              val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 720
+              Cover(latest, if (wide) Modifier.size(90.dp, 116.dp) else Modifier.size(62.dp, 82.dp), cover)
               Column(Modifier.weight(1f, fill = false).widthIn(max = 520.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                   Text(latest.title, Modifier.weight(1f).padding(end = 6.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                   Text(if (latest.mode == NotebookMode.PAGED && pages > 0) "${index+1} / $pages" else latest.mode.displayName,
                     style = MaterialTheme.typography.labelMedium)
+                }
+                folders.firstOrNull { it.id == latest.folderId }?.let {
+                  Text(it.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                 }
                 if (latest.mode == NotebookMode.PAGED && pages > 1) LinearProgressIndicator(
                   progress = { (index+1f)/pages }, modifier = Modifier.fillMaxWidth().height(4.dp))
@@ -132,7 +136,7 @@ internal fun NotebookHome(
                   Text("開く →", style = MaterialTheme.typography.labelLarge)
                 }
               }
-              if (single) FavoriteKey(latest, pin)
+              FavoriteKey(latest, pin)
             }
           }
         }
@@ -140,8 +144,8 @@ internal fun NotebookHome(
       "ピン留め" -> if (latest != null) item("favorites") {
         ShelfRow("お気に入り", cover, if (single) emptyList() else stars, open, pin, favorites, true, if (single) (if (latest.isPinned) "「続きから」のノートを登録中です。" else "「続きから」の ☆ で登録できます。") else if ("最近使ったノート" in sections) "最近使ったノートの ☆ を押すと、ここに並びます。" else "ライブラリで ☆ を押すと、ここに並びます。")
       }
-      "最近使ったノート" -> if (ordered.isNotEmpty()) item("recent") {
-        ShelfRow(section, cover, if (single) emptyList() else ordered.take(12), open, pin, library, false, "直近の1冊は「続きから」に表示中です。")
+      "最近使ったノート" -> if (ordered.size > 1) item("recent") {
+        ShelfRow(section, cover, ordered.take(12), open, pin, library, false, "")
       }
       "お知らせ" -> if (notices != null) item("notices") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { notices() } }
     }

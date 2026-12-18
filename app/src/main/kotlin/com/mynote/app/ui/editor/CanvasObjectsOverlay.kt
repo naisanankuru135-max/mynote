@@ -1303,6 +1303,8 @@ fun CanvasObjectsOverlay(
               idx++
             }
           }
+          Text(if (fixed) "🔒" else "↻", Modifier.align(Alignment.CenterStart).padding(start=8.dp),
+            color = Color(0xFF78350F),style = MaterialTheme.typography.titleLarge)
           Surface(
             color = Color(0xFF78350F),
             shape = RoundedCornerShape(6.dp),
@@ -1326,6 +1328,7 @@ fun CanvasObjectsOverlay(
 
     // 10. Interactive Protractor Overlay (R4-03)
     if (isProtractorVisible && !isReadingMode) {
+      var upper by remember { mutableStateOf(false) }
       val centerScreen = camera.worldToScreenPoint(protractorCenterDp, density)
       val sizeDp = 210f
       val sizePx = sizeDp * density
@@ -1382,9 +1385,10 @@ fun CanvasObjectsOverlay(
         Surface(
           shape = RoundedCornerShape(8.dp),
           color = Color(0xFF0369A1),
-          modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp),
+          modifier = Modifier.align(if (upper) Alignment.TopCenter else Alignment.BottomCenter).padding(vertical = 18.dp),
         ) {
           androidx.compose.foundation.layout.Row {
+            Text(if (upper) "↓" else "↑", color = Color.White,modifier = Modifier.clickable { upper = !upper }.padding(8.dp))
             Text("−15°", color = Color.White, modifier = Modifier.clickable { currentOnRotateProtractor(-15f) }.padding(8.dp))
             Text("${protractorAngleDeg.roundToInt()}° ＋15°", color = Color.White,
               modifier = Modifier.clickable { currentOnRotateProtractor(15f) }.padding(8.dp))

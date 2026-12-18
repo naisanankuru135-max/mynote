@@ -587,6 +587,7 @@ fun NotebookListScreen(
           if (uiState.isSelectionMode) {
             TextButton(onClick = viewModel::clearSelection) { Text("終了") }
           }
+          if (library && !uiState.isSelectionMode) IconButton({ showSettingsDialog = true }) { Icon(Icons.Default.Settings,"設定") }
           if (library) Box {
             IconButton(onClick = { showHomeMenu = true }) {
               Icon(Icons.Default.MoreVert, contentDescription = "表示・学習・設定")
@@ -601,8 +602,8 @@ fun NotebookListScreen(
                 )
               }
               if (uiState.filter != NotebookFilter.TRASH) {
+                action("並び替え　" + if (uiState.recent != null) "最近開いた順" else uiState.sortOrder.displayName, Icons.AutoMirrored.Filled.Sort) { showSortMenu = true }
                 action("ホームの表示・フォルダの順序", Icons.Default.GridView) { arrange = true }
-                action("並び替え　${uiState.sortOrder.displayName}", Icons.AutoMirrored.Filled.Sort) { showSortMenu = true }
                 action(
                   if (uiState.isListView || uiState.settings.compactHomeListMode) "グリッド表示" else "リスト表示",
                   if (uiState.isListView || uiState.settings.compactHomeListMode) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
@@ -655,7 +656,7 @@ fun NotebookListScreen(
       if (tab == ShelfTab.STUDY) {
         StudyDashboardSheet(stats = uiState.studyStats, notebookCount = uiState.allActiveNotebooks.size,
           dueCount = uiState.dueFsrsTapes.size, embedded = true, onDismiss = {},
-          onReview = { showFsrsDialog = true }, onBundle = { showBundleBuilder = true })
+          onCreate = { showQuickCreateSheet = true }, onReview = { showFsrsDialog = true }, onBundle = { showBundleBuilder = true })
       } else Column(
         modifier = Modifier
           .fillMaxSize()
@@ -688,6 +689,7 @@ fun NotebookListScreen(
             FilterChip(selected = uiState.filter == NotebookFilter.PINNED,
               onClick = { viewModel.onFilterSelected(if (uiState.filter == NotebookFilter.PINNED) NotebookFilter.ALL else NotebookFilter.PINNED) },
               label = { Text("お気に入り") })
+            if (uiState.filter != NotebookFilter.TRASH) TextButton({ showSortMenu = true }) { Text((if (uiState.recent != null) "最近開いた順" else uiState.sortOrder.displayName) + " ▾") }
           }
           if (uiState.allTags.isNotEmpty() && uiState.filter != NotebookFilter.TRASH) {
             Box {
@@ -764,7 +766,7 @@ fun NotebookListScreen(
                     Text("最初の1ページ", style = MaterialTheme.typography.titleMedium)
                     Text("右下の＋で方眼ノートやPDFを開けます。",
                       style = MaterialTheme.typography.bodyMedium)
-                    if (uiState.settings.stylusOnlyDrawing) Text("指で書くときは、編集画面の「＋」または「道具」から「指で描く」を選びます。",
+                    if (uiState.settings.stylusOnlyDrawing) Text("指で書くときは、編集画面の「機能と設定」→「ペンと指」で指の動作を描画にします。",
                       style = MaterialTheme.typography.bodySmall)
                   }
                 }
@@ -1076,11 +1078,11 @@ fun NotebookListScreen(
     ImportReview(uri, importKind, destination, { reviewUri = null }, {
       reviewUri = null
       if (importKind == ImportKind.PHOTO) launchCameraCapture() else launchDocumentScanner()
-    }, rescan = { launchDocumentScanner(it) }, busy = replacing, notice = if (importKind == ImportKind.SCAN) scanNotice else null) {
+    }, rescan = { launchDocumentScanner(it) }, scanner = { reviewUri = null; launchDocumentScanner() }, busy = replacing, notice = if (importKind == ImportKind.SCAN) scanNotice else null) { highContrast ->
       reviewUri = null
       when (importKind) {
         ImportKind.PDF, ImportKind.SCAN -> viewModel.importPdf(context, uri, onOpenNotebook)
-        ImportKind.PHOTO -> viewModel.importImageAsNotebook(context, uri, onOpenNotebook)
+        ImportKind.PHOTO -> viewModel.importImageAsNotebook(context, uri, onOpenNotebook, highContrast)
         ImportKind.OFFICE -> viewModel.importOfficeOrEpub(context, uri, onOpenNotebook)
         ImportKind.MARKDOWN -> viewModel.importMarkdownAsNotebook(context, uri, onOpenNotebook)
       }
@@ -1120,6 +1122,7 @@ fun NotebookListScreen(
       onCreateFolder = { navigate(ShelfTab.LIBRARY, false); showCreateFolderDialog = true },
       onImportMultiPdf = { multiPdfPickerLauncher.launch(arrayOf("application/pdf")) },
       onCreateDiary = { showCreateDiaryDialog = true },
+      lastSummary = uiState.smartAccessBundle,
       onOpenSmartViews = {
         viewModel.loadSmartAccessBundle()
         showSmartAccessSheet = true
@@ -1249,6 +1252,7 @@ fun NotebookListScreen(
 
   if (showWebClipperDialog) {
     WebClipperDialog(
+      destination = destination,
       isBusy = uiState.isV35Busy,
       onClipUrl = { url ->
         showWebClipperDialog = false
@@ -1271,6 +1275,7 @@ fun NotebookListScreen(
 
   if (showWearVoiceDialog) {
     WearVoiceSyncDialog(
+      transferring = viewModel.watchTransfer.value,
       retry = viewModel.watchRetry.value?.let { uri -> { viewModel.importWearVoiceAudioFile(context, uri) } },
       autoSyncEnabled = uiState.settings.wearSyncAutoCreateNotebook,
       onToggleAutoSync = viewModel::toggleWearVoiceAutoSync,
@@ -1321,6 +1326,7 @@ fun NotebookListScreen(
 
   if (showCitationAskDialog) {
     AskNotesAndLatexDialog(
+      localSearch = viewModel::findForTextTab,
       initialLatex = "",
       isBusy = uiState.isAskingCrossAi,
       citationResult = uiState.citationAnswer,
@@ -1398,9 +1404,13 @@ fun NotebookListScreen(
   }
 
   if (showCreateFolderDialog) {
+    var parent by remember { mutableStateOf(uiState.selectedFolderId) }
     FolderFormDialog(
+      parentChoices = listOf(null to "マイノート") + uiState.folders.map { f ->
+        f.id to buildFolderBreadcrumb(f.id,uiState.folders).joinToString(" › ") { it.name }
+      }, chooseParent = { parent = it },
       title = "新規フォルダ作成",
-      parentPath = destination,
+      parentPath = (listOf("マイノート") + buildFolderBreadcrumb(parent,uiState.folders).map { it.name }).joinToString(" › "),
       initialName = "",
       initialColorHex = COVER_COLOR_PRESETS.first(),
       initialEmoji = "📁",
@@ -1408,7 +1418,7 @@ fun NotebookListScreen(
       onDismiss = { showCreateFolderDialog = false },
       onConfirm = { name, color, emoji ->
         showCreateFolderDialog = false
-        viewModel.createFolder(name, color, iconEmoji = emoji)
+        viewModel.createFolder(name, color, parentId = parent, iconEmoji = emoji)
       },
     )
   }
@@ -2934,6 +2944,8 @@ private fun NotebookCard(
 private fun FolderFormDialog(
   title: String,
   parentPath: String? = null,
+  parentChoices: List<Pair<String?,String>> = emptyList(),
+  chooseParent: (String?) -> Unit = {},
   initialName: String,
   initialColorHex: Long = COVER_COLOR_PRESETS.first(),
   initialEmoji: String = "📁",
@@ -2950,6 +2962,15 @@ private fun FolderFormDialog(
     title = { Text(title) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (parentChoices.size > 1) Box {
+          var choosing by remember { mutableStateOf(false) }
+          TextButton({ choosing = true }) { Text("作成先を変更") }
+          DropdownMenu(choosing,{ choosing = false }) {
+            parentChoices.forEach { (id,path) ->
+              DropdownMenuItem(text = { Text(path) },onClick = { choosing = false; chooseParent(id) })
+            }
+          }
+        }
         if (parentPath != null) Text("作成先　" + if (parentPath.length > 36) "…" + parentPath.takeLast(36) else parentPath, style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(
           value = name,
@@ -3120,6 +3141,7 @@ private fun GoogleDriveSheet(
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       Text("Google Drive ＆ 自動バックアップ連携", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      Text("端末を移すときは全冊を一括保存し、新しい端末でDriveまたは端末内のZIPを選んで復元できます。", style = MaterialTheme.typography.bodySmall)
 
       Text("かんたん連携（設定不要・すぐ使えます）", style = MaterialTheme.typography.labelLarge)
       Button(
@@ -3149,7 +3171,7 @@ private fun GoogleDriveSheet(
         ) {
           Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
           Spacer(Modifier.width(4.dp))
-          Text("Driveから復元")
+          Text("ZIPから復元")
         }
       }
       OutlinedButton(
@@ -3698,6 +3720,7 @@ private fun AppSettingsDialog(
             }
           }
           if (themePreset != AppThemePreset.EINK_HIGH_CONTRAST) AccentPicker(accent) { accent = it; accentError = null }
+          com.mynote.app.ui.editor.PaperContrastSamples()
           com.mynote.app.ui.editor.DefaultSwitch("原稿の明暗を端末に合わせて反転（アプリのテーマは維持）", syncDark, defaults.syncSmartInversionWithOs) { syncDark = !syncDark }
           com.mynote.app.ui.editor.DefaultSwitch("コンパクト一覧表示", compact, defaults.compactHomeListMode) { compact = !compact }
           OutlinedButton(onClick = onImportFont, modifier = Modifier.fillMaxWidth()) {
@@ -3772,7 +3795,7 @@ private fun AppSettingsDialog(
               FilledTonalButton(onClick = onConnectDrive) { Text("連携する") }
             }
           }
-          com.mynote.app.ui.editor.DefaultSwitch("ノート終了時にGoogle DriveへPDF自動ミラー保存", drivePdfAutoMirror, defaults.drivePdfAutoMirror) { drivePdfAutoMirror = !drivePdfAutoMirror }
+          com.mynote.app.ui.editor.DefaultSwitch("終了時にDriveのPDFを自動更新（答えを隠す）", drivePdfAutoMirror, defaults.drivePdfAutoMirror) { drivePdfAutoMirror = !drivePdfAutoMirror }
           FilledTonalButton(onClick = onOpenCloudSync, modifier = Modifier.fillMaxWidth()) {
             Text("ほかの端末と同期（フォルダ・WebDAV・NAS）")
           }

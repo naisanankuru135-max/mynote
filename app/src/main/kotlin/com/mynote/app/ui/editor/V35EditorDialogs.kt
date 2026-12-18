@@ -313,7 +313,7 @@ fun VersionHistoryDialog(
           image?.let { androidx.compose.foundation.Image(it.asImageBitmap(), "保存時の先頭ページ", Modifier.fillMaxWidth().height(110.dp)) }
         }
         Text("${snap.pageCount}ページ　" + snap.label + "　" + dateFmt.format(Date(snap.createdAtMs)) +
-        if (restore) "\n現在の内容が置き換わります。残す場合は先に保存してください。" else "\n削除した履歴は元に戻せません。") } },
+        if (restore) "\n現在版を「復元前の退避」として履歴に保存してから復元します。退避できない場合は中止します。" else "\n削除した履歴は元に戻せません。") } },
       confirmButton = { TextButton(onClick = {
         pending = null
         if (restore) { onRestoreSnapshot(snap.id); onDismiss() } else onDeleteSnapshot(snap.id)
@@ -357,6 +357,7 @@ fun VersionHistoryDialog(
  */
 @Composable
 fun AskNotesAndLatexDialog(
+  localSearch: suspend (String) -> List<NotebookMeta>,
   initialLatex: String,
   isBusy: Boolean,
   citationResult: AskNotesCitationResult?,
@@ -374,13 +375,37 @@ fun AskNotesAndLatexDialog(
     title = { Text("ノートに質問・数式のコピー", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
-        var math by remember { mutableStateOf(false) }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          FilterChip(!math, { math = false }, label = { Text("全ノートに質問") })
-          FilterChip(math, { math = true }, label = { Text("数式をコピー") })
+        var tab by remember { mutableStateOf(1) }
+        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          listOf("文字検索","全ノートに質問","数式をコピー").forEachIndexed { index,name ->
+            FilterChip(tab == index, { tab = index }, { Text(name) })
+          }
         }
-        if (!math) {
-        Text("AIに質問して出典へ移動。文字で探す場合はホームの検索へ", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        if (tab == 0) {
+          OutlinedTextField(question,{ question = it },label = { Text("ノート名・タグ・本文で検索") })
+          var retry by remember { mutableStateOf(0) }
+          if (question.isNotBlank()) androidx.compose.runtime.key(question,retry) {
+            var failed by remember { mutableStateOf(false) }
+            val found by androidx.compose.runtime.produceState<List<NotebookMeta>?>(null) {
+              kotlinx.coroutines.delay(350)
+              try { value = localSearch(question) }
+              catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+              catch (_: Exception) { failed = true }
+            }
+            when {
+              failed -> TextButton({ retry++ }) { Text("検索できません。再試行") }
+              found == null -> Text("検索中…")
+              found.isNullOrEmpty() -> Text("一致するノートはありません")
+              else -> androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 240.dp)) {
+                val hits = found.orEmpty()
+                items(hits.size) { i ->
+                  TextButton({ onJumpToCitation(hits[i].id,hits[i].lastViewedPageIndex.coerceAtLeast(0)) }) { Text(hits[i].title) }
+                }
+              }
+            }
+          }
+        } else if (tab == 1) {
+        Text("AIに質問して出典へ移動", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         OutlinedTextField(
           value = question,
           onValueChange = { question = it },
@@ -445,7 +470,8 @@ fun InternalLinkPickerDialog(
   onJumpLink: (InternalLinkItem) -> Unit,
   onDeleteLink: (String) -> Unit,
   onDismiss: () -> Unit,
-  targetImage: (suspend (String, Int) -> android.graphics.Bitmap?)? = null,
+  pageTitle: (Int) -> String? = { null },
+  targetImage: (suspend (String, Int) -> Pair<android.graphics.Bitmap?, String?>?)? = null,
 
 ) {
   var targetNbId by remember { mutableStateOf<String?>(null) }
@@ -483,13 +509,15 @@ fun InternalLinkPickerDialog(
           label = { Text("ページ番号（全${total}ページ）") }, singleLine = true,
           isError = number == null || number !in 1..total, modifier = Modifier.fillMaxWidth())
         if (targetImage != null && number != null && number in 1..total) {
+          if (targetNbId == null) pageTitle(number-1)?.let { Text("しおり　$it") }
           val targetId = targetNbId ?: currentNotebookId
           androidx.compose.runtime.key(targetId, number) {
-            val sample by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null) {
+            val sample by androidx.compose.runtime.produceState<Pair<android.graphics.Bitmap?, String?>?>(null) {
               kotlinx.coroutines.delay(250)
               value = targetImage(targetId, number - 1)
             }
-            sample?.let { androidx.compose.foundation.Image(it.asImageBitmap(), "リンク先のページ", Modifier.fillMaxWidth().height(115.dp)) }
+            if (targetNbId != null) sample?.second?.let { Text("しおり　$it") }
+            sample?.first?.let { androidx.compose.foundation.Image(it.asImageBitmap(), "リンク先のページ", Modifier.fillMaxWidth().height(115.dp)) }
           }
         }
         OutlinedTextField(value = labelText, onValueChange = { labelText = it }, label = { Text("リンク表示名（任意）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -542,7 +570,12 @@ fun CalendarSyncDialog(
   var date by remember { mutableStateOf(java.time.LocalDateTime.now().plusHours(1).format(format)) }
   var duration by remember { mutableStateOf("60") }
   val start = runCatching { java.time.LocalDateTime.parse(date, format).atZone(java.time.ZoneId.systemDefault()) }.getOrNull()
-  val minutes = duration.toIntOrNull()?.takeIf { it in 1..1440 }
+  var exactEnd by remember { mutableStateOf(false) }
+  var ending by remember { mutableStateOf("") }
+  val end = runCatching { java.time.LocalDateTime.parse(ending, format).atZone(java.time.ZoneId.systemDefault()) }.getOrNull()
+  val minutes = if (exactEnd) {
+    if (start == null || end == null) null else java.time.Duration.between(start,end).toMinutes().takeIf { it in 1L..1440L }?.toInt()
+  } else duration.toIntOrNull()?.takeIf { it in 1..1440 }
   var taskTitle by remember { mutableStateOf("") }
 
   LaunchedEffect(hasPermission) {
@@ -584,7 +617,14 @@ fun CalendarSyncDialog(
           OutlinedTextField(value = taskTitle, onValueChange = { taskTitle = it }, label = { Text("予定/締切タイトル") }, singleLine = true, modifier = Modifier.fillMaxWidth())
           calendars.firstOrNull { it.id == selectedCalId }?.let { calendar ->
             OutlinedTextField(date, { date = it }, label = { Text("開始　年/月/日 時:分") }, singleLine = true, isError = start == null)
-            OutlinedTextField(duration, { duration = it }, label = { Text("長さ（1〜1440分）") }, singleLine = true, isError = minutes == null)
+            SettingSwitch("終了日時を直接入力",exactEnd) {
+              if (!exactEnd) ending = start?.plusMinutes(minutes?.toLong() ?: 60L)?.format(format).orEmpty()
+              else if (minutes != null) duration = minutes.toString()
+              exactEnd = !exactEnd
+            }
+            if (exactEnd) OutlinedTextField(ending,{ ending = it }, label = { Text("終了　年/月/日 時:分") }, singleLine = true,
+              isError = minutes == null, supportingText = { if (minutes == null) Text("開始後24時間以内を指定してください") })
+            else OutlinedTextField(duration, { duration = it }, label = { Text("長さ（1〜1440分）") }, singleLine = true, isError = minutes == null)
             if (start != null && minutes != null) Text("${calendar.displayName}　終了 ${start.plusMinutes(minutes.toLong()).format(format)}")
           }
           FilledTonalButton(

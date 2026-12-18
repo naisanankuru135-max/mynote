@@ -535,6 +535,7 @@ fun InsertAndPageToolsSheet(
   onOpenImmersiveReader: () -> Unit = {},
   onLaunchInteractiveQuiz: () -> Unit = {},
   onOpenFreeMediaSheet: () -> Unit = {},
+  suggestedTab: Int = 0,
 ) {
   var tableRows by remember { mutableIntStateOf(3) }
   var tableCols by remember { mutableIntStateOf(3) }
@@ -562,7 +563,7 @@ fun InsertAndPageToolsSheet(
       }
       Text("挿入・ページの編集", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
       if (last in actions) TextButton({ onDismiss(); insert(last) }) { Text("前回の挿入　$last") }
-      var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
+      var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(suggestedTab) }
       Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf("文字・資料", "表・スタンプ", "余白", "PDF・学習", "しおり").forEachIndexed { i, name ->
           FilterChip(tab == i, { tab = i }, label = { Text(name) })
@@ -1349,7 +1350,10 @@ fun ColorPickerSheet(
 fun ExportSheet(
   selection: Set<String> = emptySet(),
   scopeLabel: String = "全ページ",
-  preview: (suspend (PdfExportOptions, Boolean) -> android.graphics.Bitmap?)? = null,
+  pageCount: Int = 1,
+  currentNumber: Int = 1,
+  separateCover: Boolean = false,
+  preview: (suspend (PdfExportOptions, Boolean, Int) -> android.graphics.Bitmap?)? = null,
   onDismiss: () -> Unit,
   onExportPdf: (PdfExportOptions) -> Unit,
   onExportPng: (includeBg: Boolean, includeTapes: Boolean) -> Unit,
@@ -1359,10 +1363,12 @@ fun ExportSheet(
   onShareBackupToDrive: () -> Unit,
   onExportEditableInkPdf: () -> Unit = {},
   onMirrorPdfToDriveNow: () -> Unit = {},
-  onPrintNotebook: () -> Unit = {},
+  onPrintNotebook: (Boolean) -> Unit = {},
   layers: List<LayerMeta> = emptyList(),
   canSpread: Boolean = false,
 ) {
+  var request by remember { mutableIntStateOf(0) }
+  var sampleIndex by remember { mutableIntStateOf(0) }
   var output by remember(selection) { mutableStateOf(0) }
   var asSpread by remember { mutableStateOf(false) }
   var includeBg by remember { mutableStateOf(true) }
@@ -1408,33 +1414,38 @@ fun ExportSheet(
         }
       }
       Text(listOf("$scopeLabel • PDF送信にも反映","表示中の1ページを画像にします",
-        "外部アプリで手書き注釈を編集できます","このノートのページと手書きをまとめて保存","文書・印刷・ミラー同期")[output],
+        "他アプリで線を編集できます。テープは開いた状態を保ち、線は別に取り出せます。教材の配布には通常のPDFを使用してください。","このノートのページと手書きをまとめて保存","文書・印刷・ミラー同期")[output],
         style = MaterialTheme.typography.bodySmall)
       if ((output == 0 || output == 1) && preview != null) {
         val png = output == 1
         val opts = if (png) com.mynote.app.data.pngOptions(pngBg, pngTapes) else buildOptions()
-        androidx.compose.runtime.key(opts, png) {
-          var requested by remember { mutableStateOf(false) }
-          if (!requested) TextButton({ requested = true }) { Text("先頭の1ページを確認") }
-          else {
+        val last = if (png) 0 else com.mynote.app.data.outputLastIndex(pageCount, opts.asSpread, separateCover)
+        val index = sampleIndex.coerceIn(0, last)
+        val caption = if (png) "表示中の${currentNumber}ページを確認" else if (opts.asSpread) "見開きの仕上がりを確認" else "保存するページを確認"
+        if (request == 0) TextButton({ request++ }) { Text(caption) }
+        else {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            if (last > 0) TextButton({ sampleIndex = index - 1 }, enabled = index > 0) { Text("前へ") }
+            Text(if (png) "表示中の${currentNumber}ページ" else "出力 ${index+1} / ${last+1}")
+            if (last > 0) TextButton({ sampleIndex = index + 1 }, enabled = index < last) { Text("次へ") }
+            TextButton({ request = 0 }) { Text("見本を閉じる") }
+          }
+          androidx.compose.runtime.key(opts, png, index, request) {
+            var failed by remember { mutableStateOf(false) }
             val sample by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null) {
-              try { value = preview(opts, png) }
+              kotlinx.coroutines.delay(220)
+              try { value = preview(opts, png, index) }
               catch (e: kotlinx.coroutines.CancellationException) { throw e }
               catch (_: Exception) { value = null }
+              catch (_: OutOfMemoryError) { value = null }
+              failed = value == null
             }
             sample?.let { androidx.compose.foundation.Image(it.asImageBitmap(), "出力ページの見本", Modifier.fillMaxWidth().height(164.dp)) }
-              ?: Text("見本を準備中です。表示されない場合はページを開き直してください")
+              ?: if (failed) TextButton({ request++ }) { Text("見本を表示できません。もう一度試す") } else Text("見本を更新中…")
           }
         }
-        Text(if (opts.includeTapes) "テープで覆います。機密情報の削除には使えません" else "答えが見える状態で保存します",
-          style = MaterialTheme.typography.bodySmall)
       }
       if (output == 0) {
-      Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(8.dp)) {
-        Text("出力設定　" + (if (asSpread) "▯▯ 見開き" else "▯ 単ページ") +
-          (if (includeBg) " · 背景あり" else " · 背景なし") + (if (includeTapes) " · 答えを隠す" else " · 答えを見せる"),
-          Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
-      }
       if (canSpread) {
         SettingSwitch("通常PDFを見開きで書き出す", asSpread) { asSpread = !asSpread }
         if (asSpread) Text("見開きの綴じ方向と表紙設定を使います。PDFの元の文字は画像になります。", style = MaterialTheme.typography.bodySmall)
@@ -1470,11 +1481,20 @@ fun ExportSheet(
       }
 
       Column {
-        Text("ベクターPDF圧縮設定: ${quality.roundToInt()}%", style = MaterialTheme.typography.labelLarge)
+        Text("画像の画質（低いほど容量を節約） ${quality.roundToInt()}%", style = MaterialTheme.typography.labelLarge)
         Slider(value = quality, onValueChange = { quality = it }, valueRange = 55f..95f)
       }
 
 
+      }
+      if (output == 2) {
+        FilledTonalButton({
+          output = 0
+          includeTapes = true
+          sampleIndex = 0
+          request++
+        }, Modifier.fillMaxWidth()) { Text("答えを隠す通常PDFに切り替えて確認") }
+        Text("編集用は全ページが対象です。テープを開いた箇所の答えが見えるほか、閉じた箇所も線を取り出せます。")
       }
       if (output == 2) OutlinedButton(
         onClick = {
@@ -1483,7 +1503,7 @@ fun ExportSheet(
         },
         modifier = Modifier.fillMaxWidth(),
       ) {
-        Text("外部編集可能な/Ink注釈付きPDFで保存")
+        Text("他アプリで線を編集できるPDFを保存")
       }
       if (output == 1) {
         SettingSwitch("背景を含める", pngBg) { pngBg = !pngBg }
@@ -1491,7 +1511,15 @@ fun ExportSheet(
         Button({ onDismiss(); onExportPng(pngBg, pngTapes) }, Modifier.fillMaxWidth()) { Text("このページをPNGで保存") }
       }
       if (output == 4) FilledTonalButton({ onDismiss(); onExportMarkdown() }, Modifier.fillMaxWidth()) { Text("Markdown (.md)") }
-      if (output == 3)       OutlinedButton(
+      if (output == 3) {
+        Text("1冊を渡す", style = MaterialTheme.typography.titleMedium)
+        Text("MyNoteで編集を続けるにはZIPのまま渡します。隠した答えも含むため、閲覧用には通常PDFを選んでください。")
+        Text("端末を移す", style = MaterialTheme.typography.titleMedium)
+        Text("全冊は「Google Drive ＆ 自動バックアップ連携」の「一括保存先を選択」で保存。新しい端末の「ZIPから復元」で開きます。")
+        Text("同期する", style = MaterialTheme.typography.titleMedium)
+        Text("継続的な更新には同期設定を使います。PDFミラーは閲覧用で、ノートの復元には使えません。")
+      }
+      if (output == 3) OutlinedButton(
         onClick = {
           onDismiss()
           onExportBackup()
@@ -1500,14 +1528,15 @@ fun ExportSheet(
       ) {
         Text("この1冊を移す（.mynote.zip）")
       }
+      if (output == 4) SettingSwitch("印刷で答えを隠す（開いたテープも閉じる）", includeTapes) { includeTapes = !includeTapes }
       if (output == 4) OutlinedButton(
         onClick = {
           onDismiss()
-          onPrintNotebook()
+          onPrintNotebook(includeTapes)
         },
         modifier = Modifier.fillMaxWidth(),
       ) {
-        Text("Wi-Fi / Android ダイレクト印刷 (PrintManager)")
+        Text("印刷する")
       }
       if (output == 0 || output == 3) {
       HorizontalDivider()
@@ -1547,12 +1576,15 @@ fun ExportSheet(
       ) {
         Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
-        Text("Google DriveへPDFミラー同期（上書き更新）")
+        Text("DriveのPDFを更新（答えを隠す）")
       }
       Spacer(Modifier.height(16.dp))
     }
     if (output == 0) {
       HorizontalDivider()
+      Text((if (asSpread) "見開き" else "単ページ") + (if (includeBg) "・背景あり" else "・背景なし") +
+        (if (includeTapes) "・答えを隠す（墨消し不可）" else "・答えが見えます"),
+        Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall)
       Button(
         onClick = {
           val opts = buildOptions()
@@ -1579,6 +1611,7 @@ fun PomodoroTimerPill(
   onHide: () -> Unit,
   modifier: Modifier = Modifier,
   ambientMode: AmbientSoundMode = AmbientSoundMode.OFF,
+  ambientVolume: Float = .4f, onVolume: (Float) -> Unit = {},
   onCycleAmbientMode: () -> Unit = {},
   onSetDurationMinutes: (Int) -> Unit = { onReset(it) },
 ) {
@@ -1660,11 +1693,15 @@ fun PomodoroTimerPill(
       IconButton(onClick = { onReset(state.presetMinutes) }, modifier = Modifier.size(48.dp)) {
         Icon(Icons.Default.Refresh, contentDescription = "リセット", modifier = Modifier.size(16.dp))
       }
-      TextButton(onClick = onCycleAmbientMode, modifier = Modifier.heightIn(min = 24.dp)) {
-        Text(
-          "♪${if (ambientMode == AmbientSoundMode.OFF) "無音" else ambientMode.displayName}",
-          style = MaterialTheme.typography.labelSmall,
-        )
+      var audio by remember { mutableStateOf(false) }
+      Box {
+        TextButton({ audio = !audio }) { Text("♪ 音") }
+        DropdownMenu(expanded = audio,onDismissRequest = { audio = false }) {
+          TextButton(onClick = onCycleAmbientMode) { Text("環境音　" + if (ambientMode == AmbientSoundMode.OFF) "無音" else ambientMode.displayName) }
+          Column(Modifier.width(200.dp).padding(12.dp)) {
+            SettingLevel("音量",ambientVolume,.05f..1f,com.mynote.app.data.AppSettings().ambientSoundVolume,onVolume)
+          }
+        }
       }
       TextButton(onClick = onHide, modifier = Modifier.heightIn(min = 24.dp)) {
         Text("隠す", style = MaterialTheme.typography.labelSmall)

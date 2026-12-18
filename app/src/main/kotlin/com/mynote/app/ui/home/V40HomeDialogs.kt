@@ -74,16 +74,13 @@ fun EmailToNoteDialog(
           .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        Row {
-          androidx.compose.material3.FilterChip(!inbox, { inbox = false }, { Text("端末のファイル") })
-          androidx.compose.material3.FilterChip(inbox, { inbox = true }, { Text("受信箱に接続") })
-        }
-        if (!inbox) {
+        Text("端末のファイル")
         FilledTonalButton(onClick = onImportEmlFile, modifier = Modifier.fillMaxWidth()) {
           Text(".eml メールファイルを取込")
         }
         HorizontalDivider()
-        } else {
+        TextButton({ inbox = !inbox }) { Text(if (inbox) "受信箱の設定を閉じる" else "受信箱に接続 ▾") }
+        if (inbox) {
         Text("IMAPS 転送受信設定", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           OutlinedTextField(
@@ -169,6 +166,7 @@ fun EinkAndCompanionDialog(
         if (!pc) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
           Column(modifier = Modifier.weight(1f)) {
+            com.mynote.app.ui.editor.PaperContrastSamples()
             Text("E-Ink 高コントラスト＆低遅延", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             Text("白黒純色 UI ＋ アニメ停止 ＋ 色名バッジ表示", style = MaterialTheme.typography.bodySmall)
           }

@@ -162,6 +162,22 @@ fun CustomBrushStudioDialog(
           TextButton({ path.clear() }) { Text("見本に戻す") }
         }
         Text("選択したブラシを試す（変更前と変更後で同じ線を比較）", style = MaterialTheme.typography.labelSmall)
+        Row {
+          listOf(initial,draft).forEachIndexed { i, profile ->
+            Column(Modifier.weight(1f)) {
+              Text(if (i == 0) "変更前" else "変更後", style = MaterialTheme.typography.labelSmall)
+              Canvas(Modifier.fillMaxWidth().height(54.dp)) {
+                for (n in 0..60) {
+                  val t = n / 60f
+                  val dab = CustomBrushEngine.computeDabStyle(profile = profile, pressure01 = .2f + .8f*sin(t*Math.PI).toFloat(),
+                    tiltRad=t*.6f,speedDpPerSec=400f+t*400f,pointIndex=n)
+                  drawCircle(Color(0xff287896).copy(alpha=dab.alpha), (dab.radiusDp*1.4f).coerceIn(1f,22f),
+                    Offset(20f+t*(size.width-40f)+dab.offsetX,size.height/2+sin(t*7f)*14f+dab.offsetY))
+                }
+              }
+            }
+          }
+        }
         Surface(
           shape = RoundedCornerShape(10.dp),
           color = Color(0xFFFDFCFB),
@@ -385,7 +401,7 @@ fun CadScaleCalibrationDialog(
                 realVal,
                 selectedUnit,
               ).copy(enabled = enabled, showDynamicDimensions = showDim)
-              onApplyScale(cal)
+              onApplyScale(if (lastDrawnSpanDp == null) cal.copy(scaleRatioLabel = "未校正（仮）") else cal)
             },
           ) { Text(if (lastDrawnSpanDp == null) "仮の200 dpで適用" else "線分で校正") }
         }
@@ -582,6 +598,7 @@ fun CollabAndMirrorDialog(
   serverUrl: String,
   einkEnabled: Boolean,
   shareConfig: SharedWebLinkConfig?,
+  notebookTitle: String,
   comments: List<PageCommentThread>,
   onToggleEinkMode: (Boolean) -> Unit,
   onToggleServer: () -> Unit,
@@ -592,6 +609,8 @@ fun CollabAndMirrorDialog(
 ) {
   @Suppress("DEPRECATION")
   val clipboard = LocalClipboardManager.current
+  var ownPc by remember { mutableStateOf(false) }
+  var replaceLink by remember { mutableStateOf(false) }
   var sharePassword by remember { mutableStateOf("") }
   var allowGuestEdit by remember { mutableStateOf(false) }
   var newCommentText by remember { mutableStateOf("") }
@@ -607,6 +626,14 @@ fun CollabAndMirrorDialog(
           .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
+        Row {
+          FilterChip(!ownPc, { ownPc = false }, { Text("この1冊を共有") })
+          FilterChip(ownPc, { ownPc = true }, { Text("自分のPC") })
+        }
+        Text("信頼できる同じWi-Fiでのみ使用してください")
+        if (ownPc) {
+        PaperContrastSamples()
+        Text("全ノートへの接続用です。自分以外にURLを渡さないでください")
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
           Text("E-Ink 高コントラスト＆アニメ停止", modifier = Modifier.weight(1f))
           Switch(checked = einkEnabled, onCheckedChange = onToggleEinkMode)
@@ -636,7 +663,9 @@ fun CollabAndMirrorDialog(
         }
 
         HorizontalDivider()
-        Text("Web 共有・リアルタイム共同ホワイトボードリンク", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        }
+        if (!ownPc) {
+        Text("「$notebookTitle」を共有", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         OutlinedTextField(
           value = sharePassword,
           onValueChange = { sharePassword = it },
@@ -649,12 +678,18 @@ fun CollabAndMirrorDialog(
           Text("ゲストによるライブ書き込み・コメントを許可", style = MaterialTheme.typography.bodySmall)
         }
         Text(if (allowGuestEdit) "このノートを共有　ゲストは編集できます" else "このノートを共有　閲覧のみ")
-        Button(onClick = { onCreateShareLink(sharePassword, allowGuestEdit) }, modifier = Modifier.fillMaxWidth()) {
-          Text("共有リンクを発行（サーバー起動込）")
+        if (replaceLink) AlertDialog(onDismissRequest = { replaceLink = false },
+          title = { Text("以前のリンクが使えなくなります") },
+          text = { Text("再発行後は新しいリンクを渡してください。") },
+          confirmButton = { TextButton({ replaceLink = false; onCreateShareLink(sharePassword, allowGuestEdit) }) { Text("再発行") } },
+          dismissButton = { TextButton({ replaceLink = false }) { Text("キャンセル") } })
+        OutlinedButton(onClick = { if (shareConfig != null) replaceLink = true else onCreateShareLink(sharePassword, allowGuestEdit) }, modifier = Modifier.fillMaxWidth()) {
+          Text(if (shareConfig == null) "共有リンクを発行（サーバー起動込）" else "旧リンクを無効にして再発行")
         }
         if (shareConfig != null && isServerRunning) {
           Text(if (shareConfig.allowGuestEdit) "リンク共有中 · 編集可" else "リンク共有中 · 閲覧のみ")
           val linkUrl = "$serverUrl/share/${shareConfig.token}"
+          Button({ clipboard.setText(AnnotatedString(linkUrl)) }) { Text("現在の共有リンクをコピー") }
           Surface(
             color = MaterialTheme.colorScheme.secondaryContainer,
             shape = RoundedCornerShape(8.dp),
@@ -667,6 +702,7 @@ fun CollabAndMirrorDialog(
         }
 
         HorizontalDivider()
+        }
         Text("ページ内コメントスレッド (${comments.size})", style = MaterialTheme.typography.labelLarge)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           OutlinedTextField(

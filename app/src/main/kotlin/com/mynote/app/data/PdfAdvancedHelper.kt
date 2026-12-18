@@ -413,8 +413,7 @@ object PdfAdvancedHelper {
           repository = repository,
           document = document,
           outputStream = bos,
-          includeBackground = true,
-          includeTapes = false,
+          options = protectedHandout(),
           context = context,
         )
 

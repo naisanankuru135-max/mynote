@@ -119,7 +119,7 @@ internal fun EditorWorkspace(
         } }, confirmButton = { TextButton({ sizing = false }) { Text("閉じる") } })
       val controls: @Composable () -> Unit = {
         if (split) TextButton({ sizing = true }) { Text("幅") }
-        IconButton(onClick = { minimize() }) { Icon(Icons.Default.Remove, "パネルを最小化") }
+        if (!wide) TextButton({ minimize() }) { Text("ノートへ") } else IconButton(onClick = { minimize() }) { Icon(Icons.Default.Remove, "パネルを最小化") }
         if (wide) IconButton(onClick = { expanded = !expanded }) {
           if (expanded) Icon(Icons.Default.FullscreenExit, "ノートと並べる")
           else Icon(Icons.Default.Fullscreen, "パネルを全画面にする")

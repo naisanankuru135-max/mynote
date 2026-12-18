@@ -49,6 +49,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -81,6 +82,7 @@ fun DocumentEditorView(
   onImportMarkdown: (() -> Unit)? = null,
   documentId: String = title,
 ) {
+  var selectedParagraph by remember(documentId) { mutableStateOf<String?>(null) }
   val history = remember(documentId) { DocumentHistoryStack() }
   var historyEpoch by remember { mutableStateOf(0) }
 
@@ -203,7 +205,7 @@ fun DocumentEditorView(
 
       itemsIndexed(blocks, key = { _, b -> b.id }) { index, block ->
         DocumentBlockRow(
-          block = block,
+          block = block, selected = selectedParagraph == block.id, select = { selectedParagraph = block.id },
           canMoveUp = index > 0,
           canMoveDown = index < blocks.lastIndex,
           onChange = { updated ->
@@ -292,6 +294,7 @@ fun DocumentEditorView(
 
 @Composable
 private fun DocumentBlockRow(
+  selected: Boolean, select: () -> Unit,
   block: DocumentBlock,
   canMoveUp: Boolean,
   canMoveDown: Boolean,
@@ -312,7 +315,7 @@ private fun DocumentBlockRow(
     tonalElevation = if (block.type == DocumentBlockType.QUOTE) 1.dp else 0.dp,
     modifier = Modifier
       .fillMaxWidth()
-      .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
+      .onFocusChanged { if (it.hasFocus) select() }.border(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
   ) {
     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
       Row(
@@ -332,8 +335,9 @@ private fun DocumentBlockRow(
             }
           }
         }
-        IconButton(onClick = { menu = "add" }) { Icon(Icons.Default.Add, "下に追加") }
-        Box {
+        if (!selected) androidx.compose.material3.TextButton(select) { Text("編集") }
+        if (selected) IconButton(onClick = { menu = "add" }) { Icon(Icons.Default.Add, "下に追加") }
+        if (selected) Box {
           var actions by remember(block.id) { mutableStateOf(false) }
           IconButton(onClick = { actions = true }) { Icon(Icons.Default.MoreVert, "段落を移動・削除") }
           androidx.compose.material3.DropdownMenu(expanded = actions, onDismissRequest = { actions = false }) {

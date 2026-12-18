@@ -1,6 +1,8 @@
 package com.mynote.app.ui.home
 import androidx.compose.material.icons.filled.*
 
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -114,6 +116,7 @@ fun QuickCreateTileSheet(
   onImportMultiPdf: () -> Unit = {},
   onCreateDiary: () -> Unit = {},
   onOpenSmartViews: () -> Unit = {},
+  lastSummary: SmartAccessBundle? = null,
   onImportOfficeEpub: () -> Unit = {},
   onImportMarkdown: () -> Unit = {},
   onOpenWebClipper: () -> Unit = {},
@@ -146,7 +149,9 @@ fun QuickCreateTileSheet(
         PanelAction("ファイルを取り込む", "Markdown取込", Icons.Default.Code) { onDismiss(); onImportMarkdown() },
         PanelAction("ファイルを取り込む", "Webクリッパー", Icons.Default.Search) { onDismiss(); onOpenWebClipper() },
         PanelAction("ファイルを取り込む", "メール取込 (.eml/IMAP)", Icons.Default.TextFields) { onDismiss(); onOpenEmailToNote() },
-        PanelAction("学習・整理", "スマート集約", Icons.Default.Dashboard) { onDismiss(); onOpenSmartViews() },
+        PanelAction("学習・整理", "スマート集約", Icons.Default.Dashboard, detail = (lastSummary?.let {
+          "（前回）未完了${it.todos.size}・画像${it.photos.size}・録音${it.audios.size}・しおり${it.bookmarks.size}"
+        } ?: "　未完了・画像・録音・しおり")) { onDismiss(); onOpenSmartViews() },
         PanelAction("学習・整理", "AI音声要約", Icons.Default.Mic) { onDismiss(); onOpenAudioOverview() },
         PanelAction("学習・整理", "引用AI検索", Icons.Default.FormatQuote) { onDismiss(); onOpenCitationAsk() },
         PanelAction("端末と連携", "ウォッチ音声同期", Icons.Default.Watch) { onDismiss(); onOpenWearVoiceSync() },
@@ -165,6 +170,7 @@ fun StudyDashboardSheet(
   stats: List<DailyStudyMetric>,
   notebookCount: Int,
   dueCount: Int = 0,
+  onCreate: (() -> Unit)? = null,
   onReview: () -> Unit = {},
   onBundle: () -> Unit = {},
   embedded: Boolean = false,
@@ -210,9 +216,10 @@ fun StudyDashboardSheet(
         Text(if (notebookCount == 0) "まずはノートを作って、覚えたい答えをテープで隠してみましょう。"
           else "今日の復習はありません。テープで隠した答えは復習の時期になるとここに表示されます。")
       }
+      if (notebookCount == 0 && onCreate != null) Button(onCreate) { Text("ノート作成・PDF取込") }
       if (notebookCount > 0) {
         OutlinedButton(onClick = { onDismiss(); onBundle() }, modifier = Modifier.fillMaxWidth()) {
-          Text("複数のノートからまとめノートを作る")
+          Text(if (notebookCount == 1) "このノートからまとめを作る" else "複数のノートからまとめノートを作る")
         }
       }
       Text("過去12週間の記録", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -232,6 +239,7 @@ fun StudyDashboardSheet(
       }
 
       Text("直近7日　筆記 ${gridDays.takeLast(7).sumOf { it.strokeCount }}本　集中 ${gridDays.takeLast(7).sumOf { it.focusMinutes }}分")
+      var tappedDay by remember { mutableStateOf(-1) }
       Text("直近12週間の学習ヒートマップ", style = MaterialTheme.typography.labelLarge)
       Surface(
         shape = RoundedCornerShape(14.dp),
@@ -242,7 +250,16 @@ fun StudyDashboardSheet(
           modifier = Modifier
             .fillMaxWidth()
             .height(if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 720) 210.dp else 146.dp)
-            .padding(12.dp),
+            .padding(12.dp).pointerInput(Unit) {
+              detectTapGestures { pos ->
+                val gap = 4.dp.toPx()
+                val cell = minOf((size.width - 11 * gap) / 12, (size.height - 6 * gap) / 7).coerceAtLeast(6f)
+                val x = pos.x - (size.width - 12 * cell - 11 * gap)/2
+                val col = (x / (cell + gap)).toInt()
+                val row = (pos.y / (cell + gap)).toInt()
+                if (x >= 0 && col in 0..11 && row in 0..6) tappedDay = col*7 + row
+              }
+            },
         ) {
           val cols = 12
           val rows = 7
@@ -274,7 +291,10 @@ fun StudyDashboardSheet(
         }
       }
 
-      Text("左から週ごと、右下が今日。濃いほど学習量が多い日です。", style = MaterialTheme.typography.bodySmall)
+      gridDays.getOrNull(tappedDay)?.let { day ->
+        Text("${day.dateKey}　筆記 ${day.strokeCount}本　集中 ${day.focusMinutes}分　復習 ${day.tapeReviewCount}回")
+      }
+      Text("マスを押して日別に確認。右下が今日です。", style = MaterialTheme.typography.bodySmall)
       var daily by remember { mutableStateOf(false) }
       TextButton({ daily = !daily }) { Text(if (daily) "日別の記録を閉じる" else "日別の記録を確認") }
       if (daily) gridDays.asReversed().forEach { day ->

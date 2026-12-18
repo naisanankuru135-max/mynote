@@ -145,6 +145,10 @@ class PageDisplayTest {
     rule.onNodeWithContentDescription("ペン").performClick()
     rule.onNodeWithContentDescription("蛍光").performClick()
     rule.onNodeWithContentDescription("道具と挿入").assertIsDisplayed().performClick()
+    rule.onNodeWithText("画面固定").assertDoesNotExist()
+    rule.onNodeWithText("操作設定").performClick()
+    rule.onNodeWithText("画面固定").assertExists()
+    rule.onNodeWithText("道具").performClick()
     rule.onNodeWithText("挿入").performClick()
     assertTrue(options && marker && insert)
   }

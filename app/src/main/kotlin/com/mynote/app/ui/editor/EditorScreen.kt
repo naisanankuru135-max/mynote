@@ -27,6 +27,7 @@ import com.mynote.app.data.EraserMode
 import com.mynote.app.data.EraserSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -61,6 +62,8 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.ViewSidebar
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.AddBox
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixNormal
@@ -230,6 +233,15 @@ fun EditorScreen(
   initialPageIndex: Int = 0,
   onOpenNotebook: (targetNotebookId: String, pageIndex: Int) -> Unit = { _, _ -> },
 ) {
+  var secondaryActive by remember(notebookId) { mutableStateOf(false) }
+  fun Modifier.trackPane(second: Boolean) = pointerInput(second) {
+    awaitPointerEventScope {
+      while (true) {
+        val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+        if (event.type == androidx.compose.ui.input.pointer.PointerEventType.Press) secondaryActive = second
+      }
+    }
+  }
   var splitSecondaryNotebookId by remember(notebookId) { mutableStateOf<String?>(null) }
   var splitWarningMessage by remember { mutableStateOf<String?>(null) }
   val density = LocalDensity.current.density
@@ -281,21 +293,21 @@ fun EditorScreen(
       if (isLandscape) {
         Row(modifier = Modifier.fillMaxSize()) {
           Box(modifier = Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
-            primaryPane(Modifier.fillMaxSize())
+            primaryPane(Modifier.fillMaxSize().trackPane(false).border(2.dp,if (!secondaryActive) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(6.dp)))
           }
           Box(modifier = Modifier.width(2.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
           Box(modifier = Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
-            secondaryPane(Modifier.fillMaxSize().border(2.dp, MaterialTheme.colorScheme.secondary, RoundedCornerShape(6.dp)))
+            secondaryPane(Modifier.fillMaxSize().trackPane(true).border(2.dp, if (secondaryActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp)))
           }
         }
       } else {
         Column(modifier = Modifier.fillMaxSize()) {
           Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-            primaryPane(Modifier.fillMaxSize())
+            primaryPane(Modifier.fillMaxSize().trackPane(false).border(2.dp,if (!secondaryActive) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(6.dp)))
           }
           Box(modifier = Modifier.height(2.dp).fillMaxWidth().background(MaterialTheme.colorScheme.outlineVariant))
           Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-            secondaryPane(Modifier.fillMaxSize().border(2.dp, MaterialTheme.colorScheme.secondary, RoundedCornerShape(6.dp)))
+            secondaryPane(Modifier.fillMaxSize().trackPane(true).border(2.dp, if (secondaryActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp)))
           }
         }
       }
@@ -359,6 +371,13 @@ private fun SingleEditorPane(
   val snackbarHostState = remember { SnackbarHostState() }
 
   var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+  val blockedLayer = uiState.activeLayer?.takeIf {
+    (it.isLocked || !it.isVisible) && !uiState.isReadingMode && uiState.activeTool == EditorTool.PEN &&
+      uiState.editLayerMode == EditorEditLayerMode.CONTENT && uiState.meta?.mode != NotebookMode.DOCUMENT
+  }
+  var blockedPoint by remember(blockedLayer?.id, blockedLayer?.isLocked, uiState.currentPageIndex) {
+    mutableStateOf<androidx.compose.ui.geometry.Offset?>(null)
+  }
   var hasInitializedCamera by remember(notebookId) { mutableStateOf(false) }
 
   var showBrushQuickPanel by remember { mutableStateOf(false) }
@@ -388,8 +407,12 @@ private fun SingleEditorPane(
   var showTimelapseSheet by remember { mutableStateOf(false) }
   var showMoreMenuSheet by androidx.compose.runtime.saveable.rememberSaveable(notebookId) { mutableStateOf(false) }
   var confirmCover by remember { mutableStateOf(false) }
+  var returnToDirectory by remember(notebookId) { mutableStateOf<String?>(null) }
   var activeV35Dialog by remember { mutableStateOf<String?>(null) }
   var activeV40Dialog by remember { mutableStateOf<String?>(null) }
+  LaunchedEffect(activeV35Dialog,activeV40Dialog) {
+    if (activeV35Dialog == null && activeV40Dialog == null) returnToDirectory = null
+  }
   var pendingExportTileSize by remember { mutableStateOf(com.mynote.app.data.InfiniteTileSize.A4_PORTRAIT) }
   var activeVideoUri by remember { mutableStateOf("") }
   var activeVideoSeekMs by remember { mutableStateOf(0L) }
@@ -579,7 +602,7 @@ private fun SingleEditorPane(
   var pendingImages by remember { mutableStateOf(emptyList<Uri>()) }
   var fixedImage by remember { mutableStateOf(false) }
   if (pendingImages.isNotEmpty()) {
-    ImagePlacement(pendingImages, uiState.currentPageIndex + 1, fixedImage, uiState.meta?.mode == NotebookMode.PAGED, { pendingImages = emptyList() }) { images, fixed, scale, shift, separate ->
+    ImagePlacement(pendingImages, uiState.currentPageIndex + 1, fixedImage, uiState.meta?.mode == NotebookMode.PAGED, { pendingImages = emptyList() }, uiState.currentPage, viewportCenterWorld) { images, fixed, scale, shift, separate ->
       pendingImages = emptyList()
       if (fixed) viewModel.addBackgroundDecorFromUri(context, images.first())
       else viewModel.insertImages(context, images, viewportCenterWorld + Offset(shift, 0f), scale, separate)
@@ -1318,6 +1341,20 @@ private fun SingleEditorPane(
       modifier = Modifier
         .fillMaxSize()
         .onSizeChanged { viewportSize = it }
+        .then(if (blockedLayer == null) Modifier else Modifier.pointerInput(blockedLayer.id) {
+          awaitPointerEventScope {
+            while (true) {
+              val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+              if (event.type == androidx.compose.ui.input.pointer.PointerEventType.Press) {
+                val contact = event.changes.firstOrNull { it.type == androidx.compose.ui.input.pointer.PointerType.Stylus }
+                if (contact != null && contact.position.y in (88.dp.toPx()..size.height-88.dp.toPx())) {
+                  val old = blockedPoint
+                  if (old == null || (old-contact.position).getDistance() > 64.dp.toPx()) blockedPoint = contact.position
+                }
+              }
+            }
+          }
+        })
         .dragAndDropTarget(
           shouldStartDragAndDrop = { startEvent ->
             startEvent.mimeTypes().any { it.startsWith("image/") || it == ClipDescription.MIMETYPE_TEXT_PLAIN }
@@ -2541,8 +2578,16 @@ private fun SingleEditorPane(
             }
           }
           if (uiState.activeLayer?.isLocked == true || uiState.activeLayer?.isVisible == false || page.layers.size > 1) {
-            androidx.compose.material3.TextButton({ showLayerSheet = true }) {
-              Text((if (uiState.activeLayer?.isLocked == true) "ロック中・解除へ　" else if (uiState.activeLayer?.isVisible == false) "非表示・表示設定へ　" else "描画先　") + uiState.activeLayer?.name.orEmpty(),
+            androidx.compose.material3.TextButton({
+              val active = uiState.activeLayer
+              when {
+                active == null -> showLayerSheet = true
+                active.isLocked -> viewModel.toggleLayerLock(active.id)
+                !active.isVisible -> viewModel.toggleLayerVisibility(active.id)
+                else -> showLayerSheet = true
+              }
+            }) {
+              Text((if (uiState.activeLayer?.isLocked == true) "ロックを解除　" else if (uiState.activeLayer?.isVisible == false) "表示する　" else "描画先　") + uiState.activeLayer?.name.orEmpty(),
                 maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
           }
@@ -2627,7 +2672,8 @@ private fun SingleEditorPane(
           shadowElevation = 6.dp,
           modifier = Modifier
             .align(if (handRight) Alignment.CenterEnd else Alignment.CenterStart)
-            .padding(horizontal = if (if (handRight) isRightToolbar else isLeftToolbar) 80.dp else 8.dp, vertical = 76.dp),
+            .padding(start = if (handRight) 0.dp else edgeInset(false) - 58.dp,
+              end = if (handRight) edgeInset(true) - 58.dp else 0.dp, top = 76.dp, bottom = 76.dp),
         ) {
           Column(
             modifier = Modifier.verticalScroll(rememberScrollState()).padding(vertical = 6.dp, horizontal = 2.dp),
@@ -2911,6 +2957,7 @@ private fun SingleEditorPane(
                 viewModel.setAmbientSoundMode(nextMode)
               },
               onSetDurationMinutes = viewModel::setPomodoroDurationMinutes,
+              ambientVolume = uiState.settings.ambientSoundVolume, onVolume = viewModel::setAmbientSoundVolume,
               onToggleRun = viewModel::toggleTimerRunning,
               onToggleMode = viewModel::toggleTimerStopwatchMode,
               onReset = viewModel::resetTimer,
@@ -3087,7 +3134,8 @@ private fun SingleEditorPane(
           modifier = Modifier
             .align(if (uiState.settings.leftHandedMode) Alignment.BottomStart else Alignment.BottomEnd)
             .navigationBarsPadding()
-            .padding(16.dp).padding(bottom = if (simple) 68.dp else 0.dp),
+            .padding(start = edgeInset(false), end = edgeInset(true),
+              bottom = if (simple || isBottomToolbar) 84.dp else 16.dp),
         )
       }
 
@@ -3141,6 +3189,7 @@ private fun SingleEditorPane(
             transcript = uiState.liveSpeechTranscript,
             isSummarizing = uiState.isSummarizingSpeech,
             statusHint = uiState.liveSpeechHint,
+            saveState = uiState.transcriptSave,
             kanariaModelState = uiState.kanariaModelState,
             onDownloadModel = viewModel::downloadKanariaModel,
             onCancelDownload = viewModel::cancelKanariaDownload,
@@ -3165,8 +3214,28 @@ private fun SingleEditorPane(
         }
       }
 
+      if (blockedLayer != null) blockedPoint?.let { point ->
+        LaunchedEffect(point) { kotlinx.coroutines.delay(3500); blockedPoint = null }
+        val x = (point.x / density - 100f).coerceIn(0f, (viewportSize.width / density - 200f).coerceAtLeast(0f))
+        val y = point.y / density
+        androidx.compose.material3.FilledTonalButton(onClick = {
+          blockedPoint = null
+          if (blockedLayer.isLocked) viewModel.toggleLayerLock(blockedLayer.id)
+          else viewModel.toggleLayerVisibility(blockedLayer.id)
+        }, modifier = Modifier.offset(x.dp, (if (y > 160f) y - 72f else y + 18f).dp).width(200.dp)) {
+          Text((if (blockedLayer.isLocked) "ロックを解除　" else "表示する　") + blockedLayer.name,
+            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+      }
       if (uiState.showPopupMiniNote) {
         PopupMiniNoteOverlay(
+          reviewCount = uiState.pageObjects.tapes.size,
+          onCard = { q, a -> viewModel.insertFlashcardsAsTapes(listOf(q to a)); viewModel.togglePopupMiniNote() },
+          onReview = {
+            viewModel.togglePopupMiniNote()
+            if (uiState.pageObjects.tapes.isEmpty()) viewModel.selectTool(EditorTool.TAPE)
+            else viewModel.toggleAllTapesReveal()
+          },
           noteText = uiState.popupMiniNoteText,
           onTextChange = viewModel::updatePopupMiniNoteText,
           onInsertAsTextBox = viewModel::insertPopupMiniNoteToPage,
@@ -3223,8 +3292,15 @@ private fun SingleEditorPane(
 
       mirrorPresentation?.let { display ->
         Surface(shape = RoundedCornerShape(16.dp), modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 72.dp)) {
-          TextButton({ display.dismiss(); mirrorPresentation = null }) {
-            Text("発表中　${display.display.name}　P.${uiState.currentPageIndex + 1}　停止")
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            var sample by remember { mutableStateOf(true) }
+            if (sample) MiniPage(repository,meta,page)
+            Column(Modifier.weight(1f)) {
+              Text("発表中　${display.display.name}　P.${uiState.currentPageIndex+1}",maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+              TextButton({ sample = !sample }) { Text(if (sample) "見本を閉じる" else "保存済みの見本") }
+            }
+            TextButton({ display.dismiss(); mirrorPresentation = null }) { Text("停止") }
           }
         }
       }
@@ -3362,6 +3438,14 @@ private fun SingleEditorPane(
 
   EditorOverlay(showInsertSheet) {
     InsertAndPageToolsSheet(
+      suggestedTab = with(uiState) {
+        fun picked(id: String) = id == selectedObjectId || id in selectedObjectIds
+        when {
+          pageObjects.tables.any { picked(it.id) } || pageObjects.shapes.any { picked(it.id) } -> 1
+          pageObjects.tapes.any { picked(it.id) } || pageObjects.pdfHighlights.any { picked(it.id) } -> 3
+          else -> 0
+        }
+      },
       selectedShapeType = uiState.selectedShapeType,
       currentMargin = page.margin,
       bookmarks = uiState.bookmarks,
@@ -3463,14 +3547,18 @@ private fun SingleEditorPane(
       selection = exportIds,
       scopeLabel = if (exportIds.isEmpty()) "全${uiState.pages.size}ページ" else
         "選択${exportIds.size}枚　ノート順 " + uiState.pages.mapIndexedNotNull { i, p ->
-          if (p.id in exportIds) (i + 1).toString() else null
-        }.joinToString(limit = 12),
-      preview = { opts, png ->
-        val item = if (png) page else exportPages.firstOrNull()
-        item?.let { com.mynote.app.data.PdfHelper.renderPageToBitmap(repository, notebookId, meta, it,
-          scalePxPerDp = 420f / maxOf(it.totalWidthDp, it.totalHeightDp, 1f), options = opts) }
+          if (p.id in exportIds) i + 1 else null
+        }.let { com.mynote.app.data.pageRanges(it) },
+      pageCount = exportPages.size, currentNumber = uiState.currentPageIndex + 1,
+      separateCover = meta.coverAlone,
+      preview = { opts, png, index ->
+        val leaves = if (png) listOfNotNull(page) else if (opts.asSpread) {
+          com.mynote.app.data.bookOrder(exportPages.size, meta.coverAlone, meta.rightBinding)
+            .elementAtOrNull(index).orEmpty().map { exportPages[it] }
+        } else listOfNotNull(exportPages.getOrNull(index))
+        com.mynote.app.data.PdfHelper.handoutSample(repository, meta, leaves, opts)
       },
-      canSpread = meta.mode == NotebookMode.PAGED && uiState.pages.size > 1,
+      canSpread = meta.mode == NotebookMode.PAGED && exportPages.size > 1,
       onDismiss = { showExportSheet = false; exportIds = emptySet() },
       onExportPdf = { opts ->
         pendingPdfExportOpts = opts
@@ -3519,7 +3607,7 @@ private fun SingleEditorPane(
       onMirrorPdfToDriveNow = {
         viewModel.mirrorPdfToDrive(context, isAutoExit = false)
       },
-      onPrintNotebook = { viewModel.printCurrentNotebook(context) },
+      onPrintNotebook = { viewModel.printCurrentNotebook(context, hideAnswers = it) },
       layers = page.layers,
     )
   }
@@ -3562,6 +3650,7 @@ private fun SingleEditorPane(
       failed = uiState.noteSearchFailed,
       onSearch = viewModel::searchInNotebook,
       onReplaceAll = viewModel::replaceInNotebook,
+      onReplaceTargets = viewModel::replaceTargets,
       onJumpToPage = { idx -> viewModel.selectDisplayPage(idx) },
       onDismiss = { viewModel.searchInNotebook(""); showSearchSheet = false },
     )
@@ -3605,7 +3694,9 @@ private fun SingleEditorPane(
     )
   }
 
-  if (confirmCover) ConfirmCover({ confirmCover = false }, viewModel::openOrAddCoverPage, viewModel::useFirstPageCover)
+  if (confirmCover) ConfirmCover({ confirmCover = false }, viewModel::openOrAddCoverPage, viewModel::useFirstPageCover) {
+    uiState.pages.firstOrNull()?.let { MiniPage(repository,meta,it) }
+  }
   val directoryState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
   EditorOverlay(showMoreMenuSheet) {
     directoryState.SaveableStateProvider(notebookId) {
@@ -3622,14 +3713,15 @@ private fun SingleEditorPane(
             showPenCustomizerSheet = true
           })
           action("編集・挿入", "挿入・余白・表", !meta.hasPdf) { showInsertSheet = true }
-          if (uiState.canUndo) action("編集・挿入", "元に戻す", run = viewModel::undo)
-          if (uiState.canRedo) action("編集・挿入", "やり直し", run = viewModel::redo)
+          action("編集・挿入", "元に戻す", run = viewModel::undo)
+          action("編集・挿入", "やり直し", run = viewModel::redo)
           action("編集・挿入", "レイヤー（${page.layers.size}）") { showLayerSheet = true }
         }
+        if (meta.mode == NotebookMode.PAGED) action("表示・移動","左へ90°回転",run = viewModel::rotateBack)
         if (meta.mode == NotebookMode.PAGED) action("表示・移動", "ページ一覧・目次・しおり") { showPageOverviewSheet = true }
         action("表示・移動", "閲覧モード", meta.hasPdf, viewModel::toggleReadingMode)
-        if (uiState.jumpBackStack.isNotEmpty()) action("表示・移動", "ジャンプ元へ戻る", true, viewModel::navigateBackFromJump)
-        if (uiState.jumpForwardStack.isNotEmpty()) action("表示・移動", "ジャンプ先へ進む", true, viewModel::navigateForwardFromJump)
+        action("表示・移動", "ジャンプ元へ戻る", uiState.jumpBackStack.isNotEmpty(), viewModel::navigateBackFromJump)
+        action("表示・移動", "ジャンプ先へ進む", uiState.jumpForwardStack.isNotEmpty(), viewModel::navigateForwardFromJump)
         if (drawing) {
           action("表示・移動", if (uiState.smartInversion) "スマート反転を解除" else "スマート反転", run = viewModel::toggleSmartInversion)
           action("ノート・用紙", "用紙と背景の編集") { showPaperStudioSheet = true }
@@ -3746,6 +3838,7 @@ private fun SingleEditorPane(
       onOpenQuickAccessDrawer = viewModel::toggleQuickAccessDrawer,
       onExtractPdfPages = { showExtractPdfDialog = true },
       onOpenV35ProHub = { key ->
+        returnToDirectory = key.takeUnless { it in setOf("ink_replay","wikipedia","eink_toggle") }
         when (key) {
           "ink_replay" -> viewModel.toggleInkReplay()
           "snapshots" -> {
@@ -4084,7 +4177,11 @@ private fun SingleEditorPane(
         activeV35Dialog = null
         viewModel.insertFunctionGraphBitmap(bmp, expr)
       },
-      onDismiss = { activeV35Dialog = null },
+      onDismiss = {
+        if (returnToDirectory != null && returnToDirectory == activeV35Dialog) showMoreMenuSheet = true
+        returnToDirectory = null
+        activeV35Dialog = null
+      },
     )
     "form_sig" -> PdfFormAndSignatureDialog(
       formFields = uiState.pageFormFields,
@@ -4099,7 +4196,11 @@ private fun SingleEditorPane(
         viewModel.insertSignatureStampSvg(svg)
       },
       onDeleteSignature = viewModel::deleteSignatureStamp,
-      onDismiss = { activeV35Dialog = null },
+      onDismiss = {
+        if (returnToDirectory != null && returnToDirectory == activeV35Dialog) showMoreMenuSheet = true
+        returnToDirectory = null
+        activeV35Dialog = null
+      },
     )
     "snapshots" -> VersionHistoryDialog(
       liveCount = uiState.pages.size,
@@ -4120,9 +4221,17 @@ private fun SingleEditorPane(
         viewModel.restoreSnapshot(snapId)
       },
       onDeleteSnapshot = viewModel::deleteSnapshot,
-      onDismiss = { activeV35Dialog = null },
+      onDismiss = {
+        if (returnToDirectory != null && returnToDirectory == activeV35Dialog) showMoreMenuSheet = true
+        returnToDirectory = null
+        activeV35Dialog = null
+      },
     )
     "ask_latex" -> AskNotesAndLatexDialog(
+      localSearch = { words ->
+        val ids = repository.findMatchingNotebookIds(words)
+        (listOf(meta) + uiState.otherNotebooks).filter { !it.isLocked && it.deletedAtMs == null && it.id in ids }
+      },
       initialLatex = uiState.extractedLatexCode.orEmpty(),
       isBusy = uiState.aiBusy,
       citationResult = uiState.citationAnswer,
@@ -4132,13 +4241,18 @@ private fun SingleEditorPane(
         if (targetNbId == notebookId) viewModel.selectPage(pageIdx)
         else onOpenNotebook(targetNbId, pageIdx)
       },
-      onDismiss = { activeV35Dialog = null },
+      onDismiss = {
+        if (returnToDirectory != null && returnToDirectory == activeV35Dialog) showMoreMenuSheet = true
+        returnToDirectory = null
+        activeV35Dialog = null
+      },
     )
     "links" -> InternalLinkPickerDialog(
       currentNotebookId = notebookId,
       currentPageCount = uiState.pages.size,
       allNotebooks = uiState.otherNotebooks,
       currentPageLinks = uiState.pageObjects.internalLinks,
+      pageTitle = { number -> uiState.bookmarks.firstOrNull { it.pageIndex == number && it.targetNotebookId == null }?.label },
       targetImage = { id, index ->
         try {
           val book = repository.loadNotebookDocument(id)
@@ -4146,7 +4260,8 @@ private fun SingleEditorPane(
           if (book != null && target != null && (id == notebookId ||
               (!book.meta.isLocked && uiState.otherNotebooks.any { it.id == id })) && maxOf(target.totalWidthDp, target.totalHeightDp) < 4000f) {
             com.mynote.app.data.PdfHelper.renderPageToBitmap(repository, id, book.meta, target,
-              240f / maxOf(target.totalWidthDp, target.totalHeightDp))
+              240f / maxOf(target.totalWidthDp, target.totalHeightDp)) to
+              book.bookmarks.firstOrNull { it.pageIndex == index && it.targetNotebookId == null }?.label
           } else null
         } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
         catch (_: Exception) { null }
@@ -4164,7 +4279,11 @@ private fun SingleEditorPane(
         }
       },
       onDeleteLink = viewModel::deleteInternalLink,
-      onDismiss = { activeV35Dialog = null },
+      onDismiss = {
+        if (returnToDirectory != null && returnToDirectory == activeV35Dialog) showMoreMenuSheet = true
+        returnToDirectory = null
+        activeV35Dialog = null
+      },
     )
     "video" -> VideoLectureStudyDialog(
       initialVideoUri = activeVideoUri,
@@ -4183,7 +4302,11 @@ private fun SingleEditorPane(
         viewModel.insertFlashcardsAsTapes(cards)
       },
       onPickLocalVideo = { videoPickerLauncher.launch(arrayOf("video/*")) },
-      onDismiss = { activeV35Dialog = null },
+      onDismiss = {
+        if (returnToDirectory != null && returnToDirectory == activeV35Dialog) showMoreMenuSheet = true
+        returnToDirectory = null
+        activeV35Dialog = null
+      },
     )
     "calendar" -> CalendarSyncDialog(
       hasPermission = hasCalendarPermission,
@@ -4198,7 +4321,11 @@ private fun SingleEditorPane(
         viewModel.insertCalendarAgenda(events)
       },
       onPushTaskToCalendar = { calId, title, start, minutes -> viewModel.pushTaskToCalendar(context, calId, title, start, minutes) },
-      onDismiss = { activeV35Dialog = null },
+      onDismiss = {
+        if (returnToDirectory != null && returnToDirectory == activeV35Dialog) showMoreMenuSheet = true
+        returnToDirectory = null
+        activeV35Dialog = null
+      },
     )
     "pro_studio", "pro_formats" -> ProExportAndAiStudioDialog(
       formatsFirst = activeV35Dialog == "pro_formats",
@@ -4239,7 +4366,11 @@ private fun SingleEditorPane(
         activeV35Dialog = null
         cleanSvgExportLauncher.launch("${meta.title}_P${uiState.currentPageIndex + 1}_clean.svg")
       },
-      onDismiss = { activeV35Dialog = null },
+      onDismiss = {
+        if (returnToDirectory != null && returnToDirectory == activeV35Dialog) showMoreMenuSheet = true
+        returnToDirectory = null
+        activeV35Dialog = null
+      },
     )
   }
 
@@ -4306,7 +4437,11 @@ private fun SingleEditorPane(
         viewModel.clearActiveCustomBrush()
       },
       onImportBrushJson = { rawJson -> viewModel.importCustomBrushJson(rawJson) },
-      onDismiss = { activeV40Dialog = null },
+      onDismiss = {
+        if (returnToDirectory != null && returnToDirectory == activeV40Dialog) showMoreMenuSheet = true
+        returnToDirectory = null
+        activeV40Dialog = null
+      },
     )
     "cad_scale" -> CadScaleCalibrationDialog(
       currentScale = page.scaleConfig,
@@ -4315,7 +4450,11 @@ private fun SingleEditorPane(
         activeV40Dialog = null
         viewModel.updatePageScaleConfig(cfg)
       },
-      onDismiss = { activeV40Dialog = null },
+      onDismiss = {
+        if (returnToDirectory != null && returnToDirectory == activeV40Dialog) showMoreMenuSheet = true
+        returnToDirectory = null
+        activeV40Dialog = null
+      },
     )
     "stem_solver" -> StemSolverDialog(
       initialInput = uiState.stemSolverInitialInput,
@@ -4323,7 +4462,11 @@ private fun SingleEditorPane(
         activeV40Dialog = null
         viewModel.insertStemResultToPage(summary, latex)
       },
-      onDismiss = { activeV40Dialog = null },
+      onDismiss = {
+        if (returnToDirectory != null && returnToDirectory == activeV40Dialog) showMoreMenuSheet = true
+        returnToDirectory = null
+        activeV40Dialog = null
+      },
     )
     "tile_anki" -> InfiniteTilingAndAnkiDialog(
       countItems = { cards, size ->
@@ -4349,20 +4492,28 @@ private fun SingleEditorPane(
         activeV40Dialog = null
         ankiApkgExportLauncher.launch("${meta.title}.apkg")
       },
-      onDismiss = { activeV40Dialog = null },
+      onDismiss = {
+        if (returnToDirectory != null && returnToDirectory == activeV40Dialog) showMoreMenuSheet = true
+        returnToDirectory = null
+        activeV40Dialog = null
+      },
     )
     "collab_mirror" -> CollabAndMirrorDialog(
       isServerRunning = uiState.isMirrorServerRunning,
       serverUrl = uiState.mirrorServerUrl,
       einkEnabled = uiState.settings.einkModeEnabled,
-      shareConfig = uiState.activeShareLink,
+      shareConfig = uiState.activeShareLink, notebookTitle = meta.title,
       comments = uiState.pageObjects.comments,
       onToggleEinkMode = viewModel::toggleEinkMode,
       onToggleServer = viewModel::toggleMirrorServer,
       onCreateShareLink = viewModel::createCollabShareLink,
       onAddComment = { text -> viewModel.addPageComment(text) },
       onToggleResolveComment = viewModel::toggleResolveComment,
-      onDismiss = { activeV40Dialog = null },
+      onDismiss = {
+        if (returnToDirectory != null && returnToDirectory == activeV40Dialog) showMoreMenuSheet = true
+        returnToDirectory = null
+        activeV40Dialog = null
+      },
     )
   }
 
@@ -4473,7 +4624,13 @@ internal fun EditorToolBar(
         "pens" -> {
           if (simple && pens.isNotEmpty()) {
             if (mini) {
-              HintButton("道具を表示", onExpand) { Icon(Icons.Default.Tune, "道具を表示") }
+              HintButton("道具を表示", onExpand) {
+                val more = pens.size - penLimit
+                Box {
+                  Icon(Icons.Default.KeyboardArrowUp, if (more > 0) "道具を表示　ほか${more}本" else "道具を表示")
+                  if (more > 0) Text("+$more",Modifier.align(Alignment.TopEnd),style = MaterialTheme.typography.labelSmall)
+                }
+              }
               HintButton("元に戻す", enabled = quickUndo != null, onClick = { quickUndo?.invoke() }) {
                 Icon(Icons.AutoMirrored.Filled.Undo, "元に戻す")
               }
@@ -4520,7 +4677,15 @@ internal fun EditorToolBar(
           var expanded by remember(activeTool) { mutableStateOf(false) }
           Box {
             Row(verticalAlignment = Alignment.CenterVertically) {
-            if (simple && activeTool == EditorTool.ERASER) {
+            if (!simple && !vertical) {
+              val mode = if (eraserMode == EraserMode.STROKE_ALL) "線全体" else eraserMode.displayName
+              val diameterLabel = if (customEraserDiameter > 0) "${customEraserDiameter.toInt()}dp" else eraserSize.label
+              val active = activeTool == EditorTool.ERASER
+              FilterChip(active, { if (active) expanded = true else selectTool(EditorTool.ERASER) },
+                modifier = Modifier.width(152.dp),
+                leadingIcon = { Icon(Icons.Default.AutoFixNormal, "消去",Modifier.size(18.dp)) },
+                label = { Text(if (!active) "消去" else if (eraserMode == EraserMode.ZERO_WIDTH_SLICE) "$mode ▾" else "$mode・$diameterLabel ▾",maxLines = 1) })
+            } else if (activeTool == EditorTool.ERASER) {
               val label = when (eraserMode) {
                 EraserMode.STROKE_ALL -> "線全体"
                 EraserMode.ZERO_WIDTH_SLICE -> "切断"
@@ -4537,17 +4702,6 @@ internal fun EditorToolBar(
               }
             } else ToolChip(activeTool == EditorTool.ERASER, Icons.Default.AutoFixNormal, "消去", showLabels && !simple) {
               if (activeTool == EditorTool.ERASER) expanded = true else selectTool(EditorTool.ERASER)
-            }
-            if (!simple && activeTool == EditorTool.ERASER) {
-              FilterChip(
-                selected = true,
-                onClick = { expanded = true },
-                label = {
-                  val mode = if (eraserMode == EraserMode.STROKE_ALL) "線全体" else eraserMode.displayName
-                  val diameterLabel = if (customEraserDiameter > 0) "${customEraserDiameter.toInt()}dp" else eraserSize.label
-                  Text(if (eraserMode == EraserMode.ZERO_WIDTH_SLICE) "$mode ▾" else "$mode・$diameterLabel ▾")
-                },
-              )
             }
             }
               DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
@@ -4589,18 +4743,36 @@ internal fun EditorToolBar(
             }
         }
         "menu" -> if (!mini) {
+          val directInsert = simple && !vertical && pens.isNotEmpty() && (!compact || slots >= pens.size + 4)
+          if (directInsert) HintButton("挿入",onInsert) { Icon(Icons.Default.Add,"挿入") }
           Box {
             if (simple) HintButton("道具と挿入", onClick = { menu = true }) {
               Box {
-                Icon(Icons.Default.Tune, "道具と挿入")
+                Icon(Icons.Default.MoreHoriz, "道具と挿入")
                 if (penLimit < pens.size) Text("+${pens.size - penLimit}", Modifier.align(Alignment.TopEnd)
                   .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(6.dp)), style = MaterialTheme.typography.labelSmall)
               }
             } else FilterChip(selected = menu, onClick = { menu = true }, label = { Text("道具 ▾") })
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+              var options by remember { mutableStateOf(false) }
+              if (simple) Row(Modifier.padding(horizontal = 12.dp),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(!options, { options = false }, label = { Text("道具") })
+                FilterChip(options, { options = true }, label = { Text("操作設定") })
+              }
+              if (!simple || !options) {
+              if (simple && !directInsert) DropdownMenuItem(leadingIcon = { Icon(Icons.Default.Add,null) },text = { Text("挿入") }, onClick = { menu = false; onInsert() })
+              Text("道具を選ぶ", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium)
+              tools.forEach { (tool, icon, label) ->
+                DropdownMenuItem(
+                  text = { Text(label) },
+                  leadingIcon = { ToolSymbol(icon, label) },
+                  onClick = { menu = false; selectTool(tool) },
+                )
+              }
+              HorizontalDivider()
               if (!simple) DropdownMenuItem(text = { Text("このノートのペンを並べ替え") }, onClick = { menu = false; onOrganize() })
               if (simple) {
-                DropdownMenuItem(text = { Text("挿入") }, onClick = { menu = false; onInsert() })
+
                 if (pens.size > penLimit) {
                   Text("ほかのペン　${pens.size - penLimit}本", Modifier.padding(horizontal = 16.dp))
                   Row(Modifier.horizontalScroll(rememberScrollState())) {
@@ -4610,10 +4782,14 @@ internal fun EditorToolBar(
                   }
                 }
                 if (pens.isNotEmpty()) {
-                  DropdownMenuItem(text = { Text("このノートのペンを並べ替え") }, onClick = { menu = false; onOrganize() })
                   DropdownMenuItem(text = { Text("ペンの色・太さ") }, onClick = { menu = false; selectTool(EditorTool.PEN); onBrushOptions() })
                   DropdownMenuItem(text = { Text("蛍光ペン") }, onClick = { menu = false; onMarker(true) })
                 }
+              }
+              }
+              if (!simple || options) {
+              if (simple) {
+                if (pens.isNotEmpty()) DropdownMenuItem(text = { Text("このノートのペンを並べ替え") }, onClick = { menu = false; onOrganize() })
                 DropdownMenuItem(text = { Text("ズームとロック") }, onClick = { menu = false; onToggleZoom() })
                 DropdownMenuItem(text = { Text(if (isCanvasLocked) "画面固定を解除" else "画面固定") },
                   onClick = { menu = false; onToggleCanvasLock() })
@@ -4639,14 +4815,6 @@ internal fun EditorToolBar(
                 DropdownMenuItem(
                   text = { Text(if (compact) "すべて横に並べる" else "よく使う道具だけ表示") },
                   onClick = { onLayoutChange(!compact, favorites); menu = false },
-                )
-              androidx.compose.material3.HorizontalDivider()
-              Text("道具を選ぶ", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium)
-              tools.forEach { (tool, icon, label) ->
-                DropdownMenuItem(
-                  text = { Text(label) },
-                  leadingIcon = { ToolSymbol(icon, label) },
-                  onClick = { menu = false; selectTool(tool) },
                 )
               }
             }

@@ -56,7 +56,7 @@ class NavigationUxTest {
     }
     rule.onNodeWithText("32 / 84").assertIsDisplayed()
     rule.onNodeWithText("お気に入り").assertIsDisplayed()
-    rule.onNodeWithText("最近使ったノート").assertIsDisplayed()
+    rule.onNodeWithText("最近使ったノート").assertDoesNotExist()
     val star = rule.onNodeWithContentDescription("微分積分をお気に入りに追加")
     val title = rule.onAllNodesWithText(note.title, useUnmergedTree = true).onLast()
     assertTrue(title.fetchSemanticsNode().boundsInRoot.right <= star.fetchSemanticsNode().boundsInRoot.left)
@@ -138,6 +138,26 @@ class NavigationUxTest {
     rule.onNode(hasSetTextAction()).performTextReplacement("318")
     rule.onNodeWithText("移動").performClick()
     assertEquals(317, target)
+  }
+
+  @Test fun clearingSelectionCannotReplaceEveryHit() {
+    var changed: Set<String>? = null
+    rule.setContent {
+      MyNoteTheme {
+        InNoteSearchSheet(results = listOf(InNoteSearchHit(0, "付箋", "語句", target = "a"),
+          InNoteSearchHit(1, "表", "語句", target = "b")), onSearch = {},
+          onReplaceAll = { _, _, _ -> fail("must not replace all") },
+          onReplaceTargets = { _, _, _, keys -> changed = keys }, onJumpToPage = {}, onDismiss = {})
+      }
+    }
+    rule.onNode(hasSetTextAction()).performTextInput("語句")
+    rule.onNodeWithText("置換").tapInDialog()
+    rule.onNodeWithText("選択を解除（2 件）").performScrollTo().tapInDialog()
+    rule.onNodeWithText("置換内容を確認").assertIsNotEnabled()
+    rule.onAllNodes(isToggleable())[1].performClick()
+    rule.onNodeWithText("置換内容を確認").performScrollTo().tapInDialog()
+    rule.onNodeWithText("文字を削除").performClick()
+    assertEquals(setOf("a"), changed)
   }
 
   @Test fun searchDoesNotDeleteWithoutConfirmation() {

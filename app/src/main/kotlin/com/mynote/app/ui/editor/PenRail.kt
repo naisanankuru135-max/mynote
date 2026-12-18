@@ -154,8 +154,11 @@ internal fun visiblePens(pens: List<PenSlot>, limit: Int, active: String?): List
   val picked = pens.find { it.id == active }
   val marker = pens.firstOrNull { it.toolType == PenToolType.HIGHLIGHTER }
   val normal = pens.firstOrNull { it.toolType != PenToolType.HIGHLIGHTER }
-  val visible = (listOfNotNull(picked, marker, normal) + pens).distinctBy { it.id }.take(limit)
-  return pens.filter { it in visible }
+  val base = (listOfNotNull(marker, normal) + pens).distinctBy { it.id }.take(limit)
+  val fixed = pens.filter { it in base }
+  if (picked == null || picked in base || limit <= 0) return fixed
+  val swap = fixed.indexOfLast { it != marker }.coerceAtLeast(0)
+  return fixed.toMutableList().apply { set(swap, picked) }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -189,6 +192,7 @@ internal fun PenKey(slot: PenSlot, picked: Boolean, mono: Boolean, haptic: Boole
 internal fun PenOrganizer(box: List<PenSlot>, initial: List<String>, wasLocal: Boolean, commit: (List<String>, Boolean) -> Unit, dismiss: () -> Unit) {
   var local by remember { mutableStateOf(wasLocal || initial.isEmpty()) }
   var ids by remember { mutableStateOf(penRail(box, initial).map { it.id }) }
+  var moving by remember { mutableStateOf<String?>(null) }
   var dragging by remember { mutableStateOf(-1) }
   var shift by remember { mutableFloatStateOf(0f) }
   val pitch = with(LocalDensity.current) { 48.dp.toPx() }
@@ -198,12 +202,12 @@ internal fun PenOrganizer(box: List<PenSlot>, initial: List<String>, wasLocal: B
       Text(if (local) "ペンの種類・色・太さをこのノートだけに保存します。"
         else if (wasLocal) "完了すると専用のペン設定を解除し、共通のペンに戻ります。"
         else "色や太さの変更は共通のペンを使う他のノートにも反映されます。", style = MaterialTheme.typography.bodySmall)
-      Text("${ids.size} / 8本　長押しして左右に移動。1本以上残してください。", style = MaterialTheme.typography.bodySmall)
+      Text("${ids.size} / 8本　タップで左右に移動。長押しでも並べ替え可能。1本以上残してください。", style = MaterialTheme.typography.bodySmall)
       Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
         ids.forEachIndexed { i, id ->
           val slot = box.firstOrNull { it.id == id } ?: return@forEachIndexed
           Box(Modifier.size(48.dp).graphicsLayer { translationX = if (dragging == i) shift else 0f }
-            .background(if (i == dragging) MaterialTheme.colorScheme.primaryContainer else Color.Transparent, RoundedCornerShape(12.dp))
+            .clickable { moving = id }.background(if (i == dragging || id == moving) MaterialTheme.colorScheme.primaryContainer else Color.Transparent, RoundedCornerShape(12.dp))
             .semantics {
               contentDescription = slot.liveName()
               customActions = buildList {
@@ -219,6 +223,11 @@ internal fun PenOrganizer(box: List<PenSlot>, initial: List<String>, wasLocal: B
             PenKeyPreview(slot)
           }
         }
+      }
+      val at = ids.indexOfFirst { it == moving }
+      if (at >= 0) Row {
+        TextButton({ ids = reordered(ids,at,at-1) }, enabled = at > 0) { Text("← 左へ") }
+        TextButton({ ids = reordered(ids,at,at+1) }, enabled = at < ids.lastIndex) { Text("右へ →") }
       }
       Column {
         box.forEach { slot ->

@@ -36,3 +36,35 @@ internal fun pngOptions(background: Boolean, cover: Boolean) = PdfExportOptions(
   includeBackground = background, includeTemplateLines = background, includeBackgroundDecors = background,
   includeTapes = cover, coverRevealedTapes = cover, jpegQuality = 95,
 )
+
+internal fun protectedHandout(hideAnswers: Boolean = true) =
+  PdfExportOptions(includeTapes = hideAnswers, coverRevealedTapes = hideAnswers)
+
+internal fun outputLastIndex(count: Int, spread: Boolean, cover: Boolean): Int =
+  (if (spread) (count + 1 + if (cover) 1 else 0) / 2 else count).minus(1).coerceAtLeast(0)
+
+internal fun pageRanges(pages: List<Int>): String = buildString {
+  var i = 0
+  while (i < pages.size) {
+    val start = pages[i]
+    while (i < pages.lastIndex && pages[i+1] == pages[i]+1) i++
+    if (isNotEmpty()) append("、")
+    append(start)
+    if (pages[i] != start) append("〜").append(pages[i])
+    i++
+  }
+}
+
+/** Shared by insertion and the paper-scale preview. */
+internal fun arrangePictures(images: List<ImageItem>, width: Float, height: Float, x: Float, y: Float): List<ImageItem> {
+  if (images.isEmpty()) return emptyList()
+  val total = images.sumOf { it.heightDp.toDouble() }.toFloat() + 8f * (images.size - 1)
+  val fit = minOf(1f, (height - 40f) / total.coerceAtLeast(1f),
+    (width - 32f) / images.maxOf { it.widthDp }.coerceAtLeast(1f)).coerceAtLeast(.0001f)
+  var top = (y-total*fit/2f).coerceIn(16f, (height-total*fit-16f).coerceAtLeast(16f))
+  return images.map { image ->
+    val w = image.widthDp * fit
+    image.copy(x = (x-w/2f).coerceIn(16f,(width-w-16f).coerceAtLeast(16f)), y = top,
+      widthDp = w, heightDp = image.heightDp * fit).also { top += (image.heightDp+8f)*fit }
+  }
+}

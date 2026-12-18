@@ -148,18 +148,31 @@ object OfficeAndEpubConverter {
   suspend fun extractSectionsFromArchive(
     inputStream: InputStream,
     extensionLower: String,
+    onSkippedMedia: (Int) -> Unit = {},
   ): List<ExtractedSection> = withContext(Dispatchers.IO) {
+    val format = extensionLower.lowercase().removePrefix(".")
+    var skipped = 0
     val entries = linkedMapOf<String, ByteArray>()
     ZipInputStream(inputStream).use { zis ->
       while (true) {
         val entry = zis.nextEntry ?: break
         if (!entry.isDirectory) {
-          entries[entry.name] = zis.readBytes()
+          val name = entry.name.lowercase()
+          val used = when (format) {
+            "docx" -> name == "word/document.xml"
+            "pptx" -> (name.startsWith("ppt/slides/slide") || name.startsWith("ppt/notesslides/notesslide")) && name.endsWith(".xml")
+            "epub" -> name.endsWith(".xhtml") || name.endsWith(".html") || name.endsWith(".htm")
+            else -> true
+          }
+          if (used) entries[entry.name] = zis.readBytes()
+          else if ("/media/" in name || "/charts/chart" in name ||
+            name.substringAfterLast('.') in setOf("jpg","jpeg","png","gif","svg","webp","mp4","mp3","bmp")) skipped++
         }
         zis.closeEntry()
       }
     }
-    when (extensionLower.lowercase().removePrefix(".")) {
+    onSkippedMedia(skipped)
+    when (format) {
       "docx" -> {
         val docXml = entries["word/document.xml"]?.toString(Charsets.UTF_8).orEmpty()
         parseDocxXml(docXml)

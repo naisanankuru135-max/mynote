@@ -21,7 +21,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.*
+import androidx.compose.foundation.background
 import androidx.compose.ui.unit.dp
 import com.mynote.app.ui.PanelAction
 import com.mynote.app.ui.editorCues
@@ -61,7 +62,7 @@ internal val featureGuides = mapOf(
   "タイムラプス" to FeatureGuide("書いた過程を動画にする", "動画 mp4"),
   "外部発表ミラー" to FeatureGuide("外部画面への発表表示を切り替える", "プレゼン 投影"),
   "Gemini AIスタジオ" to FeatureGuide("このページの図解・用紙づくり・クイズ作成"),
-  "AIサイドパネル" to FeatureGuide("ノートの横でAIに相談", "チャット"),
+  "AIサイドパネル" to FeatureGuide("ノートの横でAIに相談。最小化したら上部の再開から戻れます", "チャット"),
   "関数グラフ" to FeatureGuide("式と範囲を指定してグラフを描く", "数学"),
   "PDFフォーム・署名" to FeatureGuide("入力欄やサインを追加", "記入"),
   "バージョン履歴" to FeatureGuide("今の状態を保存し、以前の版から復元", "スナップショット バックアップ"),
@@ -95,7 +96,7 @@ internal val featureGuides = mapOf(
   "音声同期・AIページ分析" to FeatureGuide("録音をページと一緒に振り返る", "再生"),
   "集中タイマー・環境音" to FeatureGuide("作業と休憩の時間を区切る", "ポモドーロ"),
   "マインドマップ" to FeatureGuide("考えを枝分かれさせて整理する", "思考 地図"),
-  "暗記メモ" to FeatureGuide("小さなメモを開いて復習する", "付箋"),
+  "暗記メモ" to FeatureGuide("下書きを貼り付け、暗記テープで復習する", "付箋"),
   "リアルタイム文字起こし・AI要約" to FeatureGuide("話した内容を文字で確認する", "字幕"),
   "目に優しい温色フィルタ" to FeatureGuide("画面を暖かい色に切り替える", "アイケア"),
   "行を追う読書定規" to FeatureGuide("読みたい行にガイドを表示", "リーディング"),
@@ -133,7 +134,10 @@ private fun EditorUiState.enabledFeature(key: String): Boolean? = when (key) {
 }
 
 private fun EditorUiState.actionHint(key: String): String? = when (key) {
-  "90°回転" -> "${currentPageIndex + 1}ページ目　現在 ${currentPage?.rotationDegrees ?: 0}°　タップで時計回りに90°回転"
+  "元に戻す" -> if (!canUndo) "取り消せる操作はありません" else "直前の操作を取り消す"
+  "やり直し" -> if (!canRedo) "取り消しのあとに使えます" else "取り消した操作をやり直す"
+  "整列・均等配置" -> "図形や画像をなげなわで2つ以上選択してください。均等配置には3つ必要です"
+  "90°回転" -> "${currentPageIndex + 1}ページ目　現在 ${currentPage?.rotationDegrees ?: 0}°　↻ 右回転。戻すには「左へ90°回転」"
   "表紙を編集" -> if (pages.any { it.isCoverPage }) "先頭の表紙を開いて編集" else "ノートの先頭に表紙を追加"
   "タイトル・タグ" -> meta?.let { "${it.title}　タグ${it.tags.size}件" }
   "ペン・指・ページ表示" -> "消しゴムは${eraserMode.displayName}、指は${settings.effectiveFingerMode.displayName}"
@@ -214,7 +218,7 @@ internal fun ColorScheme.directoryColors(group: String, monochrome: Boolean): Di
 internal fun EditorDirectory(
   source: List<PanelAction>, state: EditorUiState,
   group: String, setGroup: (String) -> Unit, query: String, setQuery: (String) -> Unit,
-  scroll: LazyListState, dismiss: () -> Unit, onGuide: (Boolean) -> Unit = {},
+  scroll: LazyListState, dismiss: () -> Unit, onWarmth: ((Float) -> Unit)? = null, onGuide: (Boolean) -> Unit = {},
 ) {
   val actions = source.distinctBy { featureKey(it.label) }.map { it.copy(group = directoryGroup(it), keywords = it.group + " " + it.keywords) }
   val context = LocalContext.current
@@ -238,17 +242,51 @@ internal fun EditorDirectory(
   }
   val groups = actions.groupBy { it.group }.toSortedMap(compareBy<String> { order.indexOf(it) }.thenBy { it })
   val recentKeys = remember { prefs.getString("recent", "").orEmpty().split("\n").filter { it.isNotBlank() } }
-  val recent = recentKeys.mapNotNull { id -> actions.firstOrNull { featureKey(it.label) == id } }.filterNot(::pinnedAction)
+  val recent = recentKeys.mapNotNull { id -> actions.firstOrNull { featureKey(it.label) == id } }.filterNot(::pinnedAction).take(4)
   var sortKeys by remember { mutableStateOf(prefs.getString("pin_order", "").orEmpty().split("\n")) }
   var arranging by remember { mutableStateOf(false) }
   var lastRemoved by remember { mutableStateOf<String?>(null) }
   fun pin(key: String, checked: Boolean) {
+    if (checked && key != lastRemoved) {
+      sortKeys = listOf(key) + sortKeys.filter { it.isNotBlank() && it != key }
+      prefs.edit().putString("pin_order", sortKeys.joinToString("\n")).apply()
+    }
     added = if (checked) added + key else added - key
     removed = if (checked) removed - key else removed + key
     lastRemoved = if (checked) null else key
     prefs.edit().putStringSet("added", added).putStringSet("removed", removed).apply()
   }
+  val alignable by remember(state.pageObjects,state.selectedObjectIds) { lazy {
+    com.mynote.app.data.ObjectLayoutHelper.collectBounds(state.pageObjects,targetIds=state.selectedObjectIds).size >= 2
+  } }
+  val mirror = actions.firstOrNull { featureKey(it.label) == "外部発表ミラー" }
+  val displayManager = remember(context) {
+    context.getSystemService(android.content.Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
+  }
+  var monitorReady by remember(context) { mutableStateOf(runCatching { findExternalPresentationDisplay(context) != null }.getOrDefault(false)) }
+  androidx.compose.runtime.DisposableEffect(displayManager, mirror?.label) {
+    val listener = object : android.hardware.display.DisplayManager.DisplayListener {
+      fun refresh() { monitorReady = runCatching { findExternalPresentationDisplay(context) != null }.getOrDefault(false) }
+      override fun onDisplayAdded(displayId: Int) = refresh()
+      override fun onDisplayChanged(displayId: Int) = refresh()
+      override fun onDisplayRemoved(displayId: Int) = refresh()
+    }
+    if (mirror != null) displayManager?.registerDisplayListener(listener,android.os.Handler(android.os.Looper.getMainLooper()))
+    onDispose { if (mirror != null) displayManager?.unregisterDisplayListener(listener) }
+  }
+  val microphone = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) ==
+    android.content.pm.PackageManager.PERMISSION_GRANTED
+  fun hint(key: String) = when {
+    key == "外部発表ミラー" && mirror?.label == "発表ミラー終了" -> "発表を停止して端末だけに表示"
+    key == "外部発表ミラー" && !monitorReady -> "外部モニターを接続すると、ここから発表できます"
+    key == "録音を開始" && !microphone && !state.audioState.isRecording -> "タップしてマイクの使用を許可してから録音"
+    else -> state.actionHint(key)
+  }
   fun unavailable(key: String) = when (key) {
+    "外部発表ミラー" -> mirror?.label != "発表ミラー終了" && !monitorReady
+    "元に戻す" -> !state.canUndo
+    "やり直し" -> !state.canRedo
+    "整列・均等配置" -> !alignable
     "PDFページ抽出" -> state.currentPage?.pdfPageIndex == null
     "タイムラプス", "筆順インク再生" -> !state.inkReplayActive && state.layerStrokes.values.all { it.isEmpty() }
     "テープ一括開閉" -> state.pageObjects.tapes.isEmpty()
@@ -256,17 +294,18 @@ internal fun EditorDirectory(
     "ジャンプ先へ進む" -> state.jumpForwardStack.isEmpty()
     else -> false
   }
-  val instant = setOf("90°回転","元に戻す","やり直し","録音を開始","テープ一括開閉","ジャンプ元へ戻る","ジャンプ先へ進む","筆順インク再生","集中モード","閲覧モード")
+  val instant = setOf("左へ90°回転","90°回転","元に戻す","やり直し","録音を開始","テープ一括開閉","ジャンプ元へ戻る","ジャンプ先へ進む","筆順インク再生","集中モード","閲覧モード")
   fun verb(action: PanelAction) = when (featureKey(action.label)) {
     "録音を開始" -> if (state.audioState.isRecording) "録音を停止" else "録音を開始"
-    "テープ一括開閉" -> state.actionHint("テープ一括開閉") ?: action.label
+    "テープ一括開閉", "ジャンプ元へ戻る", "ジャンプ先へ進む" -> state.actionHint(featureKey(action.label)) ?: action.label
+    "ペン・指・ページ表示" -> "ペンと指"
     else -> action.label
   }
   fun use(action: PanelAction) {
     focus.clearFocus()
     val key = featureKey(action.label)
     val keys = prefs.getString("recent", "").orEmpty().split("\n").filter { it.isNotBlank() }
-    prefs.edit().putString("recent", (listOf(key) + keys).distinct().take(4).joinToString("\n")).apply()
+    prefs.edit().putString("recent", (listOf(key) + keys).distinct().take(48).joinToString("\n")).apply()
     action.run()
   }
   val searching = query.isNotBlank()
@@ -276,10 +315,10 @@ internal fun EditorDirectory(
     home -> actions.filter(::pinnedAction).sortedBy { sortKeys.indexOf(featureKey(it.label)).let { i -> if (i < 0) Int.MAX_VALUE else i } }
     group == "お気に入り" -> actions.filter(::pinnedAction).sortedBy { sortKeys.indexOf(featureKey(it.label)).let { i -> if (i < 0) Int.MAX_VALUE else i } }
     group == "最近使った機能" -> recent
-    group == "すべて" -> actions
+    group == "すべて" -> groups.values.flatten()
     else -> groups[group].orEmpty()
   }
-  var categories by remember { mutableStateOf(false) }
+  var moving by remember { mutableStateOf<String?>(null) }
   fun search(value: String) {
     scroll.requestScrollToItem(0)
     setQuery(value)
@@ -293,7 +332,7 @@ internal fun EditorDirectory(
     if (!home) IconButton(onClick = { if (searching) search("") else navigate("") }) {
       Icon(Icons.AutoMirrored.Filled.ArrowBack, "戻る")
     }
-    Text(if (searching) "検索結果（${visible.size}）" else group.ifEmpty { "機能と設定" },
+    Text(if (searching) "検索結果（${visible.size}）" else if (group == "お気に入り") "固定" else group.ifEmpty { "機能と設定" },
       Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleLarge)
     IconButton(onClick = dismiss) { Icon(Icons.Default.Close, "閉じる") }
   }
@@ -305,55 +344,25 @@ internal fun EditorDirectory(
     },
     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
     keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { focus.clearFocus() }))
+  lastRemoved?.let { name ->
+    Surface(color = scheme.secondaryContainer) {
+      TextButton({ pin(name, true) }, Modifier.fillMaxWidth()) { Text("「$name」の固定を元に戻す") }
+    }
+  }
   LazyColumn(state = scroll, modifier = Modifier.fillMaxWidth().imePadding().workspaceEntrance(group, state.settings.einkModeEnabled), contentPadding = PaddingValues(vertical = 8.dp)) {
     if (home) item {
-      Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(state.settings.guideMode, { onGuide(true) }, label = { Text("はじめて・説明つき") })
-        FilterChip(!state.settings.guideMode, { onGuide(false) }, label = { Text("上級・一覧") })
-      }
-      Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-        TextButton({ arranging = !arranging }, Modifier.weight(1f)) { Text(if (arranging) "完了" else "固定を編集") }
-        Box {
-          if (state.settings.guideMode) TextButton(onClick = { categories = true }) { Text("分類 ▾") }
-          DropdownMenu(expanded = categories, onDismissRequest = { categories = false }) {
-            groups.forEach { (name, entries) ->
-              DropdownMenuItem(leadingIcon = { symbol(name) }, text = { Text("${name}（${entries.size}）") }, onClick = {
-                categories = false
-                navigate(name)
-              })
-            }
-          }
-        }
-        TextButton(onClick = { navigate("すべて") }) { Text("すべて（${actions.size}）") }
+      Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        FilterChip(state.settings.guideMode, { onGuide(!state.settings.guideMode) }, label = { Text("説明を表示") },
+          leadingIcon = if (state.settings.guideMode) ({ Icon(Icons.Default.Check, null) }) else null)
+        Spacer(Modifier.weight(1f))
+        TextButton({ arranging = !arranging; moving = null }) { Text(if (arranging) "完了" else "固定を編集") }
+        if (!arranging) TextButton({ navigate("すべて") }) { Text("全${actions.size}件") }
       }
     }
-    if (home && !arranging && !state.settings.guideMode) item {
-      androidx.compose.foundation.lazy.LazyRow(contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(groups.keys.toList()) { name ->
-          val colors = scheme.directoryColors(name, mono)
-          AssistChip(onClick = { navigate(name) }, label = { Text(name) },
-            leadingIcon = { symbol(name) }, colors = AssistChipDefaults.assistChipColors(
-              containerColor = colors.background, labelColor = scheme.onSurface),
-            border = if (mono) androidx.compose.foundation.BorderStroke(1.dp, scheme.onSurface) else null)
-        }
-      }
-    }
-    if (home && !arranging && recent.isNotEmpty()) item {
-      LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        items(recent) { action ->
-          AssistChip(enabled = !unavailable(featureKey(action.label)), onClick = { use(action) }, label = { Text("履歴　" + verb(action), maxLines = 1) })
-        }
-      }
-    }
-    lastRemoved?.let { name -> item {
-      TextButton({ pin(name, true) }) { Text("「$name」の固定を元に戻す") }
-    } }
     if (home && arranging) item {
       var reset by remember { mutableStateOf(false) }
-      TextButton({ reset = true }, Modifier.padding(horizontal = 12.dp)) { Text("お気に入りを初期設定に戻す") }
-      if (reset) AlertDialog(onDismissRequest = { reset = false }, title = { Text("機能のお気に入りを初期設定に戻しますか？") },
+      TextButton({ reset = true }, Modifier.padding(horizontal = 12.dp)) { Text("固定を初期設定に戻す") }
+      if (reset) AlertDialog(onDismissRequest = { reset = false }, title = { Text("機能の固定を初期設定に戻しますか？") },
         confirmButton = { TextButton({
           sortKeys = emptyList(); lastRemoved = null
           prefs.edit().remove("pin_order").remove("pins").remove("added").remove("removed").apply()
@@ -361,30 +370,40 @@ internal fun EditorDirectory(
         }) { Text("戻す") } }, dismissButton = { TextButton({ reset = false }) { Text("キャンセル") } })
     }
     if (visible.isEmpty()) item {
-      Text(if (home) "☆ を押すとここに固定できます" else "該当する機能がありません。短い言葉でも検索できます。", Modifier.padding(16.dp))
+      val emptyPins = home || (!searching && group == "お気に入り")
+      Text(if (emptyPins) "機能の ☆ を押して固定できます" else "該当する機能がありません。短い言葉で検索してください。", Modifier.padding(16.dp))
       if (!home) TextButton(onClick = { search(""); navigate("すべて") }) { Text("すべての機能を見る") }
     }
-    if (home && !arranging && visible.size > 4) item {
-      TextButton({ navigate("お気に入り") }, Modifier.padding(horizontal = 12.dp)) { Text("固定した機能をすべて見る（${visible.size}）") }
+    if (home && visible.isNotEmpty()) item {
+      Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("固定",Modifier.weight(1f),style = MaterialTheme.typography.titleSmall)
+        if (!arranging && visible.size > 4) TextButton({ navigate("お気に入り") }) { Text("すべて見る（${visible.size}）") }
+      }
     }
     items(if (home && !arranging) visible.take(4) else visible, key = { featureKey(it.label) }) { action ->
       val key = featureKey(action.label)
+      if (group == "すべて" && !searching && groups[action.group]?.firstOrNull() == action)
+        Text(action.group, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.titleSmall)
       val pinned = pinnedAction(action)
       val status = state.enabledFeature(key)
       ListItem(
-        modifier = row.clickable(enabled = !unavailable(key) && !(home && arranging)) { use(action) },
-        colors = ListItemDefaults.colors(containerColor = scheme.directoryColors(action.group, mono).background),
+        modifier = row.clickable(enabled = (home && arranging) || !unavailable(key)) {
+          if (home && arranging) moving = if (moving == key) null else key else use(action)
+        },
+        colors = ListItemDefaults.colors(containerColor = if (moving == key && arranging) scheme.secondaryContainer else scheme.surface),
         leadingContent = {
+          Box(Modifier.background(scheme.directoryColors(action.group, mono).background, RoundedCornerShape(10.dp)).padding(8.dp)) {
           val cue = editorCues[key]
           if (cue == null) symbol(action.group) else Icon(cue.icon(), null, Modifier.size(22.dp),
             tint = scheme.directoryColors(action.group, mono).symbol)
+          }
         },
-        headlineContent = { Text(if (key == "録音を開始") verb(action) else action.label, color = if (unavailable(key)) scheme.onSurfaceVariant else scheme.onSurface) },
+        headlineContent = { Text(if (key == "録音を開始") verb(action) else if (key == "ペン・指・ページ表示") "ペンと指" else action.label, color = if (unavailable(key)) scheme.onSurfaceVariant else scheme.onSurface) },
         supportingContent = if (unavailable(key) || state.settings.guideMode || key in setOf("E-Ink高コントラスト", "筆順インク再生", "90°回転",
-          "テープ一括開閉", "ジャンプ元へ戻る", "ジャンプ先へ進む", "目に優しい温色フィルタ", "外部発表ミラー", "音声を取り込む")) {
-          { Text(state.actionHint(key) ?: featureGuides[key]?.description ?: action.group) }
+          "録音を開始", "テープ一括開閉", "ジャンプ元へ戻る", "ジャンプ先へ進む", "目に優しい温色フィルタ", "外部発表ミラー", "音声を取り込む")) {
+          { Text(hint(key) ?: featureGuides[key]?.description ?: action.group) }
         } else null,
-        overlineContent = if (status != null || searching || group == "すべて") {
+        overlineContent = if (status != null || searching) {
           { Text(action.group + when (status) { true -> "　オン"; false -> "　オフ"; null -> "" }, color = scheme.directoryColors(action.group, mono).symbol) }
         } else null,
         trailingContent = {
@@ -397,25 +416,59 @@ internal fun EditorDirectory(
                 sortKeys = orderKeys
                 prefs.edit().putString("pin_order", orderKeys.joinToString("\n")).apply()
               }
+              if (moving != key) IconButton({ moving = key }) { Icon(Icons.Default.SwapVert,"順序を変更") }
+              else Column {
               IconButton(enabled = index > 0, onClick = { move(index - 1) }) { Icon(Icons.Default.KeyboardArrowUp, "上へ") }
               IconButton(enabled = index < visible.lastIndex, onClick = { move(index + 1) }) { Icon(Icons.Default.KeyboardArrowDown, "下へ") }
-            } else if (status == null) Text(if (key in instant) "実行" else "›", style = MaterialTheme.typography.labelSmall)
+              }
+            } else if (status == null && !unavailable(key)) {
+              if (key in instant) Text("実行", style = MaterialTheme.typography.labelSmall)
+              else Icon(Icons.Default.KeyboardArrowRight, "次の画面を開く")
+            }
           IconToggleButton(checked = pinned, onCheckedChange = { pin(key, it) }) {
             Icon(if (pinned) Icons.Default.Star else Icons.Default.StarBorder,
-              action.label + if (pinned) "をお気に入りから外す" else "をお気に入りに追加")
+              action.label + if (pinned) "の固定を解除" else "を固定")
           }
           }
         })
+      if (key == "目に優しい温色フィルタ" && !arranging && onWarmth != null) {
+        Column(Modifier.padding(horizontal = 20.dp)) {
+          SettingLevel("強さ", state.settings.eyeCareStrength,.05f..0.55f, com.mynote.app.data.AppSettings().eyeCareStrength,onWarmth)
+        }
+      }
     }
-    if (home && !arranging && state.settings.guideMode) {
-      item { HorizontalDivider(); Text("分類から探す", Modifier.padding(16.dp), style = MaterialTheme.typography.titleSmall) }
-      items(groups.keys.toList()) { name ->
-        val entries = groups.getValue(name)
-        ListItem(modifier = row.clickable { navigate(name) },
-          colors = ListItemDefaults.colors(containerColor = scheme.directoryColors(name, mono).background),
-          leadingContent = { symbol(name) }, headlineContent = { Text(name) },
-          supportingContent = { Text("例　" + entries.take(3).joinToString("、") { it.label }) },
-          trailingContent = { Text("${entries.size} 件　›") })
+    if (home && !arranging) {
+      if (recent.isNotEmpty()) {
+        item { Text("最近使った機能", Modifier.padding(16.dp), style = MaterialTheme.typography.titleSmall) }
+        item { LazyRow(contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          items(recent) { action ->
+            val key = featureKey(action.label)
+            val reason = if (unavailable(key)) hint(key) ?: "今は使えません" else null
+            AssistChip(enabled = reason == null, onClick = { use(action) }, label = {
+              Text(verb(action) + (reason?.let { "　$it" } ?: if (key in instant) "　実行" else " ›"))
+            })
+          }
+        } }
+      }
+      item { Text("分類から探す", Modifier.padding(16.dp), style = MaterialTheme.typography.titleSmall) }
+      items(groups.keys.chunked(2)) { pair ->
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          pair.forEach { name ->
+            val entries = groups.getValue(name)
+            Surface(onClick = { navigate(name) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp),
+              color = scheme.directoryColors(name, mono).background) {
+              Column(Modifier.padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                  symbol(name)
+                  Text(name, Modifier.padding(start = 6.dp), style = MaterialTheme.typography.titleSmall)
+                }
+                if (state.settings.guideMode) Text(entries.filterNot(::pinnedAction).take(2).joinToString("・") { it.label }.ifBlank { "すべて固定済み" }, maxLines = 2,
+                  overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+              }
+            }
+          }
+          if (pair.size == 1) Spacer(Modifier.weight(1f))
+        }
       }
     }
   }

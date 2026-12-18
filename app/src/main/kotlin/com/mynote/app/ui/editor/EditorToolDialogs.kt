@@ -95,7 +95,24 @@ internal fun AlignmentDialog(state: EditorUiState, vm: EditorViewModel) {
   pending?.let { operation ->
     AlertDialog(onDismissRequest = { pending = null },
       title = { Text("ページ全体の${count}件を移動しますか？") },
-      text = { Text("一部だけ動かす場合は、なげなわで対象を選んでください。") },
+      text = { Column {
+        val bounds = remember(state.pageObjects) { ObjectLayoutHelper.collectBounds(state.pageObjects) }
+        val offsets = remember(bounds,operation) { ObjectLayoutHelper.computeAlignDeltas(bounds,operation) }
+        Text("整列後の配置")
+        val ink = MaterialTheme.colorScheme.primary
+        androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(140.dp)) {
+          val left = bounds.minOfOrNull { it.left } ?: 0f
+          val top = bounds.minOfOrNull { it.top } ?: 0f
+          val scale = minOf(size.width / ((bounds.maxOfOrNull { it.right } ?: 1f) - left).coerceAtLeast(1f),
+            size.height / ((bounds.maxOfOrNull { it.bottom } ?: 1f) - top).coerceAtLeast(1f))
+          for (b in bounds) {
+            val d = offsets[b.key] ?: (0f to 0f)
+            drawRect(ink, androidx.compose.ui.geometry.Offset((b.left-left+d.first)*scale,(b.top-top+d.second)*scale),
+              androidx.compose.ui.geometry.Size(b.width*scale,b.height*scale),style=androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
+          }
+        }
+        Text("一部だけ動かす場合は、なげなわで対象を選んでください。")
+      } },
       confirmButton = { TextButton({ pending = null; vm.alignPageObjects(operation) }) { Text("${count}件に適用") } },
       dismissButton = { TextButton({ pending = null }) { Text("キャンセル") } })
     return
@@ -141,10 +158,10 @@ internal fun DiagramDialog(dismiss: () -> Unit, clean: () -> Unit, export: () ->
 }
 
 @Composable
-internal fun ConfirmCover(dismiss: () -> Unit, add: () -> Unit, auto: () -> Unit = {}) {
+internal fun ConfirmCover(dismiss: () -> Unit, add: () -> Unit, auto: () -> Unit = {}, preview: @Composable () -> Unit = {}) {
   AlertDialog(onDismissRequest = dismiss,
     title = { Text("表紙を追加しますか？") },
-    text = { Column { Text("先頭に表紙を1ページ追加します。今の1ページ目は2ページ目になります。")
+    text = { Column { preview(); Text("先頭に表紙を1ページ追加します。今の1ページ目は2ページ目になります。")
       TextButton({ dismiss(); auto() }) { Text("追加せず1ページ目を自動表示") } } },
     confirmButton = { Button(onClick = { dismiss(); add() }) { Text("表紙を追加") } },
     dismissButton = { TextButton(onClick = dismiss) { Text("キャンセル") } })

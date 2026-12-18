@@ -240,6 +240,24 @@ object PdfHelper {
   /**
    * Renders a full page to an offscreen [Bitmap], used for PNG export, page thumbnails, & AI analysis.
    */
+  internal suspend fun handoutSample(repository: NotebookRepository, meta: NotebookMeta, leaves: List<PageMeta>, options: PdfExportOptions): Bitmap? = withContext(Dispatchers.IO) {
+    if (leaves.isEmpty()) return@withContext null
+    val w = leaves.sumOf { it.totalWidthDp.toDouble() }.toFloat().coerceAtLeast(1f)
+    val h = leaves.maxOf { it.totalHeightDp }.coerceAtLeast(1f)
+    val scale = 560f / maxOf(w,h)
+    val bitmap = createBitmap((w*scale).roundToInt().coerceIn(1,560), (h*scale).roundToInt().coerceIn(1,560))
+    val canvas = Canvas(bitmap)
+    for (leaf in leaves) {
+      val saved = canvas.save()
+      try {
+        canvas.clipRect(0f,0f,leaf.totalWidthDp*scale,leaf.totalHeightDp*scale)
+        drawPageOntoCanvas(canvas, repository, meta.id, meta, leaf, scale, options, allowSaveLayer = true)
+      } finally { canvas.restoreToCount(saved) }
+      canvas.translate(leaf.totalWidthDp*scale, 0f)
+    }
+    bitmap
+  }
+
   suspend fun renderPageToBitmap(
     repository: NotebookRepository,
     notebookId: String,

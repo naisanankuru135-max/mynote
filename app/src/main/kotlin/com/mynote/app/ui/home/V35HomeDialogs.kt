@@ -49,6 +49,7 @@ import java.io.File
  */
 @Composable
 fun WebClipperDialog(
+  destination: String,
   isBusy: Boolean,
   onClipUrl: (String) -> Unit,
   onDismiss: () -> Unit,
@@ -61,7 +62,7 @@ fun WebClipperDialog(
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val host = android.net.Uri.parse(urlInput.trim()).host
         if (!host.isNullOrBlank()) Text("出典　$host · このURLの本文のみ（リンク先は除外）")
-        Text("記事本文から新しいPDFノートを作ります。URLだけを貼る場合は編集画面のブラウザを使えます。", style = MaterialTheme.typography.bodySmall)
+        Text("保存先　$destination\n記事本文から新しいPDFノートを作ります。URLだけを貼る場合は編集画面のブラウザを使えます。", style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(
           value = urlInput,
           onValueChange = { urlInput = it },
@@ -112,7 +113,13 @@ fun AudioOverviewDialog(
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
         Text("通学中に聴いて復習したいノートを選択してください:", style = MaterialTheme.typography.bodySmall)
-        notebooks.take(12).forEach { nb ->
+        if (notebooks.isEmpty()) Text("先にノートを作成するか、資料を取り込んでください。")
+        var filter by remember { mutableStateOf("") }
+        if (notebooks.size > 12) OutlinedTextField(filter,{ filter = it },label = { Text("ノートを探す") },singleLine = true)
+        val choices = notebooks.filter { it.title.contains(filter.trim(),ignoreCase = true) }
+        var limit by remember(filter) { mutableStateOf(12) }
+        if (choices.isEmpty() && filter.isNotBlank()) TextButton({ filter = "" }) { Text("一致なし　検索を解除") }
+        choices.take(limit).forEach { nb ->
           val checked = nb.id in selectedIds
           Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Checkbox(
@@ -124,6 +131,7 @@ fun AudioOverviewDialog(
             Text(nb.title, style = MaterialTheme.typography.bodySmall, maxLines = 1)
           }
         }
+        if (choices.size > limit) TextButton({ limit += 12 }) { Text("さらに表示") }
         Text("要約するノート　${selectedIds.size}冊")
         Button(
           enabled = selectedIds.isNotEmpty() && !isBusy,
@@ -181,6 +189,7 @@ fun AudioOverviewDialog(
  */
 @Composable
 fun WearVoiceSyncDialog(
+  transferring: Boolean = false,
   retry: (() -> Unit)? = null,
   autoSyncEnabled: Boolean,
   onToggleAutoSync: (Boolean) -> Unit,
@@ -201,6 +210,10 @@ fun WearVoiceSyncDialog(
           Switch(checked = autoSyncEnabled, onCheckedChange = onToggleAutoSync)
         }
         val last = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("recent_actions", 0).getLong("watch", 0)
+        val received = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("recent_actions", 0).getLong("watch_received", 0)
+        Text("接続　時計の接続は端末の設定で確認できます")
+        Text(if (transferring) "転送　音声ファイルを取り込み中…" else if (retry != null) "転送　前回の取り込みは未完了です" else "転送　待機中")
+        Text(if (received == 0L) "時計からの自動受信履歴なし" else "自動受信済み　" + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(received)))
         Text(if (last == 0L) "音声ファイルの取込履歴なし" else "最終取込　" + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(last)))
         if (retry != null) TextButton({ retry(); onDismiss() }) { Text("前回のファイルを再試行") }
         Text("Wear 端末の録音音声を取り込むと、日付見出し＋AI文字起こし付きで『Wear 音声メモ』へ保存されます。", style = MaterialTheme.typography.bodySmall)

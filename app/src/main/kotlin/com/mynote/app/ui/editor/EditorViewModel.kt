@@ -194,6 +194,7 @@ data class InNoteSearchHit(
   val snippet: String,
   val editable: Boolean = sourceLabel in listOf("テキスト", "付箋", "表"),
   val exactCase: Boolean = true,
+  val target: String? = null,
 )
 
 data class PomodoroState(
@@ -332,6 +333,7 @@ data class EditorUiState(
   val isFocusMode: Boolean = false,
   val writingFocus: Boolean = false,
   val savingEdits: Boolean = false,
+  val transcriptSave: String = "",
   val showAiWorkspacePanel: Boolean = false,
   val aiWorkspaceTab: AiWorkspaceTab = AiWorkspaceTab.API_CHAT,
   val showAnnotationsSidebar: Boolean = false,
@@ -1480,11 +1482,15 @@ class EditorViewModel(
 
   fun rotateCurrentPage() = rotatePage(_uiState.value.currentPageIndex)
 
-  fun rotatePage(idx: Int) {
+  fun rotatePage(idx: Int) = turnPage(idx, 90)
+
+  fun rotateBack() = turnPage(_uiState.value.currentPageIndex, 270)
+
+  private fun turnPage(idx: Int, delta: Int) {
     val state = _uiState.value
     val page = state.pages.getOrNull(idx) ?: return
     val meta = state.meta ?: return
-    val nextRot = (page.rotationDegrees + 90) % 360
+    val nextRot = (page.rotationDegrees + delta) % 360
     val rotatedPage = page.copy(rotationDegrees = nextRot)
     val updatedPages = state.pages.toMutableList().apply { set(idx, rotatedPage) }
     _uiState.update { it.copy(pages = updatedPages, statusMessage = "${idx + 1}ページ目を $nextRot° に回転しました") }
@@ -3821,13 +3827,8 @@ class EditorViewModel(
         return@launch
       }
       val pageHeight = if (_uiState.value.meta?.mode == NotebookMode.INFINITE) Float.MAX_VALUE else _uiState.value.currentPage?.effectiveHeightDp ?: 1120f
-      val total = imported.sumOf { it.heightDp.toDouble() }.toFloat() + 8f * (imported.size - 1)
-      val fit = ((pageHeight - 40f) / total).coerceIn(.01f, 1f)
-      var y = (centerWorld.y - total * fit / 2).coerceIn(16f, (pageHeight - total * fit - 16f).coerceAtLeast(16f))
-      val placed = imported.map { item ->
-        item.copy(x = (centerWorld.x - item.widthDp * fit / 2f).coerceAtLeast(16f), y = y,
-          widthDp = item.widthDp * fit, heightDp = item.heightDp * fit).also { y += (item.heightDp + 8f) * fit }
-      }
+      val pageWidth = if (_uiState.value.meta?.mode == NotebookMode.INFINITE) Float.MAX_VALUE else _uiState.value.currentPage?.effectiveWidthDp ?: 800f
+      val placed = com.mynote.app.data.arrangePictures(imported,pageWidth,pageHeight,centerWorld.x,centerWorld.y)
       val current = _uiState.value.pageObjects
       updateAndPersistObjects(pageId, current.copy(images = current.images + placed), selectObjectId = placed.first().id)
       _uiState.update { it.copy(statusMessage = "画像を ${placed.size} / ${images.size} 枚挿入しました") }
@@ -5587,19 +5588,19 @@ class EditorViewModel(
       try {
         val hits = withContext(Dispatchers.IO) {
           val out = mutableListOf<InNoteSearchHit>()
-          fun match(index: Int, source: String, text: String, fields: List<String> = listOf(text)) {
+          fun match(index: Int, source: String, text: String, fields: List<String> = listOf(text), target: String? = null) {
             val snippet = matchingExcerpt(text, clean) ?: return
             out.add(InNoteSearchHit(index, source, snippet, source in listOf("テキスト","付箋","表") && fields.any { it.contains(clean, true) },
-              fields.any { it.contains(clean) }))
+              fields.any { it.contains(clean) }, target))
           }
           state.pages.forEachIndexed { idx, p ->
             ensureActive()
             val objs = if (idx == state.currentPageIndex) state.pageObjects
               else state.stripPageObjects[p.id] ?: repository.loadPageObjects(notebookId, p.id)
-            objs.textBoxes.forEach { match(idx, "テキスト", it.text) }
-            objs.stickyNotes.forEach { match(idx, "付箋", it.title + " " + it.body, listOf(it.title, it.body)) }
+            objs.textBoxes.forEach { match(idx, "テキスト", it.text, target = "${p.id}:text:${it.id}") }
+            objs.stickyNotes.forEach { match(idx, "付箋", it.title + " " + it.body, listOf(it.title, it.body), "${p.id}:sticky:${it.id}") }
             objs.tables.forEach { table ->
-              table.cells.forEach { match(idx, "表", it) }
+              table.cells.forEachIndexed { i, value -> match(idx, "表", value, target = "${p.id}:table:${table.id}:$i") }
             }
             objs.pdfHighlights.forEach { match(idx, "PDFのハイライト", it.extractedText) }
             objs.comments.forEach { match(idx, "コメント", it.body) }
@@ -5621,6 +5622,11 @@ class EditorViewModel(
   }
 
   fun replaceInNotebook(findText: String, replaceText: String, ignoreCase: Boolean = true) {
+    replaceTargets(findText, replaceText, ignoreCase, null)
+  }
+
+  fun replaceTargets(findText: String, replaceText: String, ignoreCase: Boolean, targets: Set<String>?) {
+    if (targets?.isEmpty() == true) return
     if (findText.isEmpty()) return
     val state = _uiState.value
     viewModelScope.launch {
@@ -5630,14 +5636,15 @@ class EditorViewModel(
         val objs = if (idx == state.currentPageIndex) state.pageObjects else repository.loadPageObjects(notebookId, p.id)
         var pageChanged = false
         val newTextBoxes = objs.textBoxes.map { tb ->
-          if (tb.text.contains(findText, ignoreCase = ignoreCase)) {
+          if ((targets == null || "${p.id}:text:${tb.id}" in targets) && tb.text.contains(findText, ignoreCase = ignoreCase)) {
             pageChanged = true
             replacedCount++
             tb.copy(text = tb.text.replace(findText, replaceText, ignoreCase = ignoreCase))
           } else tb
         }
         val newStickies = objs.stickyNotes.map { sn ->
-          if (sn.title.contains(findText, ignoreCase = ignoreCase) || sn.body.contains(findText, ignoreCase = ignoreCase)) {
+          if ((targets == null || "${p.id}:sticky:${sn.id}" in targets) &&
+              (sn.title.contains(findText, ignoreCase = ignoreCase) || sn.body.contains(findText, ignoreCase = ignoreCase))) {
             pageChanged = true
             replacedCount++
             sn.copy(
@@ -5647,8 +5654,8 @@ class EditorViewModel(
           } else sn
         }
         val newTables = objs.tables.map { tbl ->
-          val newCells = tbl.cells.map { c ->
-            if (c.contains(findText, ignoreCase = ignoreCase)) {
+          val newCells = tbl.cells.mapIndexed { i, c ->
+            if ((targets == null || "${p.id}:table:${tbl.id}:$i" in targets) && c.contains(findText, ignoreCase = ignoreCase)) {
               pageChanged = true
               replacedCount++
               c.replace(findText, replaceText, ignoreCase = ignoreCase)
@@ -7380,8 +7387,18 @@ class EditorViewModel(
   fun insertLiveSpeechToPage() {
     val txt = _uiState.value.liveSpeechTranscript.trim()
     if (txt.isEmpty()) return
+    val pageId = _uiState.value.currentPage?.id ?: return
     addTextBox(txt, Offset(300f, 240f))
-    _uiState.update { it.copy(statusMessage = "文字起こしテキストをページへ貼り付けました") }
+    val id = _uiState.value.selectedObjectId ?: return
+    _uiState.update { it.copy(transcriptSave = "本文を保存中…") }
+    val queued = persistenceQueue.trySend {
+      val saved = try {
+        repository.loadPageObjects(notebookId, pageId).textBoxes.any { it.id == id && it.text == txt }
+      } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+      catch (_: Exception) { false }
+      _uiState.update { it.copy(transcriptSave = if (saved) "本文に保存済み" else "保存を確認できません。文字起こしを残して再試行してください") }
+    }
+    if (queued.isFailure) _uiState.update { it.copy(transcriptSave = "保存できません。文字起こしをコピーしてください") }
   }
 
   fun summarizeLiveSpeechWithAi() {
@@ -7577,13 +7594,13 @@ class EditorViewModel(
   // MyNote v3.4 Feature Controllers (Waves 2–4)
   // ============================================================================================
 
-  fun printCurrentNotebook(context: Context, pageIndices: Set<Int>? = null) {
+  fun printCurrentNotebook(context: Context, pageIndices: Set<Int>? = null, hideAnswers: Boolean = true) {
     val doc = snapshotCurrentDocument() ?: return
     MyNotePrintHelper.printNotebook(
       context = context,
       repository = repository,
       document = doc,
-      exportOptions = PdfExportOptions(),
+      exportOptions = com.mynote.app.data.protectedHandout(hideAnswers),
       selectedPageIndices = pageIndices,
     ) { ok, err ->
       if (!ok && !err.isNullOrBlank()) {
@@ -9014,7 +9031,7 @@ class EditorViewModel(
             selectPage(safeIdx, forceReload = true)
           }
           refreshSnapshots()
-          reportStatus("スナップショット時点へ復元しました")
+          reportStatus("復元しました。元の内容は履歴の「復元前の退避」にあります")
         }
         .onFailure { reportStatus(it.message ?: "復元に失敗しました") }
     }

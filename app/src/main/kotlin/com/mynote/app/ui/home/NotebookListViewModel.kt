@@ -552,6 +552,11 @@ class NotebookListViewModel(
     }
   }
 
+  suspend fun findForTextTab(query: String): List<NotebookMeta> {
+    val ids = repository.findMatchingNotebookIds(query)
+    return uiState.value.allActiveNotebooks.filter { !it.isLocked && it.id in ids }
+  }
+
   fun onSearchQueryChange(query: String) {
     contentSearchJob?.cancel()
     filterState.update {
@@ -999,9 +1004,16 @@ class NotebookListViewModel(
     }
   }
 
-  fun importImageAsNotebook(context: Context, uri: Uri, onCreated: (String) -> Unit) {
+  fun importImageAsNotebook(context: Context, uri: Uri, onCreated: (String) -> Unit, highContrast: Boolean = false) {
     val targetFolderId = uiState.value.selectedFolderId
     viewModelScope.launch {
+      var temp: java.io.File? = null
+      try {
+      if (highContrast) withContext(Dispatchers.IO) {
+        val file = java.io.File.createTempFile("paper_", ".png", context.cacheDir)
+        temp = file
+        writeDocumentPhoto(context, uri, file)
+      }
       val title = resolveFileName(context, uri).substringBeforeLast('.').ifBlank { "スキャン/画像ノート" }
       val created = repository.createNotebook(
         title = title,
@@ -1012,10 +1024,10 @@ class NotebookListViewModel(
       )
       val firstPageId = created.pageIds.firstOrNull()
       if (firstPageId != null) {
-        val fileName = "img_${UUID.randomUUID()}.jpg"
+        val fileName = "img_${UUID.randomUUID()}." + if (highContrast) "png" else "jpg"
         val dest = withContext(Dispatchers.IO) {
           val target = repository.getMediaFile(created.id, fileName)
-          context.contentResolver.openInputStream(uri)?.use { inp ->
+          checkNotNull(temp?.inputStream() ?: context.contentResolver.openInputStream(uri)).use { inp ->
             target.outputStream().use { out -> inp.copyTo(out) }
           }
           target
@@ -1042,6 +1054,10 @@ class NotebookListViewModel(
         }
       }
       onCreated(created.id)
+      } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+      catch (_: OutOfMemoryError) { reportStatus("写真を処理するメモリが足りません。元の写真で試してください") }
+      catch (_: Exception) { reportStatus("写真を保存できません。空き容量とファイルを確認してください") }
+      finally { temp?.delete() }
     }
   }
 
@@ -2127,11 +2143,15 @@ class NotebookListViewModel(
     }
   }
 
+  internal val watchTransfer = androidx.compose.runtime.mutableStateOf(false)
   internal val watchRetry = androidx.compose.runtime.mutableStateOf<Uri?>(null)
   fun importWearVoiceAudioFile(context: Context, uri: Uri) {
     val settings = uiState.value.settings
     val title = resolveFileName(context, uri).substringBeforeLast('.')
+    if (watchTransfer.value) return
+    watchTransfer.value = true
     viewModelScope.launch {
+      try {
       remoteState.update { it.copy(isV35Busy = true) }
       WearVoiceSyncManager.ingestAudioUriFromWatch(
         context = context,
@@ -2150,6 +2170,7 @@ class NotebookListViewModel(
         watchRetry.value = uri
         reportStatus(err.message ?: "音声取込に失敗しました")
       }
+      } finally { watchTransfer.value = false; remoteState.update { it.copy(isV35Busy = false) } }
     }
   }
 

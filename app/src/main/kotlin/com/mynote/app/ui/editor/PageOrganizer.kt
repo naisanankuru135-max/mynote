@@ -59,10 +59,14 @@ internal fun PageOverviewSheet(
   onBookmark: (() -> Unit)? = null,
   thumbnail: suspend (PageMeta) -> Bitmap? = { null },
 ) {
-  val grid = rememberLazyGridState(initialFirstVisibleItemIndex = currentPageIndex.coerceAtLeast(0))
+  val marksGrid = rememberLazyGridState()
+  val pagesGrid = rememberLazyGridState(initialFirstVisibleItemIndex = currentPageIndex.coerceAtLeast(0))
   val permits = remember { Semaphore(1) }
   var mode by remember { mutableIntStateOf(if (readOnly && bookmarks.any { it.isOutlineHeading }) 2 else 0) }
-  var input by remember { mutableStateOf("") }
+  val grid = if (mode == 1) marksGrid else pagesGrid
+  val inputs = remember { androidx.compose.runtime.mutableStateMapOf<Int,String>() }
+  var input by remember(mode) { mutableStateOf(inputs[mode].orEmpty()) }
+  androidx.compose.runtime.SideEffect { inputs[mode] = input }
   var selecting by remember { mutableStateOf(false) }
   var selected by remember { mutableStateOf(emptySet<String>()) }
   var deleting by remember { mutableStateOf<Set<String>?>(null) }
@@ -89,20 +93,21 @@ internal fun PageOverviewSheet(
         IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "閉じる") }
       }
       if (!selecting) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("すべて", "しおり", "目次", "ゴミ箱").take(if (readOnly) 3 else 4).forEachIndexed { index, label ->
-          FilterChip(selected = mode == index, onClick = {
+        listOf(0 to "すべて", 2 to "目次", 3 to "ゴミ箱").take(if (readOnly) 2 else 3).forEach { (index,label) ->
+          FilterChip(selected = mode == index || index == 2 && mode == 1, onClick = {
             mode = index
-            input = ""
-            if (index < 2) scope.launch { grid.scrollToItem(if (index == 0) currentPageIndex else 0) }
           }, label = { Text(label) })
         }
+        if (mode == 0) TextButton({ scope.launch { grid.scrollToItem(currentPageIndex.coerceAtLeast(0)) } }) { Text("現在地") }
       }
-      if (mode == 1 || mode == 2) Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(if (mode == 1) "しおりを画像で見る" else "しおりを一覧で見る", Modifier.weight(1f))
+      if (mode == 1 || mode == 2) Row(verticalAlignment = Alignment.CenterVertically,modifier = Modifier.horizontalScroll(rememberScrollState())) {
+        FilterChip(mode == 1, { mode = 1 }, { Text("しおり画像") })
+        FilterChip(mode == 2, { mode = 2 }, { Text("しおり一覧") })
         if (!readOnly && onBookmark != null) TextButton(onClick = onBookmark) { Text("現在のページに追加") }
       }
-      if (undoIds.isNotEmpty() && undoIds.all { id -> deletedPages.any { it.id == id } }) {
-        TextButton(onClick = { onRestoreBatch(undoIds); undoIds = emptySet() }) { Text("削除を元に戻す") }
+      val remaining = undoIds.filterTo(mutableSetOf()) { id -> deletedPages.any { it.id == id } }
+      if (remaining.isNotEmpty()) {
+        TextButton(onClick = { onRestoreBatch(remaining); undoIds = emptySet() }) { Text("削除を元に戻す（残り${remaining.size}枚）") }
       }
       if (mode < 2) {
         val maxPage = pages.size - (selected.size - 1).coerceAtLeast(0)
@@ -126,7 +131,8 @@ internal fun PageOverviewSheet(
         Text(when {
           visible.isEmpty() -> "しおりはありません。"
           locating -> "挿入先のページをタップしてください。選択したページをその前に移動します。"
-          selecting -> "ページを選び、移動後の先頭番号を入力します。"
+          selecting && dest != null && selected.isNotEmpty() -> "移動後は${dest}〜${dest + selected.size - 1}ページ"
+          selecting -> "移動後の先頭番号を指定。削除のみ20枚まで、1ページ以上残します。"
           readOnly -> "読みたいページをタップしてください。"
           mode == 1 -> "しおりのあるページを表示しています。"
           dragging != null -> "移動したいページの上で離してください。"

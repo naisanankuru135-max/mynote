@@ -241,6 +241,7 @@ fun AnnotationsSidebarPanel(
           val byPage = remember(entries) { entries.groupBy { it.pageIndex }.toList() }
           LazyColumn(Modifier.fillMaxWidth().weight(1f), state = listState, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(byPage, key = { it.first }) { (index, notes) ->
+              val expanded = remember(index) { androidx.compose.runtime.mutableStateOf(true) }
               androidx.compose.material3.OutlinedButton(
                 onClick = { onJumpToPage(index); onClose() },
                 shape = RoundedCornerShape(14.dp),
@@ -250,7 +251,10 @@ fun AnnotationsSidebarPanel(
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                   Text("${index + 1}ページ　${notes.size}件", style = MaterialTheme.typography.labelLarge)
                   Text(if (locate == null) "ページを開く ›" else "見出しでページを開く・注釈で該当位置へ", style = MaterialTheme.typography.labelSmall)
-                  notes.forEach { row ->
+                  if (notes.size > 1) androidx.compose.material3.TextButton({ expanded.value = !expanded.value }) {
+                    Text(if (expanded.value) "注釈を折りたたむ ∧" else "注釈を展開 ∨")
+                  }
+                  if (expanded.value) notes.forEach { row ->
                     Row(modifier = if (locate == null) Modifier else Modifier.fillMaxWidth().clickable {
                       locate(index, row.y)
                       onClose()

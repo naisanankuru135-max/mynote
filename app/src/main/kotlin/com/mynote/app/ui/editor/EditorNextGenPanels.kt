@@ -86,6 +86,9 @@ import kotlin.math.roundToInt
  */
 @Composable
 fun PopupMiniNoteOverlay(
+  reviewCount: Int,
+  onCard: (String, String) -> Unit,
+  onReview: () -> Unit,
   noteText: String,
   onTextChange: (String) -> Unit,
   onInsertAsTextBox: () -> Unit,
@@ -143,6 +146,27 @@ fun PopupMiniNoteOverlay(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.End,
       ) {
+        var card by remember { mutableStateOf(false) }
+        if (card) {
+          var question by remember { mutableStateOf("") }
+          var answer by remember { mutableStateOf(noteText.trim().takeIf { it.length <= 12 && !it.contains('\n') }.orEmpty()) }
+          androidx.compose.material3.AlertDialog(onDismissRequest = { card = false }, title = { Text("暗記カードを作成") },
+            text = {
+              Column {
+                OutlinedTextField(question, { question = it }, singleLine = true, label = { Text("問題（12文字まで）") }, isError = question.length > 12)
+                OutlinedTextField(answer, { answer = it }, singleLine = true, label = { Text("答え（12文字まで）") }, isError = answer.length > 12)
+                Text("このページに答えを隠して貼ります。メモは残ります。")
+              }
+            },
+            confirmButton = { androidx.compose.material3.TextButton({
+              card = false
+              onCard(question.trim(), answer.trim())
+            }, enabled = question.isNotBlank() && answer.isNotBlank() && question.length <= 12 && answer.length <= 12) { Text("1枚作成") } },
+            dismissButton = { androidx.compose.material3.TextButton({ card = false }) { Text("キャンセル") } })
+        }
+        androidx.compose.material3.TextButton({ if (reviewCount == 0) card = true else onReview() }) {
+          Text(if (reviewCount == 0) "暗記カード作成" else "答えを開閉 $reviewCount 件")
+        }
         FilledTonalButton(
           onClick = onInsertAsTextBox,
           enabled = noteText.isNotBlank(),
@@ -240,6 +264,7 @@ fun PdfMindMapSidePanel(
                     .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), RoundedCornerShape(4.dp))
                     .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
+                if (nodes.size == 1) Text(if (selectedParentId == node.id) "下で入力" else "枝を追加 →",color=ink)
                 if (!parentTitle.isNullOrBlank()) {
                   Spacer(modifier = Modifier.width(6.dp))
                   Text(
@@ -259,7 +284,7 @@ fun PdfMindMapSidePanel(
                 ) {
                   Icon(
                     if (selectedParentId == node.id) Icons.Default.Close else Icons.Default.Add,
-                    contentDescription = if (selectedParentId == node.id) "親ノードを解除" else "親ノードにする",
+                    contentDescription = if (selectedParentId == node.id) "親ノードを解除" else "この項目に枝を追加",
                     tint = ink,
                     modifier = Modifier.size(16.dp),
                   )
@@ -477,6 +502,7 @@ fun LiveCaptionSummaryPanel(
   onSummarizeWithAi: () -> Unit,
   onClose: () -> Unit,
   statusHint: String = "",
+  saveState: String = "",
   kanariaModelState: com.mynote.app.data.KanariaModelState = com.mynote.app.data.KanariaModelState(isInstalled = true),
   onDownloadModel: () -> Unit = {},
   onCancelDownload: () -> Unit = {},
@@ -516,12 +542,19 @@ fun LiveCaptionSummaryPanel(
         }
       }
 
+      var pasted by remember { mutableStateOf("") }
+      if (transcript.isBlank()) pasted = ""
       Text(when {
         isListening -> "文字起こし中　停止して内容を確認"
         kanariaModelState.isDownloading -> "モデル準備中"
         !kanariaModelState.isInstalled -> "モデル未準備"
         else -> "停止中"
       })
+      if (transcript.isNotBlank()) Text(when {
+        pasted.isBlank() -> "今回の文字起こし　${transcript.length}文字"
+        transcript.startsWith(pasted) -> "$saveState　${pasted.trim().length} / ${transcript.trim().length}文字"
+        else -> "貼付後に内容が更新されています"
+      },style=MaterialTheme.typography.bodySmall)
       if (!kanariaModelState.isInstalled) {
         val totalMb = (kanariaModelState.totalBytes / (1024 * 1024)).coerceAtLeast(1L)
         val dlMb = (kanariaModelState.downloadedBytes / (1024 * 1024))
@@ -593,7 +626,7 @@ fun LiveCaptionSummaryPanel(
           Spacer(modifier = Modifier.width(4.dp))
           Text(if (isListening) "停止" else "開始")
         }
-        OutlinedButton(onClick = onInsertTranscriptToPage, enabled = transcript.isNotBlank()) {
+        OutlinedButton(onClick = { onInsertTranscriptToPage(); pasted = transcript }, enabled = transcript.isNotBlank() && saveState != "本文を保存中…") {
           Text("ページへ貼付")
         }
         Button(

@@ -26,6 +26,7 @@ internal data class PanelAction(
   val icon: ImageVector? = null,
   val keywords: String = "",
   val featured: Boolean = false,
+  val detail: String? = null,
   val run: () -> Unit,
 )
 
@@ -95,7 +96,7 @@ internal fun ActionPanel(title: String, hint: String, actions: List<PanelAction>
                     action.icon?.let { Icon(it, null, Modifier.size(20.dp)) }
                     Column {
                       Text(action.label, style = MaterialTheme.typography.labelLarge)
-                      creationCues[action.label]?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                      (action.detail ?: creationCues[action.label])?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                     }
                   }
                 }

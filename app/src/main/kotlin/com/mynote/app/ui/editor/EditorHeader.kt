@@ -100,6 +100,7 @@ internal fun EditorTopBar(
   redoHint: String = "",
   onJump: ((Int) -> Unit)? = null,
 ) {
+  var allPaper by remember { mutableStateOf(false) }
   var pages by remember { mutableStateOf(false) }
   var jumpOpen by remember { mutableStateOf(false) }
   if (jumpOpen && onJump != null) PageJumpDialog(pageCount, onJump) { jumpOpen = false }
@@ -114,10 +115,11 @@ internal fun EditorTopBar(
       val drawing = mode != NotebookMode.DOCUMENT
       val headerWidth = maxWidth
       val room = headerWidth - (if (isRecording) 48.dp else 0.dp)
+      Column {
       Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         HintButton("戻る", onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "戻る") }
         Box(Modifier.weight(1f)) {
-          if (simple && paged && onOpenTabs != null) {
+          if (paged && onOpenTabs != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
               TextButton(onClick = onOpenTabs, modifier = Modifier.weight(1f), contentPadding = PaddingValues(2.dp)) {
                 Icon(Icons.Default.Tab, "ノート切替", Modifier.size(18.dp))
@@ -127,7 +129,8 @@ internal fun EditorTopBar(
                 Text(if (showPageNumberHud) display.pageLabel(pageIndex, pageCount) else "ページ ▾",
                   maxLines = 1, style = MaterialTheme.typography.labelMedium)
               }
-              if (onJump != null) HintButton("ページ操作", { pages = true }) { Icon(Icons.Default.GridView, "ページ操作") }
+              if (simple && room >= 398.dp) HintButton("ページ一覧を開く",onOpenPageOverview) { Icon(Icons.Default.GridView, "ページ一覧を開く") }
+              if (onJump != null) HintButton("ページ操作", { pages = true }) { Icon(Icons.Default.ArrowDropDown, "ページ操作") }
             }
           } else Surface(onClick = { if (paged) pages = true else if (onOpenTabs != null) onOpenTabs() else onOpenMoreMenu() },
             shape = RoundedCornerShape(12.dp), color = androidx.compose.ui.graphics.Color.Transparent) {
@@ -152,21 +155,21 @@ internal fun EditorTopBar(
             item("次にページを追加", run = onAddPage)
             item("前のページ", pageIndex > 0, onPrevPage)
             item("次のページ", pageIndex + display.pageStep < pageCount, onNextPage)
-            HorizontalDivider()
-            if (simple) {
-              Text("ノート全体", Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.labelSmall)
-              item("閲覧モード", run = onEnterReadingMode)
-              item("ノート内検索", run = onSearch)
-              item("書き出し", run = onOpenExport)
-              item("集中モード", run = onFocus)
-            }
-            HorizontalDivider()
             item("このページの前に挿入", run = onInsertPageBefore)
             item("方眼ページを挿入", run = onInsertPageGrid)
             item("2ページを並べて比較", run = onToggleFoldCompare)
-            paperStylePresets.forEach { preset ->
+            paperStylePresets.take(if (allPaper) paperStylePresets.size else 2).forEach { preset ->
               item("マイ用紙で追加　${preset.name}") { onInsertPaperPreset(preset) }
             }
+            if (paperStylePresets.size > 2) DropdownMenuItem(
+              text = { Text(if (allPaper) "用紙を折りたたむ" else "すべての用紙（${paperStylePresets.size}）") },
+              onClick = { allPaper = !allPaper })
+            HorizontalDivider()
+            if (simple || room < 700.dp || !drawing) item("挿入", run = onOpenInsert)
+            if (!((!simple && room >= 332.dp) || (!drawing && room >= 220.dp))) item("ノート内検索", run = onSearch)
+            if (simple || room < 590.dp) item("書き出し", run = onOpenExport)
+            item("閲覧モード", run = onEnterReadingMode)
+            item("集中モード", run = onFocus)
           }
         }
 
@@ -183,10 +186,7 @@ internal fun EditorTopBar(
         }
         if (isRecording) {
           HintButton("録音を停止", onClick = onStopRecord) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-              Icon(Icons.Default.Stop, "録音を停止", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
-              Text("%d:%02d".format(elapsedMs / 60000, elapsedMs / 1000 % 60), style = MaterialTheme.typography.labelSmall, maxLines = 1)
-            }
+            Icon(Icons.Default.Stop, "録音を停止", tint = MaterialTheme.colorScheme.error)
           }
         }
         if (drawing && room >= 200.dp) {
@@ -196,11 +196,7 @@ internal fun EditorTopBar(
           }
         }
         if ((!simple && room >= 332.dp) || (!drawing && room >= 220.dp)) {
-          if (hasPdf || !drawing) {
-            HintButton("ノート内検索", onClick = onSearch) { Icon(Icons.Default.Search, "ノート内検索") }
-          } else {
-            HintButton("挿入", onClick = onOpenInsert) { Icon(Icons.Default.AddBox, "挿入") }
-          }
+          HintButton("ノート内検索", onClick = onSearch) { Icon(Icons.Default.Search, "ノート内検索") }
         }
         if (!simple && room >= 405.dp) {
           HintButton(if (hasPdf) "閲覧モード" else "集中モード", onClick = if (hasPdf) onEnterReadingMode else onFocus) {
@@ -215,11 +211,12 @@ internal fun EditorTopBar(
           HintButton("書き出し", onClick = onOpenExport) { Icon(Icons.Default.FileDownload, "書き出し") }
         }
         if (!simple && room >= 700.dp && drawing) {
-          HintButton(if (hasPdf) "挿入" else "ノート内検索", onClick = if (hasPdf) onOpenInsert else onSearch) {
-            Icon(if (hasPdf) Icons.Default.AddBox else Icons.Default.Search, if (hasPdf) "挿入" else "ノート内検索")
-          }
+          HintButton("挿入", onClick = onOpenInsert) { Icon(Icons.Default.AddBox, "挿入") }
         }
         HintButton("機能と設定", onClick = onOpenMoreMenu) { Icon(Icons.Default.MoreVert, "機能と設定") }
+      }
+      if (isRecording) Text("録音中　%d:%02d".format(elapsedMs / 60000, elapsedMs / 1000 % 60),
+        Modifier.align(Alignment.End).padding(end = 14.dp), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
       }
     }
   }
