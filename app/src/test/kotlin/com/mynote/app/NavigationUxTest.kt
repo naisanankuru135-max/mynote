@@ -43,6 +43,17 @@ class NavigationUxTest {
     assertEquals("たった今", since(-100))
   }
 
+  @Test fun recentOnlyShelfStillShowsTheOnlyBook() {
+    val note = com.mynote.app.data.NotebookMeta(title = "微分積分", pageIds = listOf("first"))
+    rule.setContent {
+      MyNoteTheme {
+        NotebookHome(listOf(note), emptyList(), listOf("最近使ったノート"), {}, {}, {}, {}, { null }, { null }, null)
+      }
+    }
+    rule.onNodeWithTag("continue_note").assertDoesNotExist()
+    rule.onNodeWithContentDescription("微分積分をお気に入りに追加").assertIsDisplayed()
+  }
+
   @Test fun oneBookHasProgressAndCanBeStarredWithoutOpening() {
     val note = com.mynote.app.data.NotebookMeta(title = "微分積分", pageIds = List(84) { it.toString() },
       lastViewedPageIndex = 31)

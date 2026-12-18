@@ -33,9 +33,9 @@
 | [N12](app/src/main/kotlin/com/mynote/app/ui/editor/V40EditorDialogs.kt#L631) | P1 | 変更 | ミラーURL・PC連携URL・ノート共有URLが近く、意図の違うURLを渡しやすい。 → 「自分のPC」「この1冊を相手に」の2入口に分け、対象・権限をコピー前に表示。 | 1冊共有と個人用PCの入口を分離。発行前に対象名を表示。 |
 | [N13](app/src/main/kotlin/com/mynote/app/ui/editor/V35EditorDialogs.kt#L316) | P1 | 変更 | 復元すると現在版が置き換わる。比較後に現在版も残すには戻って手動保存が必要。 → 「現在版を残して復元」を既定に。空き容量不足なら復元前に中止可能に。 | 復元前に自動退避する既存処理を確認。手動保存が必須と読める誤案内を訂正。 |
 | [N14](app/src/main/kotlin/com/mynote/app/ui/home/NotebookListScreen.kt#L769) | P1 | 変更 | 初回案内が編集画面の「＋」を指すが、簡易バーの実際の入口は調整アイコン。 → 「道具と挿入」の絵と、指の動作→描画までを実際の構成から表示。 | 実在する設定経路を案内。 |
-| [N15](app/src/main/kotlin/com/mynote/app/ui/home/NotebookHome.kt#L139) | P2 | 変更 | 1冊では「続きから」に星、2冊以上では星が消える。 → 冊数が増えてもタイトル横の星を同じ位置に保つ。 | 冊数によらず続きからの右側で星を切替。 |
-| [N16](app/src/main/kotlin/com/mynote/app/ui/home/NotebookHome.kt#L95) | P2 | 変更 | 1冊の場合に最近欄が「続きから」に誘導するだけの空欄になる。 → 1冊なら最近欄を省き、書き始める場所を優先。 | 1冊の空の最近欄を省略。 |
-| [N17](app/src/main/kotlin/com/mynote/app/ui/home/NotebookHome.kt#L120) | P2 | 変更 | 横長のカードで表紙は62×82dp固定、本文は最大520dp。大画面の余白を見分けに使えていない。 → 広い画面では表紙を一段大きくし、同名ノート用に親フォルダも出す。 | 広幅で表紙を拡大、親フォルダを表示。 |
+| [N15](app/src/main/kotlin/com/mynote/app/ui/home/NotebookHome.kt#L142) | P2 | 変更 | 1冊では「続きから」に星、2冊以上では星が消える。 → 冊数が増えてもタイトル横の星を同じ位置に保つ。 | 冊数によらず続きからの右側で星を切替。 |
+| [N16](app/src/main/kotlin/com/mynote/app/ui/home/NotebookHome.kt#L150) | P2 | 変更 | 1冊の場合に最近欄が「続きから」に誘導するだけの空欄になる。 → 1冊なら最近欄を省き、書き始める場所を優先。 | 「続きから」の本は最近の欄から除外。「続きから」を隠したときは1冊でも最近の欄に表示。 |
+| [N17](app/src/main/kotlin/com/mynote/app/ui/home/NotebookHome.kt#L123) | P2 | 変更 | 横長のカードで表紙は62×82dp固定、本文は最大520dp。大画面の余白を見分けに使えていない。 → 広い画面では表紙を一段大きくし、同名ノート用に親フォルダも出す。 | 広幅で表紙を拡大、親フォルダを表示。 |
 | [N18](app/src/main/kotlin/com/mynote/app/ui/home/NotebookListScreen.kt#L258) | P2 | 変更 | 並び順とお気に入り優先は三点メニュー、条件は検索下で別々。 → 現在の並びを押して変更。最近順で固定が効かない理由もその場に表示。 | 並び順を検索下からも変更。最近順の理由は維持。 |
 | [N19](app/src/main/kotlin/com/mynote/app/ui/home/NotebookListScreen.kt#L254) | P3 | 変更 | 三点メニューが表示・学習・設定を兼ねる。学習タブが別にある。 → 一覧操作を先頭に、共通設定はホームと同じ歯車からも開く。 | ライブラリに歯車を追加し一覧操作を優先。 |
 | [N20](app/src/main/kotlin/com/mynote/app/ui/home/HomeExtraSheets.kt#L219) | P2 | 変更 | 0冊で作成方法を説明するが、その場に教材の作成操作がない。 → 方眼作成とPDF取込を空欄から呼べるように。 | 0冊の学習タブから作成へ。 |

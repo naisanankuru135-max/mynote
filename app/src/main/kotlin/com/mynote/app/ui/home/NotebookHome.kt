@@ -93,6 +93,9 @@ internal fun NotebookHome(
   val latest = ordered.firstOrNull()
   val stars = remember(notes, ordered) { val visible = ordered.mapTo(mutableSetOf()) { it.id }; notes.filter { it.isPinned && it.id in visible } }
   val single = ordered.size == 1 && "続きから" in sections
+  val recent = remember(ordered, sections) {
+    ordered.asSequence().drop(if ("続きから" in sections) 1 else 0).take(12).toList()
+  }
   LazyColumn(Modifier.fillMaxSize().testTag("drive_shelf_grid"),
     contentPadding = PaddingValues(bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
     if (latest == null || sections.none { it != "お知らせ" }) item {
@@ -144,8 +147,8 @@ internal fun NotebookHome(
       "ピン留め" -> if (latest != null) item("favorites") {
         ShelfRow("お気に入り", cover, if (single) emptyList() else stars, open, pin, favorites, true, if (single) (if (latest.isPinned) "「続きから」のノートを登録中です。" else "「続きから」の ☆ で登録できます。") else if ("最近使ったノート" in sections) "最近使ったノートの ☆ を押すと、ここに並びます。" else "ライブラリで ☆ を押すと、ここに並びます。")
       }
-      "最近使ったノート" -> if (ordered.size > 1) item("recent") {
-        ShelfRow(section, cover, ordered.take(12), open, pin, library, false, "")
+      "最近使ったノート" -> if (recent.isNotEmpty()) item("recent") {
+        ShelfRow(section, cover, recent, open, pin, library, false, "")
       }
       "お知らせ" -> if (notices != null) item("notices") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { notices() } }
     }
