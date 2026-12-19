@@ -103,15 +103,6 @@ class V51RegressionTest {
     assertEquals(1440, pdfPreviewDimensions(595, 842, 1440).first)
   }
 
-  @Test fun driveOnlyAllowsUnchangedKnownFile() {
-    val remote = DriveBackupFile("123456789", "数学.pdf", "2026-01-01", 1200)
-    assertTrue(matchesMirror(remote, remote.id, remote.modifiedTime))
-    assertFalse(matchesMirror(remote, null, null))
-    assertFalse(matchesMirror(remote, "other", remote.modifiedTime))
-    assertFalse(matchesMirror(remote, remote.id, "2025-12-31"))
-    assertFalse(matchesMirror(remote.copy(modifiedTime = ""), remote.id, ""))
-  }
-
   @Test fun reviewBlocksBecomeSavedChecklist() = runTest {
     val repo = FileNotebookRepository(temp.newFolder())
     val quiz = QuizQuestion(question = "3 + 2", correctAnswer = "5", explanation = "3から2つ進む")

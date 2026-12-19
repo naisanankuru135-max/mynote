@@ -1,6 +1,5 @@
 package com.mynote.app.ui.home
 
-import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -20,9 +19,6 @@ import com.mynote.app.data.CustomStamp
 import com.mynote.app.data.DailyStudyMetric
 import com.mynote.app.data.DigitalDiaryGenerator
 import com.mynote.app.data.DocumentMarkdownHelper
-import com.mynote.app.data.DriveAuthManager
-import com.mynote.app.data.DriveAuthOutcome
-import com.mynote.app.data.DriveBackupFile
 import com.mynote.app.data.DueTapeItem
 import com.mynote.app.data.FileNotebookRepository
 import com.mynote.app.data.FsrsRating
@@ -30,7 +26,6 @@ import com.mynote.app.data.GalleryCoverPreset
 import com.mynote.app.data.GalleryPaperPreset
 import com.mynote.app.data.GalleryStickerPreset
 import com.mynote.app.data.GeminiApiClient
-import com.mynote.app.data.GoogleDriveClient
 import com.mynote.app.data.GoogleDriveShareHelper
 import com.mynote.app.data.ImageItem
 import com.mynote.app.data.KanariaModelManager
@@ -110,8 +105,6 @@ data class NotebookListUiState(
   val searchQuery: String = "",
   val filter: NotebookFilter = NotebookFilter.ALL,
   val settings: AppSettings = AppSettings(),
-  val driveFiles: List<DriveBackupFile> = emptyList(),
-  val driveDocsToImport: List<DriveBackupFile> = emptyList(),
   val isDriveBusy: Boolean = false,
   val availableModels: List<String> = emptyList(),
   val isFetchingModels: Boolean = false,
@@ -308,8 +301,6 @@ private data class HomeFilterState(
 )
 
 private data class HomeRemoteState(
-  val driveFiles: List<DriveBackupFile> = emptyList(),
-  val driveDocsToImport: List<DriveBackupFile> = emptyList(),
   val isDriveBusy: Boolean = false,
   val availableModels: List<String> = emptyList(),
   val isFetchingModels: Boolean = false,
@@ -397,8 +388,6 @@ class NotebookListViewModel(
       searchQuery = fs.query,
       filter = fs.filter,
       settings = settings,
-      driveFiles = rs.driveFiles,
-      driveDocsToImport = rs.driveDocsToImport,
       isDriveBusy = rs.isDriveBusy,
       availableModels = rs.availableModels,
       isFetchingModels = rs.isFetchingModels,
@@ -1216,336 +1205,6 @@ class NotebookListViewModel(
       } catch (e: Exception) {
         reportStatus("PDF の Google Drive 送信準備エラー: ${e.message ?: "エラー"}")
       } finally {
-        remoteState.update { it.copy(isDriveBusy = false) }
-      }
-    }
-  }
-
-  // --- Google Drive API v3 Auto-OAuth Direct Cloud Sync & Docs/Slides Import ---
-
-  private suspend fun persistDriveToken(token: String, linked: Boolean = true) {
-    val current = repository.loadSettings()
-    repository.saveSettings(
-      current.copy(
-        googleDriveAccessToken = token,
-        isGoogleDriveLinked = linked && token.isNotBlank(),
-      ),
-    )
-  }
-
-  fun connectGoogleDrive(
-    context: Context,
-    onNeedsConsent: (PendingIntent) -> Unit,
-  ) {
-    viewModelScope.launch {
-      remoteState.update { it.copy(isDriveBusy = true) }
-      when (val outcome = DriveAuthManager.authorize(context)) {
-        is DriveAuthOutcome.Authorized -> {
-          persistDriveToken(outcome.accessToken, linked = true)
-          remoteState.update { it.copy(isDriveBusy = false) }
-          reportStatus("Googleドライブと連携しました")
-          refreshGoogleDriveFiles(context, onNeedsConsent)
-        }
-        is DriveAuthOutcome.NeedsConsent -> {
-          remoteState.update { it.copy(isDriveBusy = false) }
-          onNeedsConsent(outcome.pendingIntent)
-        }
-        is DriveAuthOutcome.Error -> {
-          remoteState.update { it.copy(isDriveBusy = false, statusMessage = outcome.message) }
-        }
-      }
-    }
-  }
-
-  fun onDriveConsentResult(
-    context: Context,
-    data: Intent?,
-    onNeedsConsent: (PendingIntent) -> Unit,
-  ) {
-    val tokenResult = DriveAuthManager.extractTokenFromIntent(context, data)
-    tokenResult.onSuccess { token ->
-      viewModelScope.launch {
-        persistDriveToken(token, linked = true)
-        reportStatus("Googleドライブと連携しました")
-        refreshGoogleDriveFiles(context, onNeedsConsent)
-      }
-    }.onFailure { err ->
-      reportStatus(err.message ?: "Googleドライブ連携がキャンセルされました")
-    }
-  }
-
-  fun disconnectGoogleDrive(context: Context) {
-    val cached = uiState.value.settings.googleDriveAccessToken
-    viewModelScope.launch {
-      if (cached.isNotBlank()) {
-        DriveAuthManager.invalidateToken(context, cached)
-      }
-      persistDriveToken("", linked = false)
-      remoteState.update {
-        it.copy(
-          driveFiles = emptyList(),
-          driveDocsToImport = emptyList(),
-          isDriveBusy = false,
-          statusMessage = "Googleドライブ連携を解除しました",
-        )
-      }
-    }
-  }
-
-  fun refreshGoogleDriveFiles(
-    context: Context,
-    onNeedsConsent: (PendingIntent) -> Unit = {},
-  ) {
-    val cached = uiState.value.settings.googleDriveAccessToken
-    viewModelScope.launch {
-      remoteState.update { it.copy(isDriveBusy = true) }
-      DriveAuthManager.executeWithAutoRetry(
-        context = context,
-        cachedToken = cached,
-        onTokenUpdated = { newToken -> persistDriveToken(newToken, linked = true) },
-        onNeedsConsent = onNeedsConsent,
-      ) { activeToken ->
-        GoogleDriveClient.listBackupFiles(activeToken).map { files ->
-          val docs = GoogleDriveClient.listImportableDocuments(activeToken).getOrDefault(emptyList())
-          files to docs
-        }
-      }.onSuccess { (files, docs) ->
-        remoteState.update {
-          it.copy(
-            driveFiles = files,
-            driveDocsToImport = docs,
-            isDriveBusy = false,
-          )
-        }
-      }.onFailure { err ->
-        remoteState.update { it.copy(isDriveBusy = false, statusMessage = err.message) }
-      }
-    }
-  }
-
-  fun importGoogleDocOrPdfFromDrive(
-    context: Context,
-    driveFile: DriveBackupFile,
-    onNeedsConsent: (PendingIntent) -> Unit = {},
-    onImported: (String) -> Unit,
-  ) {
-    val cached = uiState.value.settings.googleDriveAccessToken
-    viewModelScope.launch {
-      remoteState.update { it.copy(isDriveBusy = true) }
-      var tmpPdf: File? = null
-      try {
-        val target = GoogleDriveShareHelper.createTempExportFile(context, "doc_${driveFile.id}.pdf")
-        tmpPdf = target
-        DriveAuthManager.executeWithAutoRetry(
-          context = context,
-          cachedToken = cached,
-          onTokenUpdated = { newToken -> persistDriveToken(newToken, linked = true) },
-          onNeedsConsent = onNeedsConsent,
-        ) { activeToken ->
-          GoogleDriveClient.exportOrDownloadAsPdf(activeToken, driveFile, target)
-        }.onSuccess { file ->
-          val cleanTitle = driveFile.name.removeSuffix(".pdf").ifBlank { "Googleドライブ資料" }
-          val imported = repository.importPdfFileNotebook(
-            pdfFile = file,
-            title = cleanTitle,
-            folderId = uiState.value.selectedFolderId,
-          )
-          if (imported != null) {
-            reportStatus("「${imported.title}」をPDFとして取り込みました")
-            onImported(imported.id)
-          } else {
-            reportStatus("PDF変換に失敗しました")
-          }
-        }.onFailure { err ->
-          reportStatus(err.message ?: "Google Drive 資料取得エラー")
-        }
-      } catch (e: Exception) {
-        reportStatus("取込エラー: ${e.message ?: "エラー"}")
-      } finally {
-        tmpPdf?.delete()
-        remoteState.update { it.copy(isDriveBusy = false) }
-      }
-    }
-  }
-
-  fun syncAllToGoogleDriveApi(
-    context: Context,
-    onNeedsConsent: (PendingIntent) -> Unit = {},
-  ) {
-    val initialCached = uiState.value.settings.googleDriveAccessToken
-    viewModelScope.launch {
-      remoteState.update { it.copy(isDriveBusy = true) }
-      var latestToken = initialCached
-      var tempDownloadZip: File? = null
-      var tempUploadZip: File? = null
-      try {
-        val listResult = DriveAuthManager.executeWithAutoRetry(
-          context = context,
-          cachedToken = latestToken,
-          onTokenUpdated = { newToken ->
-            latestToken = newToken
-            persistDriveToken(newToken, linked = true)
-          },
-          onNeedsConsent = onNeedsConsent,
-        ) { activeToken ->
-          GoogleDriveClient.listBackupFiles(activeToken)
-        }
-        val remoteFiles = listResult.getOrElse { err ->
-          reportStatus(err.message ?: "Google Drive 一覧取得に失敗しました")
-          return@launch
-        }
-
-        val latestValidRemote = remoteFiles.firstOrNull {
-          it.name.endsWith(".zip", ignoreCase = true) && it.sizeBytes >= 300L
-        }
-
-        var mergeReport = com.mynote.app.data.BackupMergeReport(
-          localHasNewerOrExtraData = repository.hasSyncableContent(),
-          remoteWasEmpty = latestValidRemote == null,
-        )
-
-        if (latestValidRemote != null) {
-          val dlTmp = GoogleDriveShareHelper.createTempExportFile(context, "sync_dl_${latestValidRemote.id}.zip")
-          tempDownloadZip = dlTmp
-          val dlResult = DriveAuthManager.executeWithAutoRetry(
-            context = context,
-            cachedToken = latestToken,
-            onTokenUpdated = { newToken ->
-              latestToken = newToken
-              persistDriveToken(newToken, linked = true)
-            },
-            onNeedsConsent = onNeedsConsent,
-          ) { activeToken ->
-            GoogleDriveClient.downloadBackupFile(activeToken, latestValidRemote.id, dlTmp)
-          }
-          val downloaded = dlResult.getOrElse { err ->
-            reportStatus(err.message ?: "Google Drive ダウンロードに失敗しました")
-            return@launch
-          }
-          if (downloaded.length() >= 300L) {
-            mergeReport = withContext(Dispatchers.IO) {
-              downloaded.inputStream().use { repository.mergeBackupOrBundleZip(it) }
-            }
-          }
-        }
-
-        val hasLocal = repository.hasSyncableContent()
-        if (!hasLocal) {
-          val nowMs = System.currentTimeMillis()
-          val current = repository.loadSettings()
-          repository.saveSettings(current.copy(lastBackupAtMs = nowMs))
-          reportStatus(
-            if (mergeReport.deletedNotebooks > 0 || mergeReport.deletedFolders > 0) {
-              "双方向同期完了（削除反映: ノート${mergeReport.deletedNotebooks}件・フォルダ${mergeReport.deletedFolders}件／空のため送信スキップ）"
-            } else {
-              "同期完了（対象データがないためアップロードはスキップしました）"
-            },
-          )
-          refreshGoogleDriveFiles(context, onNeedsConsent)
-          return@launch
-        }
-
-        val needsUpload = latestValidRemote == null || mergeReport.remoteWasEmpty || mergeReport.localHasNewerOrExtraData
-        if (!needsUpload) {
-          val nowMs = System.currentTimeMillis()
-          val current = repository.loadSettings()
-          repository.saveSettings(current.copy(lastBackupAtMs = nowMs))
-          uiState.value.allActiveNotebooks.forEach { nb -> repository.markNotebookDriveSynced(nb.id, nowMs) }
-          reportStatus(
-            "${mergeReport.recoveryNotice}双方向同期完了（追加${mergeReport.addedNotebooks}・更新${mergeReport.updatedNotebooks}・削除${mergeReport.deletedNotebooks}／クラウド最新のため送信スキップ）",
-          )
-          refreshGoogleDriveFiles(context, onNeedsConsent)
-          return@launch
-        }
-
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-        val fileName = "MyNote_Backup_$stamp.zip"
-        val upTmp = withContext(Dispatchers.IO) {
-          GoogleDriveShareHelper.createTempExportFile(context, fileName).also { f ->
-            f.outputStream().use { repository.exportAllNotebooksZip(it) }
-          }
-        }
-        tempUploadZip = upTmp
-
-        DriveAuthManager.executeWithAutoRetry(
-          context = context,
-          cachedToken = latestToken,
-          onTokenUpdated = { newToken ->
-            latestToken = newToken
-            persistDriveToken(newToken, linked = true)
-          },
-          onNeedsConsent = onNeedsConsent,
-        ) { activeToken ->
-          GoogleDriveClient.uploadBackupFile(activeToken, fileName, upTmp)
-        }.onSuccess { uploaded ->
-          val nowMs = System.currentTimeMillis()
-          val current = repository.loadSettings()
-          repository.saveSettings(current.copy(lastBackupAtMs = nowMs))
-          uiState.value.allActiveNotebooks.forEach { nb -> repository.markNotebookDriveSynced(nb.id, nowMs) }
-          reportStatus(
-            "${mergeReport.recoveryNotice}双方向同期完了（取込: 追加${mergeReport.addedNotebooks}・更新${mergeReport.updatedNotebooks}・削除${mergeReport.deletedNotebooks} ／ 送信: ${uploaded.name}）",
-          )
-          refreshGoogleDriveFiles(context, onNeedsConsent)
-        }.onFailure { err ->
-          reportStatus(err.message ?: "Google Drive アップロード失敗")
-        }
-      } catch (e: com.mynote.app.data.EmptyBackupException) {
-        reportStatus(e.message ?: "対象データが空のためアップロードをスキップしました")
-      } catch (e: Exception) {
-        reportStatus("Google Drive 同期エラー: ${e.message ?: "エラー"}")
-      } finally {
-        tempDownloadZip?.delete()
-        tempUploadZip?.delete()
-        remoteState.update { it.copy(isDriveBusy = false) }
-      }
-    }
-  }
-
-  fun restoreFromGoogleDriveApi(
-    context: Context,
-    driveFile: DriveBackupFile,
-    onNeedsConsent: (PendingIntent) -> Unit = {},
-  ) {
-    if (driveFile.sizeBytes in 1L until 300L) {
-      reportStatus("このバックアップファイルは空（1KB未満）のため復元できません。実データ入りのバックアップを選択してください。")
-      return
-    }
-    val cached = uiState.value.settings.googleDriveAccessToken
-    viewModelScope.launch {
-      remoteState.update { it.copy(isDriveBusy = true) }
-      var downloaded: File? = null
-      try {
-        val tmp = GoogleDriveShareHelper.createTempExportFile(context, "dl_${driveFile.id}.zip")
-        downloaded = tmp
-        DriveAuthManager.executeWithAutoRetry(
-          context = context,
-          cachedToken = cached,
-          onTokenUpdated = { newToken -> persistDriveToken(newToken, linked = true) },
-          onNeedsConsent = onNeedsConsent,
-        ) { activeToken ->
-          GoogleDriveClient.downloadBackupFile(activeToken, driveFile.id, tmp)
-        }.onSuccess { file ->
-          if (file.length() < 300L) {
-            reportStatus("ダウンロードしたバックアップは空（1KB未満）のため復元を中止しました")
-          } else {
-            val report = withContext(Dispatchers.IO) {
-              file.inputStream().use { repository.mergeBackupOrBundleZip(it) }
-            }
-            reportStatus(
-              if (report.remoteWasEmpty) {
-                "バックアップ内に復元できるノートがありませんでした"
-              } else {
-                "${report.recoveryNotice}Google Drive から復元完了（追加${report.addedNotebooks}件・更新${report.updatedNotebooks}件・削除${report.deletedNotebooks}件）"
-              },
-            )
-          }
-        }.onFailure { err ->
-          reportStatus(err.message ?: "Google Drive ダウンロード失敗")
-        }
-      } catch (e: Exception) {
-        reportStatus("復元エラー: ${e.message ?: "エラー"}")
-      } finally {
-        downloaded?.delete()
         remoteState.update { it.copy(isDriveBusy = false) }
       }
     }

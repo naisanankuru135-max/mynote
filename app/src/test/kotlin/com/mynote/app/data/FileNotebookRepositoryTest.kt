@@ -20,6 +20,49 @@ import java.util.zip.ZipOutputStream
 
 class FileNotebookRepositoryTest {
 
+  @Test fun oldDriveCredentialsAreRemovedWithoutLosingNotesOrAiSettings() = runTest {
+    val dir = tempFolder.newFolder()
+    val original = FileNotebookRepository(dir)
+    val note = original.createNotebook("数学", NotebookMode.PAGED, PaperTemplate.GRID, 0xFF3949AB)
+    original.saveSettings(AppSettings(geminiApiKey = "keep-ai", leftHandedMode = true))
+    val primary = File(dir, "settings.json")
+    val mirror = File(dir, "settings.recovery.json")
+    val old = primary.readText().replaceFirst("{", """{"googleDriveAccessToken":"legacy","isGoogleDriveLinked":true,"drivePdfAutoMirror":true,""")
+    primary.writeText(old)
+    mirror.writeText(old)
+    val token = File(dir, "drive_token.bin").apply { writeText("obsolete") }
+    val tmp = File(dir, "drive_token.bin.example.tmp").apply { writeText("obsolete") }
+    val repo = FileNotebookRepository(dir)
+    assertEquals("keep-ai", repo.loadSettings().geminiApiKey)
+    assertTrue(repo.loadSettings().leftHandedMode)
+    assertNotNull(repo.loadNotebookDocument(note.id))
+    assertFalse(token.exists() || tmp.exists())
+    for (f in listOf(primary, mirror)) {
+      val raw = f.readText()
+      assertFalse(listOf("googleDriveAccessToken", "isGoogleDriveLinked", "drivePdfAutoMirror", "legacy", "keep-ai").any { it in raw })
+    }
+  }
+
+  @Test fun upgradeRecoversOldMirrorWithoutRestoringAccessToken() = runTest {
+    val dir = tempFolder.newFolder()
+    val primary = File(dir, "settings.json").apply { writeText("{broken") }
+    val mirror = File(dir, "settings.recovery.json").apply {
+      writeText("""{"googleDriveAccessToken":"obsolete","leftHandedMode":true}""")
+    }
+    assertTrue(FileNotebookRepository(dir).loadSettings().leftHandedMode)
+    assertFalse(primary.readText().contains("obsolete"))
+    assertFalse(mirror.readText().contains("obsolete"))
+  }
+
+  @Test fun upgradeCleansOnlyLegacyFieldsInStaleMirror() = runTest {
+    val dir = tempFolder.newFolder()
+    File(dir,"settings.json").writeText("""{"leftHandedMode":true}""")
+    val mirror = File(dir,"settings.recovery.json").apply { writeText("""{"googleDriveAccessToken":"obsolete"}""") }
+    assertTrue(FileNotebookRepository(dir).loadSettings().leftHandedMode)
+    assertFalse(mirror.readText().contains("obsolete"))
+    assertTrue(mirror.readText().contains("leftHandedMode"))
+  }
+
   @get:Rule
   val tempFolder = TemporaryFolder()
 
@@ -266,7 +309,7 @@ class FileNotebookRepositoryTest {
   }
 
   @Test
-  fun settings_migratesLegacyModel_encryptsDriveToken_andPersistsRecentColors() = runTest {
+  fun settings_migratesLegacyModel_andPersistsRecentColors() = runTest {
     val rootDir = tempFolder.newFolder("mynote_settings_v11")
     val repo = FileNotebookRepository(rootDir)
     val customColors = listOf(0xFFABCDEF, 0xFF112233, 0xFF445566, 0xFF778899, 0xFFAABBCC)
@@ -276,17 +319,14 @@ class FileNotebookRepositoryTest {
         geminiApiKey = "gem-key",
         geminiModel = "gemini-2.5-flash",
         recentPenColors = customColors,
-        googleDriveAccessToken = "ya29.drive-secret-token",
       ),
     )
 
     val rawSettings = File(rootDir, "settings.json").readText()
     assertFalse(rawSettings.contains("gem-key"))
-    assertFalse(rawSettings.contains("ya29.drive-secret-token"))
 
     val loaded = repo.loadSettings()
     assertEquals(DEFAULT_GEMINI_MODEL, loaded.geminiModel)
-    assertEquals("ya29.drive-secret-token", loaded.googleDriveAccessToken)
     assertEquals(customColors, loaded.recentPenColors)
   }
 

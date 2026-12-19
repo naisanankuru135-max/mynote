@@ -246,7 +246,6 @@ interface NotebookRepository {
   suspend fun toggleFolderLock(folderId: String) {}
   suspend fun reorderFolders(ids: List<String>) {}
   suspend fun moveFolderOrder(folderId: String, moveUp: Boolean) {}
-  suspend fun markNotebookDriveSynced(notebookId: String, syncedAtMs: Long = System.currentTimeMillis()) {}
   suspend fun saveWebDavPassword(password: String) {}
   suspend fun loadWebDavPassword(): String = ""
   suspend fun loadQuizHistory(notebookId: String? = null): List<QuizAttemptRecord> = emptyList()
@@ -325,9 +324,6 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   private val settingsFile: File get() = File(rootDir, "settings.json")
   private val secretStorage: SecretStorage by lazy {
     SecretStorage(File(rootDir, "secrets.bin"), "mynote_secrets_aes_gcm_v1")
-  }
-  private val driveTokenStorage: SecretStorage by lazy {
-    SecretStorage(File(rootDir, "drive_token.bin"), "mynote_drive_token_aes_gcm_v1")
   }
   private val webDavSecretStorage: SecretStorage by lazy {
     SecretStorage(File(rootDir, "webdav_cred.bin"), "mynote_webdav_cred_aes_gcm_v1")
@@ -1845,8 +1841,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       ioMutex.withLock {
         ensureRoot()
         secretStorage.saveApiKey(normalized.geminiApiKey)
-        driveTokenStorage.saveApiKey(normalized.googleDriveAccessToken)
-        val sanitized = normalized.copy(geminiApiKey = "", googleDriveAccessToken = "")
+        val sanitized = normalized.copy(geminiApiKey = "")
         writeSettingsLocked(sanitized)
       }
     }
@@ -2473,7 +2468,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   private val settingsMirror get() = File(rootDir, "settings.recovery.json")
 
   private fun writeSettingsLocked(sanitized: AppSettings) {
-    val raw = json.encodeToString(sanitized.copy(geminiApiKey = "", googleDriveAccessToken = ""))
+    val raw = json.encodeToString(sanitized.copy(geminiApiKey = ""))
     // Never fall back to obsolete lock settings after a successful change.
     if (settingsMirror.exists() && !settingsMirror.delete()) throw IOException("設定の更新に失敗しました")
     atomicWrite(settingsFile, raw)
@@ -2484,7 +2479,24 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     }
   }
 
+  private var checkedLegacyDrive = false
+
   private fun readSettingsLocked(): AppSettings {
+    // Old versions also wrote the Drive fields into the recovery settings.
+    // Decode both formats through the normal recovery path before rewriting.
+    var dropLegacyFields = false
+    if (!checkedLegacyDrive) {
+      val legacyToken = File(rootDir, "drive_token.bin")
+      if (legacyToken.exists()) legacyToken.delete()
+      rootDir.listFiles { _, name -> name.startsWith("drive_token.bin.") && name.endsWith(".tmp") }
+        ?.forEach { it.delete() }
+      dropLegacyFields = listOf(settingsFile, settingsMirror).any { source ->
+        source.isFile && runCatching {
+          val raw = source.readText()
+          "googleDriveAccessToken" in raw || "isGoogleDriveLinked" in raw || "drivePdfAutoMirror" in raw
+        }.getOrDefault(false)
+      }
+    }
     val parsed = if (!settingsFile.exists() && !settingsMirror.exists()) {
       AppSettings()
     } else {
@@ -2502,7 +2514,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     }
     // Migrate legacy plaintext keys from settings.json into encrypted storage automatically
     val storedKey = secretStorage.loadApiKey()
-    var rewriteSettings = false
+    var rewriteSettings = dropLegacyFields
     val effectiveKey = if (storedKey.isNotEmpty()) {
       storedKey
     } else if (parsed.geminiApiKey.isNotBlank()) {
@@ -2512,26 +2524,16 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     } else {
       ""
     }
-    val storedDriveToken = driveTokenStorage.loadApiKey()
-    val effectiveDriveToken = if (storedDriveToken.isNotEmpty()) {
-      storedDriveToken
-    } else if (parsed.googleDriveAccessToken.isNotBlank()) {
-      driveTokenStorage.saveApiKey(parsed.googleDriveAccessToken)
-      rewriteSettings = true
-      parsed.googleDriveAccessToken
-    } else {
-      ""
-    }
     val normalized = normalizeSettings(
       parsed.copy(
         geminiApiKey = effectiveKey,
-        googleDriveAccessToken = effectiveDriveToken,
       ),
     )
     if (rewriteSettings || parsed.geminiModel == "gemini-2.5-flash") {
-      val sanitized = normalized.copy(geminiApiKey = "", googleDriveAccessToken = "")
+      val sanitized = normalized.copy(geminiApiKey = "")
       writeSettingsLocked(sanitized)
     }
+    checkedLegacyDrive = true
     return normalized
   }
 
@@ -2691,24 +2693,6 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       }
     }
     _folders.value = updated.sortedBy { it.sortOrder }
-  }
-
-  override suspend fun markNotebookDriveSynced(notebookId: String, syncedAtMs: Long) {
-    val updatedIndex = withContext(Dispatchers.IO) {
-      ioMutex.withLock {
-        ensureRoot()
-        val doc = readDocumentLocked(notebookId)
-        if (doc != null) {
-          writeDocumentLocked(doc.copy(meta = doc.meta.copy(driveSyncedAtMs = syncedAtMs)))
-        }
-        val nextIndex = readIndexLocked().map {
-          if (it.id == notebookId) it.copy(driveSyncedAtMs = syncedAtMs) else it
-        }
-        writeIndexLocked(nextIndex)
-        nextIndex
-      }
-    }
-    publishIndex(updatedIndex)
   }
 
   override suspend fun saveWebDavPassword(password: String) = withContext(Dispatchers.IO) {

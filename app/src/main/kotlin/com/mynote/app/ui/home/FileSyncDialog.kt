@@ -36,9 +36,10 @@ internal fun FileSyncDialog(close: () -> Unit) {
       if (linked) Text(state.name, maxLines = 2, overflow = TextOverflow.Ellipsis,style = MaterialTheme.typography.titleMedium)
       if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
       Text(state.message, color = if (state.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
-      if (state.last > 0) Text("最終確認　" + date(state.last),style = MaterialTheme.typography.bodySmall)
+      Text("MyNoteが確認できるのは選択したファイルまでです。別端末で開く前に、Driveなどの転送完了を確認してください。",style = MaterialTheme.typography.bodySmall)
+      if (state.last > 0) Text("ファイルの最終確認　" + date(state.last),style = MaterialTheme.typography.bodySmall)
       if (!linked) {
-        Text("1台目は新規作成。2台目からは同じファイルを開きます。MyNoteへのGoogleログインは不要です。")
+        Text("1台目で新規作成し、2台目で同じファイルを開きます。端末間の転送には別途、共有できる保存先や同期アプリが必要です。")
         Text("ロックしたノートも含む全冊を、過去の版とともに暗号化せず保存します。端末内にも復元用に同じ容量を使います。自分だけが使える場所を選んでください。既存ファイルを開くと端末の全冊も合流します。")
       }
       Row(verticalAlignment = Alignment.CenterVertically) {
@@ -68,7 +69,7 @@ internal fun FileSyncDialog(close: () -> Unit) {
         TextButton({ disconnect = true },enabled = !state.busy) { Text("この端末の同期を解除") }
       }
       HorizontalDivider()
-      Text("同時に編集したページは「競合・」の別冊に残します。別端末に移る前に同期とクラウドの転送完了を確認してください。",style = MaterialTheme.typography.bodySmall)
+      Text("同じページの競合は「競合・」の別冊に残します。",style = MaterialTheme.typography.bodySmall)
       Text("追記とロックができる保存先が必要です。Driveなどで使えない場合は、端末内のファイルと外部同期アプリを併用できます。",style = MaterialTheme.typography.bodySmall)
     }
   },confirmButton = { TextButton(close) { Text("閉じる") } })

@@ -14,7 +14,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Encrypts sensitive user credentials (Gemini API key / Google Drive OAuth token) using an AES-256-GCM key
+ * Encrypts sensitive user credentials (Gemini API key / WebDAV password) using an AES-256-GCM key
  * stored in AndroidKeyStore with a per-file [keyAlias] so regenerating one entry never invalidates others
  * (Ticket R3-05).
  */

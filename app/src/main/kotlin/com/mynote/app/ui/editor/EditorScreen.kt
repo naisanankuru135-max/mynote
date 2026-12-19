@@ -500,11 +500,6 @@ private fun SingleEditorPane(
   var editingTapeLabel by remember { mutableStateOf<TapeItem?>(null) }
   var isSpeechPermissionPending by remember { mutableStateOf(false) }
 
-  fun exitWithMirror() {
-    viewModel.mirrorPdfToDrive(context, isAutoExit = true)
-    onBack()
-  }
-
   BackHandler {
     when {
       showBrushQuickPanel -> showBrushQuickPanel = false
@@ -512,7 +507,7 @@ private fun SingleEditorPane(
       showZoomControls -> showZoomControls = false
       uiState.isReadingMode -> viewModel.toggleReadingMode()
       uiState.isFocusMode -> viewModel.toggleFocusMode()
-      else -> exitWithMirror()
+      else -> onBack()
     }
   }
 
@@ -546,57 +541,6 @@ private fun SingleEditorPane(
     } else {
       isSpeechPermissionPending = false
     }
-  }
-
-  val driveConsentLauncher = rememberLauncherForActivityResult(
-    ActivityResultContracts.StartIntentSenderForResult(),
-  ) { res ->
-    viewModel.onDriveConsentResult(context, res.data)
-  }
-
-  val mirrorNoteId = uiState.meta?.id
-  LaunchedEffect(mirrorNoteId) {
-    if (mirrorNoteId != null) {
-      val versions = context.getSharedPreferences("pdf_mirror_versions", android.content.Context.MODE_PRIVATE)
-      if (versions.getBoolean("pending_$mirrorNoteId", false)) {
-        android.widget.Toast.makeText(context, "前回のDrive保存は未完了です。PDFミラーから再試行できます", android.widget.Toast.LENGTH_LONG).show()
-      }
-    }
-  }
-  uiState.driveConflict?.let { remote ->
-    AlertDialog(
-      onDismissRequest = viewModel::dismissDriveConflict,
-      title = { Text("DriveのPDFを保護しました") },
-      text = {
-        Column {
-          Text("別の更新があるか、初めて同期するファイルです。両方の内容を残せます。")
-          val localTime = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(uiState.meta?.updatedAtMs ?: 0L))
-          val remoteTime = runCatching {
-            java.text.DateFormat.getDateTimeInstance().format(java.util.Date.from(java.time.Instant.parse(remote.modifiedTime)))
-          }.getOrDefault(remote.modifiedTime)
-          Text("端末　$localTime")
-          Text("Drive　$remoteTime\n${remote.name}（${remote.sizeBytes / 1024} KB）")
-          TextButton(onClick = {
-            runCatching {
-              val url = android.net.Uri.parse("https://drive.google.com/open").buildUpon().appendQueryParameter("id", remote.id).build()
-              context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, url))
-            }.onFailure {
-              android.widget.Toast.makeText(context, "Driveでファイル名を検索してください", android.widget.Toast.LENGTH_LONG).show()
-            }
-          }) { Text("Drive版を開いて比較") }
-        }
-      },
-      confirmButton = {
-        TextButton(onClick = { viewModel.mirrorPdfToDrive(context, saveCopy = true) }) { Text("端末版を別名で保存") }
-      },
-      dismissButton = { TextButton(onClick = viewModel::dismissDriveConflict) { Text("保留") } },
-    )
-  }
-
-  LaunchedEffect(uiState.pendingDriveConsent) {
-    val pi = uiState.pendingDriveConsent ?: return@LaunchedEffect
-    viewModel.clearPendingDriveConsent()
-    driveConsentLauncher.launch(IntentSenderRequest.Builder(pi).build())
   }
 
   var pendingImages by remember { mutableStateOf(emptyList<Uri>()) }
@@ -2446,7 +2390,7 @@ private fun SingleEditorPane(
             onFocus = viewModel::toggleFocusMode,
             onSearch = { showSearchSheet = true },
             onStopRecord = viewModel::toggleAudioRecording,
-            onBack = { exitWithMirror() },
+            onBack = onBack,
             elapsedMs = uiState.audioState.recordingElapsedMs,
             undoHint = viewModel.historyHint(-1),
             redoHint = viewModel.historyHint(1),
@@ -3603,9 +3547,6 @@ private fun SingleEditorPane(
       },
       onExportEditableInkPdf = {
         editableInkPdfCreateLauncher.launch("${meta.title}_editable_ink.pdf")
-      },
-      onMirrorPdfToDriveNow = {
-        viewModel.mirrorPdfToDrive(context, isAutoExit = false)
       },
       onPrintNotebook = { viewModel.printCurrentNotebook(context, hideAnswers = it) },
       layers = page.layers,

@@ -3,7 +3,6 @@ import com.mynote.app.data.withFingerMode
 import com.mynote.app.data.forExport
 
 import android.app.Application
-import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -58,7 +57,6 @@ import com.mynote.app.data.DeviceCalendarInfo
 import com.mynote.app.data.DeviceCalendarSyncManager
 import com.mynote.app.data.DocumentBlock
 import com.mynote.app.data.DocumentMarkdownHelper
-import com.mynote.app.data.DriveAuthManager
 import com.mynote.app.data.EditorEditLayerMode
 import com.mynote.app.data.EraserFilter
 import com.mynote.app.data.EraserMode
@@ -319,10 +317,7 @@ data class EditorUiState(
   val aiAgentRunning: Boolean = false,
   val aiAgentLog: List<String> = emptyList(),
   val pendingAgentDeletePageConfirm: Boolean = false,
-  val pendingDriveConsent: PendingIntent? = null,
-  val driveConflict: com.mynote.app.data.DriveBackupFile? = null,
   val reviewStatus: String? = null,
-  val isMirroringDrive: Boolean = false,
   val spellCheckBanner: String? = null,
   val spellCheckIssues: List<SpellIssue> = emptyList(),
   val eraserFilter: EraserFilter = EraserFilter.ALL,
@@ -7440,68 +7435,6 @@ class EditorViewModel(
       } catch (e: Exception) {
         _uiState.update { it.copy(statusMessage = "編集可能/Ink PDF書き出し失敗: ${e.message}") }
         onDone(false)
-      }
-    }
-  }
-
-  @Volatile private var consentForCopy = false
-
-  fun dismissDriveConflict() { _uiState.update { it.copy(driveConflict = null) } }
-
-  fun mirrorPdfToDrive(context: Context, isAutoExit: Boolean = false, saveCopy: Boolean = false) {
-    val st = _uiState.value
-    if (st.isMirroringDrive || (isAutoExit && !st.settings.drivePdfAutoMirror)) return
-    val sync = context.getSharedPreferences("pdf_mirror_versions", Context.MODE_PRIVATE)
-    val doc = snapshotCurrentDocument() ?: return
-    val cachedToken = st.settings.googleDriveAccessToken
-    if (isAutoExit) sync.edit().putBoolean("pending_$notebookId", true).apply()
-    if (cachedToken.isBlank() && isAutoExit) return
-    val appCtx = context.applicationContext
-    _uiState.update { it.copy(isMirroringDrive = true, driveConflict = null) }
-    MyNotePersistenceScope.scope.launch {
-      PdfAdvancedHelper.mirrorNotebookPdfToDrive(
-        context = appCtx,
-        repository = repository,
-        document = doc,
-        cachedToken = cachedToken,
-        onTokenUpdated = { newToken ->
-          updateSettingsInline { it.copy(googleDriveAccessToken = newToken, isGoogleDriveLinked = true) }
-        },
-        onNeedsConsent = { pi ->
-          if (!isAutoExit) {
-            consentForCopy = saveCopy
-            _uiState.update { it.copy(pendingDriveConsent = pi) }
-          }
-        },
-        expectedRemoteId = sync.getString("id_$notebookId", null),
-        expectedRemoteModifiedTime = sync.getString("time_$notebookId", null),
-        saveCopy = saveCopy,
-      ).onSuccess { uploaded ->
-        if (!saveCopy) sync.edit().remove("pending_$notebookId").putString("id_$notebookId", uploaded.id)
-          .putString("time_$notebookId", uploaded.modifiedTime).apply()
-        _uiState.update {
-          it.copy(isMirroringDrive = false, statusMessage = "DriveへPDFミラー完了: ${uploaded.name}")
-        }
-      }.onFailure { err ->
-        _uiState.update {
-          it.copy(isMirroringDrive = false,
-            driveConflict = (err as? com.mynote.app.data.DriveConflictException)?.remoteFile,
-            statusMessage = if (isAutoExit || err is com.mynote.app.data.DriveConflictException) it.statusMessage else err.message)
-        }
-      }
-    }
-  }
-
-  fun clearPendingDriveConsent() {
-    _uiState.update { it.copy(pendingDriveConsent = null) }
-  }
-
-  fun onDriveConsentResult(context: Context, resultData: Intent?) {
-    viewModelScope.launch {
-      val token = DriveAuthManager.extractTokenFromIntent(context, resultData).getOrNull()
-      if (!token.isNullOrBlank()) {
-        updateSettingsInline { it.copy(googleDriveAccessToken = token, isGoogleDriveLinked = true) }
-        mirrorPdfToDrive(context, isAutoExit = false, saveCopy = consentForCopy)
       }
     }
   }

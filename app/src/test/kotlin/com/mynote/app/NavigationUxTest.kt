@@ -22,6 +22,22 @@ import org.robolectric.annotation.Config
 class NavigationUxTest {
   @get:Rule val rule = createComposeRule()
 
+  @Test fun backupSheetUsesFilePickersWithoutAccountSetup() {
+    var action = ""
+    rule.setContent { MyNoteTheme {
+      BackupSheet(NotebookListUiState(), onDismiss = {}, onShareAllToDrive = { action = "share" },
+        onSaveBundleSaf = { action = "save" }, onImportFromPicker = { action = "restore" },
+        onImportPdfFromPicker = { action = "pdf" }, onSetupSafAutoBackup = { action = "auto" })
+    } }
+    rule.onNodeWithText("Googleドライブと連携").assertDoesNotExist()
+    for ((label, expected) in listOf("一括保存先を選択" to "save", "ZIPから復元" to "restore",
+        "PDFファイルを選んで読み込む" to "pdf", "全冊のZIPをDriveアプリに共有" to "share")) {
+      rule.onNodeWithText(label).performScrollTo().assertIsDisplayed().assertIsEnabled()
+        .performClick()
+      rule.runOnIdle { assertEquals(expected, action) }
+    }
+  }
+
   @Test fun singleFileSetupAndRecoveryAreReachableWithoutSigningIn() {
     val sync = com.mynote.app.data.SingleFileSync
     val saved = sync.status.value

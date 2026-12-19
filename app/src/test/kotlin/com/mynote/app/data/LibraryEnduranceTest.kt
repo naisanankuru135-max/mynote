@@ -44,7 +44,7 @@ class LibraryEnduranceTest {
   @Test fun settingsRecoverWithoutWritingPlaintextCredentials() = runTest {
     val dir = temp.newFolder()
     FileNotebookRepository(dir).saveSettings(AppSettings(
-      leftHandedMode = true, googleDriveAccessToken = "never-in-json", customEraserDiameter = 7f))
+      leftHandedMode = true, geminiApiKey = "never-in-json", customEraserDiameter = 7f))
     assertFalse(File(dir, "settings.recovery.json").readText().contains("never-in-json"))
     File(dir, "settings.json").writeText("{broken")
     val settings = FileNotebookRepository(dir).loadSettings()

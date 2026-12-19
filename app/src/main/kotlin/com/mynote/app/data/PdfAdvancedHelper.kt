@@ -1,6 +1,5 @@
 package com.mynote.app.data
 
-import android.app.PendingIntent
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -51,7 +50,6 @@ data class PdfHyperlinkRect(
 /**
  * Advanced PDF capabilities for v3.0:
  * - Item 18: Extract internal/external PDF hyperlinks (digital planner tabs & clickable citations)
- * - Item 26: Automatic PDF mirror sync into `MyNote_Backups` / Drive
  * - Item 27: Export handwritten strokes as standard editable PDF `/Ink` annotations
  */
 object PdfAdvancedHelper {
@@ -381,74 +379,6 @@ object PdfAdvancedHelper {
     } finally {
       openSrc.values.forEach { runCatching { it.close() } }
       outDoc.close()
-    }
-  }
-
-  /**
-   * Mirrors a readable PDF snapshot of [document] to the user's Google Drive `MyNote_Backups`
-   * folder using auto-OAuth token management (Item 26).
-   */
-  suspend fun mirrorNotebookPdfToDrive(
-    context: Context,
-    repository: NotebookRepository,
-    document: NotebookDocument,
-    cachedToken: String,
-    onTokenUpdated: suspend (String) -> Unit,
-    onNeedsConsent: (PendingIntent) -> Unit,
-    expectedRemoteModifiedTime: String? = null,
-    forceOverwrite: Boolean = false,
-    expectedRemoteId: String? = null,
-    saveCopy: Boolean = false,
-  ): Result<DriveBackupFile> = withContext(Dispatchers.IO) {
-    val safeName = document.meta.title.replace(Regex("[^a-zA-Z0-9._\\-ぁ-んァ-ヶ一-龥]"), "_").ifBlank { "MyNote" }
-    val fileName = if (saveCopy) "${safeName}_端末版_${System.currentTimeMillis()}.pdf" else "${safeName}_mirror.pdf"
-    val tmpFile = try {
-      File.createTempFile("mirror_", ".pdf", context.cacheDir)
-    } catch (io: java.io.IOException) {
-      return@withContext Result.failure(io)
-    }
-    try {
-      tmpFile.outputStream().buffered().use { bos ->
-        PdfHelper.exportNotebookToPdf(
-          repository = repository,
-          document = document,
-          outputStream = bos,
-          options = protectedHandout(),
-          context = context,
-        )
-
-      }
-      val allFolders = runCatching { repository.folders.first() }.getOrDefault(emptyList())
-      val segments = SafFolderSyncManager.buildRelativeFolderSegments(document.meta.folderId, allFolders)
-      DriveAuthManager.executeWithAutoRetry(
-        context = context,
-        cachedToken = cachedToken,
-        onTokenUpdated = onTokenUpdated,
-        onNeedsConsent = onNeedsConsent,
-      ) { activeToken ->
-        val folderId = if (segments.isNotEmpty()) {
-          GoogleDriveClient.ensureFolderPath(activeToken, segments, rootFolderName = "MyNote_PDF")
-        } else {
-          GoogleDriveClient.ensureSyncFolder(activeToken, folderName = "MyNote_PDF")
-        }
-        val destination = folderId.getOrElse { return@executeWithAutoRetry Result.failure<DriveBackupFile>(it) }
-        GoogleDriveClient.uploadOrReplaceFile(
-          accessToken = activeToken,
-          fileName = fileName,
-          file = tmpFile,
-          mimeType = "application/pdf",
-          expectedRemoteId = expectedRemoteId,
-          expectedRemoteModifiedTime = expectedRemoteModifiedTime,
-          forceOverwrite = forceOverwrite,
-          targetFolderId = destination,
-        )
-      }
-    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-      throw cancelled
-    } catch (error: Exception) {
-      Result.failure(error)
-    } finally {
-      tmpFile.delete()
     }
   }
 

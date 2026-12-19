@@ -65,7 +65,6 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CloudUpload
@@ -158,7 +157,6 @@ import com.mynote.app.data.AppSettings
 import com.mynote.app.data.AppThemePreset
 import com.mynote.app.data.COVER_COLOR_PRESETS
 import com.mynote.app.data.CoverStyle
-import com.mynote.app.data.DriveBackupFile
 import com.mynote.app.data.NotebookFolder
 import com.mynote.app.data.NotebookMeta
 import com.mynote.app.data.NotebookMode
@@ -255,7 +253,7 @@ fun NotebookListScreen(
   var showFileSync by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
   val syncStatus by com.mynote.app.data.SingleFileSync.status.collectAsStateWithLifecycle()
   if (showFileSync) FileSyncDialog { showFileSync = false }
-  var showGoogleDriveSheet by remember { mutableStateOf(false) }
+  var showBackupSheet by remember { mutableStateOf(false) }
   var showStudyDashboard by remember { mutableStateOf(false) }
   var showBundleBuilder by remember { mutableStateOf(false) }
   var showSortMenu by remember { mutableStateOf(false) }
@@ -366,16 +364,6 @@ fun NotebookListScreen(
         }
       }
     }
-  }
-
-  lateinit var launchDriveConsent: (android.app.PendingIntent) -> Unit
-  val driveConsentLauncher = rememberLauncherForActivityResult(
-    ActivityResultContracts.StartIntentSenderForResult(),
-  ) { result ->
-    viewModel.onDriveConsentResult(context, result.data) { pending -> launchDriveConsent(pending) }
-  }
-  launchDriveConsent = { pending ->
-    driveConsentLauncher.launch(IntentSenderRequest.Builder(pending).build())
   }
 
   val safTreeBackupLauncher = rememberLauncherForActivityResult(
@@ -586,9 +574,7 @@ fun NotebookListScreen(
           if (!library && syncStatus.name.isNotBlank()) {
             IconButton({ showFileSync = true }) {
               if (syncStatus.busy) CircularProgressIndicator(Modifier.size(20.dp))
-              else Icon(if (!syncStatus.failed && syncStatus.last != 0L &&
-                  (syncStatus.message.startsWith("同期完了") || syncStatus.message == "変更はありません")) Icons.Default.CloudDone
-                else Icons.Default.CloudSync, "1ファイル同期　" + syncStatus.message,
+              else Icon(if (syncStatus.failed) Icons.Default.Warning else Icons.Default.Description, "1ファイル同期　" + syncStatus.message,
                 tint = if (syncStatus.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
             }
           }
@@ -630,7 +616,7 @@ fun NotebookListScreen(
               androidx.compose.material3.HorizontalDivider()
               action("設定", Icons.Default.Settings) { showSettingsDialog = true }
               action("1ファイル同期", Icons.Default.CloudSync) { showFileSync = true }
-              action("Google Drive 連携", Icons.Default.CloudSync) { showGoogleDriveSheet = true }
+              action("バックアップと復元", Icons.Default.FolderZip) { showBackupSheet = true }
               androidx.compose.material3.HorizontalDivider()
               action("まとめノートを作る", Icons.AutoMirrored.Filled.LibraryBooks) { showBundleBuilder = true }
               action("学習統計", Icons.Default.Analytics) {
@@ -838,7 +824,7 @@ fun NotebookListScreen(
                       style = MaterialTheme.typography.labelMedium,
                       modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = { showGoogleDriveSheet = true }) { Text("今すぐ保護") }
+                    TextButton(onClick = { showBackupSheet = true }) { Text("今すぐ保護") }
                     IconButton(onClick = { dismissBackupBanner = true }, modifier = Modifier.size(48.dp)) {
                       Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(16.dp))
                     }
@@ -1507,10 +1493,10 @@ fun NotebookListScreen(
     )
   }
 
-  if (showGoogleDriveSheet) {
-    GoogleDriveSheet(
+  if (showBackupSheet) {
+    BackupSheet(
       uiState = uiState,
-      onDismiss = { showGoogleDriveSheet = false },
+      onDismiss = { showBackupSheet = false },
       onShareAllToDrive = { viewModel.shareAllBackupsToDrive(context) },
       onSaveBundleSaf = {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date())
@@ -1525,17 +1511,6 @@ fun NotebookListScreen(
       onSetupSafAutoBackup = {
         safTreeBackupLauncher.launch(null)
       },
-      onSyncApiNow = { viewModel.syncAllToGoogleDriveApi(context, launchDriveConsent) },
-      onRefreshApiFiles = { viewModel.refreshGoogleDriveFiles(context, launchDriveConsent) },
-      onRestoreApiFile = { file -> viewModel.restoreFromGoogleDriveApi(context, file, launchDriveConsent) },
-      onImportDriveDoc = { file ->
-        viewModel.importGoogleDocOrPdfFromDrive(context, file, launchDriveConsent) { importedId ->
-          showGoogleDriveSheet = false
-          onOpenNotebook(importedId)
-        }
-      },
-      onConnectDrive = { viewModel.connectGoogleDrive(context, launchDriveConsent) },
-      onDisconnectDrive = { viewModel.disconnectGoogleDrive(context) },
     )
   }
 
@@ -1548,6 +1523,7 @@ fun NotebookListScreen(
       settings = uiState.settings,
       onArrange = { arrange = true },
       onFileSync = { showFileSync = true },
+      onBackup = { showSettingsDialog = false; showBackupSheet = true },
       availableModels = uiState.availableModels,
       customFonts = uiState.customFonts,
       isFetchingModels = uiState.isFetchingModels,
@@ -1557,8 +1533,6 @@ fun NotebookListScreen(
       onDeleteKanaria = { viewModel.deleteKanariaModel(context) },
       onFetchModels = viewModel::fetchGeminiModels,
       onImportFont = { customFontPickerLauncher.launch(arrayOf("font/*", "application/octet-stream", "*/*")) },
-      onConnectDrive = { viewModel.connectGoogleDrive(context, launchDriveConsent) },
-      onDisconnectDrive = { viewModel.disconnectGoogleDrive(context) },
       onDismiss = { showSettingsDialog = false },
       onVerifyPin = viewModel::verifyPinAsync,
       onOpenCloudSync = {
@@ -2458,7 +2432,7 @@ private fun NotebookActionDropdownMenu(
         },
       )
       DropdownMenuItem(
-        text = { Text("PDF を Google Drive へ送信") },
+        text = { Text("PDFをDriveアプリに共有") },
         leadingIcon = { Icon(Icons.Default.CloudUpload, contentDescription = null) },
         onClick = {
           onDismiss()
@@ -2676,14 +2650,6 @@ private fun DriveStyleNotebookListRow(
               contentDescription = "ロック中",
               modifier = Modifier.size(13.dp),
               tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-          if (meta.driveSyncedAtMs > 0L && meta.driveSyncedAtMs >= meta.updatedAtMs) {
-            Icon(
-              imageVector = Icons.Default.CloudDone,
-              contentDescription = "同期済み",
-              modifier = Modifier.size(13.dp),
-              tint = Color(0xFF16A34A),
             )
           }
         }
@@ -2913,9 +2879,6 @@ private fun NotebookCard(
           val type = if (meta.hasPdf) "PDF注釈" else "${meta.mode.displayName}・${meta.paperSize.displayName}・${meta.template.displayName}"
           Text("$type・${meta.pageIds.size.coerceAtLeast(1)}P", Modifier.weight(1f),
             style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-          if (!inTrash && meta.driveSyncedAtMs > 0L && meta.driveSyncedAtMs >= meta.updatedAtMs) {
-            Icon(Icons.Default.CloudDone, "同期済み", Modifier.size(16.dp), tint = colors.primary)
-          }
           if (meta.isLocked) Icon(Icons.Default.Lock, "ロック中", Modifier.size(16.dp), tint = colors.onSurfaceVariant)
         }
         Text(dateLabel, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
@@ -3131,7 +3094,7 @@ private fun MoveToFolderDialog(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun GoogleDriveSheet(
+internal fun BackupSheet(
   uiState: NotebookListUiState,
   onDismiss: () -> Unit,
   onShareAllToDrive: () -> Unit,
@@ -3139,215 +3102,34 @@ private fun GoogleDriveSheet(
   onImportFromPicker: () -> Unit,
   onImportPdfFromPicker: () -> Unit,
   onSetupSafAutoBackup: () -> Unit,
-  onSyncApiNow: () -> Unit,
-  onRefreshApiFiles: () -> Unit,
-  onRestoreApiFile: (DriveBackupFile) -> Unit,
-  onImportDriveDoc: (DriveBackupFile) -> Unit,
-  onConnectDrive: () -> Unit,
-  onDisconnectDrive: () -> Unit,
 ) {
-  ModalBottomSheet(onDismissRequest = onDismiss) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .verticalScroll(rememberScrollState())
-        .padding(horizontal = 20.dp, vertical = 12.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      Text("Google Drive ＆ 自動バックアップ連携", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-      Text("端末を移すときは全冊を一括保存し、新しい端末でDriveまたは端末内のZIPを選んで復元できます。", style = MaterialTheme.typography.bodySmall)
-
-      Text("かんたん連携（設定不要・すぐ使えます）", style = MaterialTheme.typography.labelLarge)
-      Button(
-        enabled = !uiState.isDriveBusy,
-        onClick = onShareAllToDrive,
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text("全ノート＋フォルダを Google Drive へ送信")
-      }
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        FilledTonalButton(
-          onClick = onSaveBundleSaf,
-          modifier = Modifier.weight(1f),
-        ) {
-          Icon(Icons.Default.FolderZip, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.width(4.dp))
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("バックアップと復元") },
+    text = {
+      Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("機種変更には全冊をまとめたZIPを使います。", style = MaterialTheme.typography.bodySmall)
+        Button(onClick = onSaveBundleSaf, modifier = Modifier.fillMaxWidth()) {
           Text("一括保存先を選択")
         }
-        FilledTonalButton(
-          onClick = {
-            onDismiss()
-            onImportFromPicker()
-          },
-          modifier = Modifier.weight(1f),
-        ) {
-          Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.width(4.dp))
+        FilledTonalButton(onClick = { onDismiss(); onImportFromPicker() }, modifier = Modifier.fillMaxWidth()) {
           Text("ZIPから復元")
         }
+        OutlinedButton(onClick = { onDismiss(); onImportPdfFromPicker() }, modifier = Modifier.fillMaxWidth()) {
+          Text("PDFファイルを選んで読み込む")
+        }
+        OutlinedButton(onClick = onShareAllToDrive, enabled = !uiState.isDriveBusy, modifier = Modifier.fillMaxWidth()) {
+          Text("全冊のZIPをDriveアプリに共有")
+        }
+        OutlinedButton(onClick = onSetupSafAutoBackup, modifier = Modifier.fillMaxWidth()) {
+          Text(if (uiState.settings.autoBackupTreeUri.isBlank()) "自動保存フォルダを設定" else "自動バックアップ先を変更")
+        }
+        Text("Google ドキュメントやスライドは、PDFに書き出してから読み込めます。以前のDriveバックアップはZIPを選んで復元できます。", style = MaterialTheme.typography.bodySmall)
       }
-      OutlinedButton(
-        onClick = {
-          onDismiss()
-          onImportPdfFromPicker()
-        },
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text("Google Drive / 端末から PDF を読み込む")
-      }
-
-      OutlinedButton(
-        onClick = onSetupSafAutoBackup,
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(
-          if (uiState.settings.autoBackupTreeUri.isNotBlank()) {
-            "SAF自動バックアップ先を変更（設定済み）"
-          } else {
-            "SAF 自動保存フォルダを設定"
-          },
-        )
-      }
-
-      HorizontalDivider()
-
-      val isDriveConnected = uiState.settings.isGoogleDriveLinked || uiState.settings.googleDriveAccessToken.isNotBlank()
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        Text("従来のDrive同期・資料取込（Google連携）", style = MaterialTheme.typography.labelLarge)
-        if (isDriveConnected) {
-          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Icon(Icons.Default.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-            Text("連携済み", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-          }
-        }
-      }
-
-      if (!isDriveConnected) {
-        Text(
-          text = "1タップで Google アカウントと連携すると、「MyNote_Backups」への手動同期と Google ドキュメント・スライドの PDF 変換取込が使えます。",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Button(
-          enabled = !uiState.isDriveBusy,
-          onClick = onConnectDrive,
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
-          Spacer(Modifier.width(6.dp))
-          Text("Googleドライブと連携")
-        }
-      } else {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-          Button(
-            enabled = !uiState.isDriveBusy,
-            onClick = onSyncApiNow,
-            modifier = Modifier.weight(1f),
-          ) {
-            Text("クラウドへ今すぐ同期")
-          }
-          OutlinedButton(
-            enabled = !uiState.isDriveBusy,
-            onClick = onRefreshApiFiles,
-          ) {
-            Icon(Icons.Default.Refresh, contentDescription = "更新", modifier = Modifier.size(18.dp))
-          }
-          TextButton(
-            enabled = !uiState.isDriveBusy,
-            onClick = onDisconnectDrive,
-          ) {
-            Text("連携解除")
-          }
-        }
-        if (uiState.isDriveBusy) {
-          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-            Text("Google Drive と通信中...", style = MaterialTheme.typography.bodySmall)
-          }
-        }
-        if (uiState.driveFiles.isNotEmpty()) {
-          Text("クラウド上のバックアップ", style = MaterialTheme.typography.labelMedium)
-          LazyColumn(
-            modifier = Modifier
-              .fillMaxWidth()
-              .heightIn(max = 160.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            items(uiState.driveFiles, key = { it.id }) { file ->
-              Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-              ) {
-                Row(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(file.name, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                    val kb = (file.sizeBytes / 1024L).coerceAtLeast(1L)
-                    Text("${file.modifiedTime.take(16).replace('T', ' ')} ・ ${kb}KB", style = MaterialTheme.typography.labelSmall)
-                  }
-                  TextButton(
-                    enabled = !uiState.isDriveBusy,
-                    onClick = { onRestoreApiFile(file) },
-                  ) { Text("復元") }
-                }
-              }
-            }
-          }
-        }
-        if (uiState.driveDocsToImport.isNotEmpty()) {
-          Text("Googleドキュメント / スライド / PDF 取込", style = MaterialTheme.typography.labelMedium)
-          LazyColumn(
-            modifier = Modifier
-              .fillMaxWidth()
-              .heightIn(max = 160.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            items(uiState.driveDocsToImport, key = { "doc_${it.id}" }) { docFile ->
-              Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-              ) {
-                Row(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Text(
-                    text = docFile.name,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                  )
-                  TextButton(
-                    enabled = !uiState.isDriveBusy,
-                    onClick = { onImportDriveDoc(docFile) },
-                  ) { Text("PDF取込") }
-                }
-              }
-            }
-          }
-        }
-      }
-
-      Spacer(Modifier.height(12.dp))
-    }
-  }
+    },
+    confirmButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
+  )
 }
 
 private data class CreateNotebookRequest(
@@ -3610,6 +3392,7 @@ private fun CreateNotebookDialog(
 @Composable
 private fun AppSettingsDialog(
   onFileSync: () -> Unit,
+  onBackup: () -> Unit,
   settings: AppSettings,
   onArrange: () -> Unit,
   availableModels: List<String>,
@@ -3621,8 +3404,6 @@ private fun AppSettingsDialog(
   onDeleteKanaria: () -> Unit = {},
   onFetchModels: (String) -> Unit,
   onImportFont: () -> Unit,
-  onConnectDrive: () -> Unit,
-  onDisconnectDrive: () -> Unit,
   onDismiss: () -> Unit,
   onVerifyPin: suspend (String) -> Boolean,
   onOpenCloudSync: () -> Unit = {},
@@ -3651,7 +3432,6 @@ private fun AppSettingsDialog(
   val oldSnap = if (settings.highlighterAutoHorizontalSnap) 1 else if (settings.autoStraightenHighlighter) 2 else 0
   var snap by androidx.compose.runtime.saveable.rememberSaveable(oldSnap) { mutableStateOf(oldSnap) }
   var scratchOut by androidx.compose.runtime.saveable.rememberSaveable(settings.scratchOutToErase) { mutableStateOf(settings.scratchOutToErase) }
-  var drivePdfAutoMirror by androidx.compose.runtime.saveable.rememberSaveable(settings.drivePdfAutoMirror) { mutableStateOf(settings.drivePdfAutoMirror) }
   var laserMs by androidx.compose.runtime.saveable.rememberSaveable(settings.laserDurationMs) { mutableFloatStateOf(settings.laserDurationMs.toFloat()) }
 
   val hasExistingPin = settings.pinHashSha256 != null
@@ -3670,7 +3450,7 @@ private fun AppSettingsDialog(
     accent != settings.accentRgb?.let { "%06X".format(it) }.orEmpty() || newPin.isNotEmpty() || clearPin ||
     syncDark != settings.syncSmartInversionWithOs || finger != settings.effectiveFingerMode ||
     holdToShape != settings.holdToShapeEnabled || snap != oldSnap ||
-    scratchOut != settings.scratchOutToErase || drivePdfAutoMirror != settings.drivePdfAutoMirror ||
+    scratchOut != settings.scratchOutToErase ||
     laserMs.toLong() != settings.laserDurationMs || apiKey != settings.geminiApiKey ||
     model != settings.geminiModel || imageGenModel != settings.imageGenModel ||
     examTitle != settings.examCountdownTitle || examDaysInput != com.mynote.app.data.examDays(
@@ -3791,27 +3571,7 @@ private fun AppSettingsDialog(
           }
         }
         OptionSection("ファイルと同期", "連携・ファイル操作はすぐ反映") {
-          val isDriveLinked = settings.isGoogleDriveLinked || settings.googleDriveAccessToken.isNotBlank()
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text("Google Drive 連携（従来方式）", style = MaterialTheme.typography.labelLarge)
-              Text(
-                text = if (isDriveLinked) "連携済み（自動更新・同期/資料取込有効）" else "未連携（1タップで連携可能）",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-            if (isDriveLinked) {
-              TextButton(onClick = onDisconnectDrive) { Text("解除") }
-            } else {
-              FilledTonalButton(onClick = onConnectDrive) { Text("連携する") }
-            }
-          }
-          com.mynote.app.ui.editor.DefaultSwitch("終了時にDriveのPDFを自動更新（答えを隠す）", drivePdfAutoMirror, defaults.drivePdfAutoMirror) { drivePdfAutoMirror = !drivePdfAutoMirror }
+          OutlinedButton(onBackup, Modifier.fillMaxWidth()) { Text("バックアップと復元") }
           FilledTonalButton(onClick = onOpenCloudSync, modifier = Modifier.fillMaxWidth()) {
             Text("ほかの端末と同期（フォルダ・WebDAV・NAS）")
           }
@@ -3995,7 +3755,6 @@ private fun AppSettingsDialog(
             holdToShapeEnabled = holdToShape,
             autoStraightenHighlighter = snap == 2, highlighterAutoHorizontalSnap = snap == 1,
             scratchOutToErase = scratchOut,
-            drivePdfAutoMirror = drivePdfAutoMirror,
             laserDurationMs = laserMs.toLong(),
           )
           if (hasExistingPin && wantsPinChange) {

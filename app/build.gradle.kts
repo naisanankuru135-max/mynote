@@ -14,8 +14,8 @@ android {
     minSdk = 26
     targetSdk = 36
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    versionCode = 35
-    versionName = "6.8.0"
+    versionCode = 36
+    versionName = "6.8.1"
   }
 
   buildTypes {
@@ -151,8 +151,6 @@ dependencies {
   implementation(libs.mlkit.digital.ink.recognition)
   implementation(libs.play.services.mlkit.document.scanner)
 
-  // Google Drive OAuth AuthorizationClient & PdfBox-Android (v2.1.0)
-  implementation(libs.play.services.auth)
   implementation(libs.pdfbox.android)
   implementation(libs.androidx.window)
 }

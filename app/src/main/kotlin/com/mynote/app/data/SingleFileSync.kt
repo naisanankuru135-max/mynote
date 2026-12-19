@@ -286,8 +286,8 @@ internal object SingleFileSync {
             .putString("anchor",vaultJson.encodeToString(receipt.anchor)).commit()
           val notice = when {
             receipt.conflicts > 0 -> "競合 ${receipt.conflicts} 冊を別のノートとして保持しました"
-            receipt.sent == 0L && receipt.received == 0 -> "変更はありません"
-            else -> "同期完了　取込 ${receipt.received} 冊・追記 " + android.text.format.Formatter.formatShortFileSize(c,receipt.sent)
+            receipt.sent == 0L && receipt.received == 0 -> "ファイルに変更はありません"
+            else -> "ファイル更新済み　取込 ${receipt.received} 冊・追記 " + android.text.format.Formatter.formatShortFileSize(c,receipt.sent)
           }
           status.update { it.copy(message = notice,last = now,failed = false) }
           true

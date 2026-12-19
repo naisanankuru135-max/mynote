@@ -1104,7 +1104,7 @@ data class DailyStudyMetric(
 
 /**
  * Global user preferences including PIN hash, Gemini API configuration, recent pen colors,
- * dark-mode sync, input customization, theme, backup schedule, and Google Drive token.
+ * dark-mode sync, input customization, theme, backup schedule.
  */
 @Serializable
 data class AppSettings(
@@ -1120,8 +1120,6 @@ data class AppSettings(
   val scribbleEraseSensitivity: Float = 0.55f,
   val leftHandedMode: Boolean = false,
   val recentPenColors: List<Long> = DEFAULT_RECENT_PEN_COLORS,
-  val googleDriveAccessToken: String = "",
-  val isGoogleDriveLinked: Boolean = false,
   val fingerTouchMode: FingerTouchMode = FingerTouchMode.DRAW,
   val holdToShapeEnabled: Boolean = true,
   val autoStraightenHighlighter: Boolean = true,
@@ -1139,7 +1137,6 @@ data class AppSettings(
   val imageGenModel: String = DEFAULT_IMAGE_GEN_MODEL,
   val activePenCaseId: String = "default",
   val personalDictionary: List<String> = emptyList(),
-  val drivePdfAutoMirror: Boolean = false,
   val eyeCareFilterEnabled: Boolean = false,
   val eyeCareStrength: Float = 0.22f,
   val readingRulerEnabled: Boolean = false,

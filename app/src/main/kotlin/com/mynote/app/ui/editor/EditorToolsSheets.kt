@@ -1362,7 +1362,6 @@ fun ExportSheet(
   onSharePdfToDrive: (PdfExportOptions) -> Unit,
   onShareBackupToDrive: () -> Unit,
   onExportEditableInkPdf: () -> Unit = {},
-  onMirrorPdfToDriveNow: () -> Unit = {},
   onPrintNotebook: (Boolean) -> Unit = {},
   layers: List<LayerMeta> = emptyList(),
   canSpread: Boolean = false,
@@ -1414,7 +1413,7 @@ fun ExportSheet(
         }
       }
       Text(listOf("$scopeLabel • PDF送信にも反映","表示中の1ページを画像にします",
-        "他アプリで線を編集できます。テープは開いた状態を保ち、線は別に取り出せます。教材の配布には通常のPDFを使用してください。","このノートのページと手書きをまとめて保存","文書・印刷・ミラー同期")[output],
+        "他アプリで線を編集できます。テープは開いた状態を保ち、線は別に取り出せます。教材の配布には通常のPDFを使用してください。","このノートのページと手書きをまとめて保存","文書・印刷・共有")[output],
         style = MaterialTheme.typography.bodySmall)
       if ((output == 0 || output == 1) && preview != null) {
         val png = output == 1
@@ -1515,9 +1514,9 @@ fun ExportSheet(
         Text("1冊を渡す", style = MaterialTheme.typography.titleMedium)
         Text("MyNoteで編集を続けるにはZIPのまま渡します。隠した答えも含むため、閲覧用には通常PDFを選んでください。")
         Text("端末を移す", style = MaterialTheme.typography.titleMedium)
-        Text("全冊は「Google Drive ＆ 自動バックアップ連携」の「一括保存先を選択」で保存。新しい端末の「ZIPから復元」で開きます。")
+        Text("全冊は「バックアップと復元」の「一括保存先を選択」で保存。新しい端末の「ZIPから復元」で開きます。")
         Text("同期する", style = MaterialTheme.typography.titleMedium)
-        Text("継続的な更新には同期設定を使います。PDFミラーは閲覧用で、ノートの復元には使えません。")
+        Text("継続的な更新には同期設定を使います。共有したPDFは閲覧用で、ノートの復元には使えません。")
       }
       if (output == 3) OutlinedButton(
         onClick = {
@@ -1540,7 +1539,7 @@ fun ExportSheet(
       }
       if (output == 0 || output == 3) {
       HorizontalDivider()
-      Text("Google Drive へ直接送信", style = MaterialTheme.typography.labelLarge)
+      Text("Driveアプリに共有", style = MaterialTheme.typography.labelLarge)
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
         if (output == 0) FilledTonalButton(
           onClick = {
@@ -1566,17 +1565,6 @@ fun ExportSheet(
           Text("バックアップ送信")
         }
       }
-      }
-      if (output == 4) OutlinedButton(
-        onClick = {
-          onDismiss()
-          onMirrorPdfToDriveNow()
-        },
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text("DriveのPDFを更新（答えを隠す）")
       }
       Spacer(Modifier.height(16.dp))
     }
