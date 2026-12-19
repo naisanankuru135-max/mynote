@@ -2406,12 +2406,14 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     return try {
       json.decodeFromString<List<NotebookFolder>>(foldersFile.readText())
     } catch (failure: Exception) {
+      val raw: String
       val recovered = try {
-        json.decodeFromString<List<NotebookFolder>>(folderMirror.readText())
+        raw = folderMirror.readText()
+        json.decodeFromString<List<NotebookFolder>>(raw)
       } catch (_: Exception) {
         throw IOException("フォルダ一覧を読み込めません。元のファイルは保持しています", failure)
       }
-      atomicWrite(foldersFile, json.encodeToString(recovered))
+      atomicWrite(foldersFile, raw)
       recovered
     }
   }

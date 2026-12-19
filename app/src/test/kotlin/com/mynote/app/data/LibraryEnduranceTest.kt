@@ -34,9 +34,12 @@ class LibraryEnduranceTest {
     val repo = FileNotebookRepository(dir)
     val parent = repo.createFolder("数学")
     val child = repo.createFolder("図形", parentId = parent.id)
+    val saved = File(dir, "folders.json").readText()
+    assertTrue(saved.contains("\"createdAtMs\":${child.createdAtMs}"))
     File(dir, "folders.json").writeText("{")
     val fresh = FileNotebookRepository(dir)
     fresh.refreshNotebooks()
+    assertEquals(child, fresh.folders.first().single { it.id == child.id })
     assertEquals(parent.id, fresh.folders.first().single { it.id == child.id }.parentId)
     assertEquals(File(dir, "folders.recovery.json").readText(), File(dir, "folders.json").readText())
   }

@@ -918,6 +918,8 @@ data class NotebookFolder(
   val id: String = UUID.randomUUID().toString(),
   val name: String,
   val colorHex: Long = COVER_COLOR_PRESETS.first(),
+  @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+  @kotlinx.serialization.EncodeDefault
   val createdAtMs: Long = System.currentTimeMillis(),
   val parentId: String? = null,
   val iconEmoji: String = "📁",
