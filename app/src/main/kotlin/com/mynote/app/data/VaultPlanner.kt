@@ -72,13 +72,14 @@ internal class VaultPlanner(
   private val current: VaultRevision?, private val common: VaultRevision?,
   private val checkActive: () -> Unit = {},
   private val baseFile: VaultFile = vault,
+  newFileVersion: Int = 1,
 ) {
-  private val remote = current?.head ?: VaultHead()
+  private val remote = current?.head ?: VaultHead(version = newFileVersion)
   private val base = common?.head
   private val sources = mutableMapOf<String,VaultSource>()
   private val buffer = ByteArray(128*1024)
   private val index = remote.books.values.flatMap { it.values }.associateBy { it.hash }.toMutableMap()
-  private var tail = current?.end ?: 0L
+  private var tail = current?.end ?: if (remote.version == 2) SYNC_HEADER_SIZE.toLong() else 0L
 
   private fun add(source: VaultSource): String {
     sources[source.hash] = source
@@ -86,7 +87,7 @@ internal class VaultPlanner(
   }
   private fun block(hash: String): VaultBlock = index.getOrPut(hash) {
     val file = sources.getValue(hash)
-    VaultBlock(hash,tail,file.length).also { tail += file.length }
+    VaultBlock(hash,tail,file.length,framed = remote.version == 2).also { tail += file.length }
   }
 
   private fun disk(file: File): String {
@@ -209,7 +210,7 @@ internal class VaultPlanner(
     }
     val deletes = SyncTombstones(tombs.values.sortedBy { it.id }, gone.values.sortedBy { it.id })
     val upload = current == null || books != remote.books || normalized != remote.folders || deletes != remote.deleted
-    val next = if (!upload) remote else VaultHead(library = remote.library, previous = current?.end ?: 0,
+    val next = if (!upload) remote else VaultHead(version = remote.version, library = remote.library, previous = current?.end ?: 0,
       books = books, folders = normalized, deleted = deletes)
     return VaultPlan(next,sources,changed,removed,conflicts,upload)
   }

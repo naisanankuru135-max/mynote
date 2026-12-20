@@ -24,6 +24,9 @@ internal fun FileSyncDialog(close: () -> Unit) {
   val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
     if (it != null) SingleFileSync.link(context,it,true)
   }
+  val exportCopy = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
+    if (it != null) SingleFileSync.exportFramedCopy(context,it)
+  }
   val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
     if (it != null) SingleFileSync.link(context,it,false)
   }
@@ -50,7 +53,13 @@ internal fun FileSyncDialog(close: () -> Unit) {
         if (state.delivery.isNotBlank()) Text(state.delivery, style = MaterialTheme.typography.labelLarge,
           color = if (state.awaiting) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)
         if (state.refresh.isNotBlank()) Text(state.refresh,style = MaterialTheme.typography.bodySmall)
-        Text("両端末を6.9.1以降に更新してください。受信記録は相手の取り込み後に届きます。Driveの転送や省電力設定で遅れることがあります。",style = MaterialTheme.typography.bodySmall)
+        if (state.format == 1) {
+          Text("旧形式もそのまま使用できます。DriveでPDFと表示される場合は、全端末で同期を済ませてから履歴付きのコピーを作れます。同期先は自動で切り替わりません。",style = MaterialTheme.typography.bodySmall)
+          OutlinedButton({ exportCopy.launch("MyNote-Sync.mynote") },Modifier.fillMaxWidth(),enabled = !state.busy) {
+            Text("新形式のコピーを作成")
+          }
+        }
+        Text("新形式は全端末で6.9.3以降が必要です。受信記録は相手の取り込み後に届きます。",style = MaterialTheme.typography.bodySmall)
       }
       if (state.last > 0) Text("ファイルの最終確認　" + date(state.last),style = MaterialTheme.typography.bodySmall)
       if (!linked) {
@@ -68,8 +77,8 @@ internal fun FileSyncDialog(close: () -> Unit) {
       }
       if (!linked) {
         Text("Google Drive・1ファイル同期",style = MaterialTheme.typography.labelLarge)
-        Text("1台目で保存先にDriveを選び、2台目で同じファイルを開きます。MyNoteのGoogle認証は不要です。Driveの対応状況によって利用できない場合があります。",style = MaterialTheme.typography.bodySmall)
-        Button({ create.launch("MyNote.mynote") },Modifier.fillMaxWidth()) { Text("同期ファイルを新規作成") }
+        Text("全端末を6.9.3以降に更新してください。1台目で保存先にDriveを選び、2台目で同じファイルを開きます。MyNoteのGoogle認証は不要です。Driveの対応状況によって利用できない場合があります。",style = MaterialTheme.typography.bodySmall)
+        Button({ create.launch("MyNote-Sync.mynote") },Modifier.fillMaxWidth()) { Text("同期ファイルを新規作成") }
         OutlinedButton({ open.launch(arrayOf("*/*")) },Modifier.fillMaxWidth()) { Text("既存の同期ファイルを開く") }
         HorizontalDivider()
         RemoteSetup(state)

@@ -73,7 +73,8 @@ internal class VaultEngine(
       java.io.RandomAccessFile(backup,"r").use {
         VaultPlanner(VaultFile(it.channel,it.channel,checkActive),shelf,current,common,checkActive).plan()
       }
-    } else VaultPlanner(file,shelf,current,common,checkActive).plan()
+    } else VaultPlanner(file,shelf,current,common,checkActive,
+      newFileVersion = if (trackDelivery) 2 else 1).plan()
     val tagged = if (writer.isEmpty() || !draft.upload) draft else draft.copy(
       next = draft.next.copy(generation = draft.next.generation + "~" + writer,
         lineage = if (networkBase == null || current == null) emptyList()

@@ -53,24 +53,50 @@ internal fun packVault(source: VaultFile, last: VaultRevision, target: File, gua
   while (versions.size < 8 && versions.last().head.previous > 0)
     versions += source.revision(versions.last().head.previous)
   if (versions.last().head.previous == 0L) return null
+  return rebuildVault(source,versions.asReversed().asSequence(),target,last.head.version,guard)
+}
+
+// Keep the full history in an explicit copy. Only retain offsets while walking back,
+// since each decoded index can be large. The old document is opened read-only.
+internal fun framedCopy(original: File, target: File, guard: () -> Unit = {}): VaultRevision =
+  RandomAccessFile(original,"r").use { input ->
+    val source = VaultFile(input.channel,input.channel,guard)
+    val current = source.revision()
+    vaultCheck(current.head.version == 1)
+    val ends = mutableListOf<Long>()
+    var end = current.end
+    while (end > 0) {
+      guard()
+      ends.add(end)
+      val rev = source.revision(end)
+      vaultCheck(rev.head.library == current.head.library && rev.head.version == 1)
+      end = rev.head.previous
+    }
+    val converted = rebuildVault(source,ends.asReversed().asSequence().map { source.revision(it) },target,2,guard)
+    source.unchanged(current)
+    converted
+  }
+
+private fun rebuildVault(source: VaultFile, versions: Sequence<VaultRevision>, target: File,
+  version: Int, guard: () -> Unit): VaultRevision {
   val blocks = mutableMapOf<String,VaultBlock>()
   return RandomAccessFile(target,"rw").use { out ->
     vaultCheck(out.length() == 0L)
     val dest = VaultFile(out.channel,out.channel,guard)
     var prev: VaultRevision? = null
-    for (rev in versions.asReversed()) {
+    for (rev in versions) {
       guard()
       val sources = mutableMapOf<String,VaultSource>()
-      var offset = dest.size()
+      var offset = if (prev == null && version == 2) SYNC_HEADER_SIZE.toLong() else dest.size()
       val books = rev.head.books.mapValues { (_,files) ->
         files.mapValues { (_,block) ->
           blocks.getOrPut(block.hash) {
             sources[block.hash] = VaultSource(block.hash,block.size) { source.stream(block) }
-            block.copy(offset = offset).also { offset += block.size }
+            block.copy(offset = offset,framed = version == 2).also { offset += block.size }
           }.also { vaultCheck(it.size == block.size) }
         }
       }
-      prev = dest.append(prev,rev.head.copy(previous = dest.size(),books = books),sources)
+      prev = dest.append(prev,rev.head.copy(version = version,previous = dest.size(),books = books),sources)
     }
     checkNotNull(prev)
   }

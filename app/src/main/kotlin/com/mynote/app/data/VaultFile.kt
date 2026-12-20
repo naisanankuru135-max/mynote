@@ -15,7 +15,23 @@ internal fun ByteArray.vaultHex(): String = joinToString("") { (it.toInt() and 2
 internal fun safeVaultName(name: String) = name.isNotBlank() && name != "." && name != ".." &&
   name.length <= 255 && name.none { it == '/' || it == '\\' || it.code < 32 }
 
-@Serializable internal data class VaultBlock(val hash: String, val offset: Long, val size: Long)
+// Version 1 starts directly with the first attachment. Keep its bytes and index schema
+// unchanged. Version 2 reserves a whole sniffing window before any payload.
+internal const val SYNC_HEADER_SIZE = 4096
+private val syncHeader = "MYNOTE-SYNC\nVERSION=2\n".toByteArray().copyOf(SYNC_HEADER_SIZE)
+
+@Serializable internal data class VaultBlock(val hash: String, val offset: Long, val size: Long,
+  @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+  @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+  val framed: Boolean = false) {
+  // Reversible bit inversion keeps PDF signatures, object tables and trailers
+  // out of format sniffers. Same length, independent of I/O chunking. Not encryption.
+  fun transform(bytes: ByteArray, off: Int, count: Int) {
+    if (!framed) return
+    val end = off + count
+    for (i in off until end) bytes[i] = bytes[i].toInt().inv().toByte()
+  }
+}
 @Serializable internal data class VaultHead(
   val version: Int = 1,
   val library: String = UUID.randomUUID().toString(),
@@ -65,12 +81,17 @@ internal class VaultFile(
     val data = bytes(start, length)
     vaultCheck(digest(data).contentEquals(hash))
     val state = vaultJson.decodeFromString<VaultHead>(data.decodeToString(throwOnInvalidSequence = true))
-    vaultCheck(state.version == 1 && state.previous in 0..start && state.library.isNotBlank())
+    vaultCheck(state.version in 1..2 && state.previous in 0..start && state.library.isNotBlank())
+    val floor = if (state.version == 2) SYNC_HEADER_SIZE.toLong() else 0L
+    if (state.version == 2) {
+      vaultCheck(start >= floor && (state.previous == 0L || state.previous >= floor + footer))
+      vaultCheck(bytes(0,SYNC_HEADER_SIZE).contentEquals(syncHeader),"同期ファイルの先頭が壊れています。書き込みを中止しました")
+    }
     state.books.forEach { (id, files) ->
       vaultCheck(safeVaultName(id) && "meta.json" in files)
       files.forEach { (name, block) ->
         vaultCheck(name.split('/').all(::safeVaultName) && block.hash.length == 64 &&
-          block.offset in 0..start && block.size in 0..(start-block.offset))
+          block.framed == (state.version == 2) && block.offset in floor..start && block.size in 0..(start-block.offset))
       }
     }
     vaultCheck(state.folders.all { safeVaultName(it.id) } && state.folders.distinctBy { it.id }.size == state.folders.size)
@@ -112,6 +133,7 @@ internal class VaultFile(
       if (pos >= block.size) return -1
       val n = this@VaultFile.read.read(ByteBuffer.wrap(b,off,minOf(len.toLong(),block.size-pos).toInt()), block.offset+pos)
       vaultCheck(n > 0)
+      block.transform(b,off,n)
       pos += n
       return n
     }
@@ -127,6 +149,7 @@ internal class VaultFile(
       buf.limit(minOf(buf.capacity().toLong(), block.size-pos).toInt())
       val n = read.read(buf, block.offset+pos)
       vaultCheck(n > 0)
+      block.transform(buf.array(),0,n)
       out.write(buf.array(),0,n)
       md.update(buf.array(),0,n)
       pos += n
@@ -250,6 +273,7 @@ internal class VaultFile(
   }
 
   fun append(old: VaultRevision?, next: VaultHead, sources: Map<String,VaultSource>): VaultRevision {
+    vaultCheck(next.version in 1..2 && (old == null || next.version == old.head.version))
     val originalSize = old?.end ?: 0L
     val pending = next.books.values.flatMap { it.values }.filter { it.offset >= originalSize && it.size > 0 }
       .distinctBy { it.offset }.sortedBy { it.offset }
@@ -270,6 +294,7 @@ internal class VaultFile(
       }
     }
     val buf = ByteArray(128*1024)
+    if (old == null && next.version == 2) add(syncHeader,syncHeader.size)
     for (block in pending) {
       vaultCheck(block.offset == offset)
       val md = MessageDigest.getInstance("SHA-256")
@@ -278,6 +303,7 @@ internal class VaultFile(
           val count = input.read(buf)
           if (count < 0) break
           md.update(buf,0,count)
+          block.transform(buf,0,count)
           add(buf,count)
         }
       }

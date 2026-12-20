@@ -30,7 +30,15 @@ class BackgroundFileTest {
     val create = phase == "phoneWrite"
     if (create || phase == "tabletRead") {
       check(repo.notebooks.first().isEmpty())
-      repo.createNotebook(if (create) "phone" else "tablet",NotebookMode.PAGED,PaperTemplate.GRID,0xff000000L)
+      val meta = repo.createNotebook(if (create) "phone" else "tablet",NotebookMode.PAGED,PaperTemplate.GRID,0xff000000L)
+      if (create) {
+        android.graphics.pdf.PdfDocument().use { pdf ->
+          val page = pdf.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(210,297,1).create())
+          page.canvas.drawText("MyNote",8f,30f,android.graphics.Paint())
+          pdf.finishPage(page)
+          repo.getPdfFile(meta.id).outputStream().use { pdf.writeTo(it) }
+        }
+      }
     }
     val resolver = c.contentResolver
     val scheduler = requireNotNull(c.getSystemService(JobScheduler::class.java))
@@ -56,11 +64,16 @@ class BackgroundFileTest {
       check(ok == true) { log + SingleFileSync.status.value.toString() }
       val names = repo.notebooks.first().map { it.title }.sorted()
       check(names == if (create) listOf("phone") else listOf("phone","tablet")) { names.toString() }
+      val attachment = repo.getPdfFile(repo.notebooks.first().single { it.title == "phone" }.id)
+      check(attachment.readBytes().decodeToString(0,5) == "%PDF-")
+      check(p.getInt("format",0) == 2)
       check(p.getBoolean("awaiting",false) == (create || phase == "tabletRead"))
       if (phase == "phoneRead" || phase == "tabletAck") check(p.getString("delivery","")!!.contains("受信済み"))
       resolver.openInputStream(uri)!!.use { input ->
         File(c.cacheDir,"outgoing").outputStream().use { input.copyTo(it) }
       }
+      val exported = File(c.cacheDir,"outgoing").readBytes().toString(Charsets.ISO_8859_1)
+      check(exported.startsWith("MYNOTE-SYNC\n") && !exported.contains("%PDF-"))
       Unit
     } finally {
       scheduler.cancelAll()

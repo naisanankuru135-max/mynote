@@ -18,6 +18,7 @@ internal data class VaultStatus(
   val busy: Boolean = false, val message: String = "端末内のみ", val last: Long = 0,
   val kind: String = "file", val invite: String = "", val diagnosis: String = "",
   val devices: Map<String,Long> = emptyMap(), val device: String = "", val saved: Long = 0,
+  val format: Int = 0,
   val stream: Boolean = false, val offerStream: Boolean = false,
   val delivery: String = "", val refresh: String = "", val awaiting: Boolean = false,
   val retained: List<VaultVersion> = emptyList(),
@@ -416,7 +417,7 @@ internal object SingleFileSync {
         return@launch
       }
       status.update { it.copy(kind = mode(p),name = p.getString("name",null) ?: "MyNote.mynote",
-        stream = p.getBoolean("stream",false), delivery = p.getString("delivery","").orEmpty(), awaiting = p.getBoolean("awaiting",false),
+        format = p.getInt("format",0),stream = p.getBoolean("stream",false), delivery = p.getString("delivery","").orEmpty(), awaiting = p.getBoolean("awaiting",false),
         last = p.getLong("last",0), wifi = p.getBoolean("wifi",false), automatic = auto,
         message = if (auto) "更新を確認待ち" else "手動同期") }
       if (auto) {
@@ -511,6 +512,71 @@ internal object SingleFileSync {
       if (!run(c,true,history,restore) && status.value.automatic && !history && restore == null) schedule(c,false)
     }
   }
+  fun exportFramedCopy(context: Context, uri: Uri) {
+    val c = context.applicationContext
+    scope.launch {
+      mutex.withLock {
+        val p = prefs(c)
+        val job = currentCoroutineContext()
+        fun guard() {
+          job.ensureActive()
+          vaultCheck(editors.get() == 0 && !WritingLoad.busy(),"ノートを閉じてからコピーしてください")
+        }
+        try {
+          status.update { it.copy(busy = true,message = "履歴を含む新形式のコピーを作成中…") }
+          vaultCheck(uri.scheme == "content" && mode(p) == "file" && p.contains("uri") &&
+            uri.toString() != p.getString("uri",null),"元のファイルとは別の新規ファイルを選んでください")
+          val anchor = p.getString("anchor",null)?.let { vaultJson.decodeFromString<VaultAnchor>(it) }
+          vaultCheck(!p.contains("prepared") && !p.getBoolean("dirty",false) && anchor != null &&
+            archive(c).revision69().anchor() == anchor,"先に「今すぐ同期」を完了してください")
+          val work = File.createTempFile("remote-", ".tmp",c.noBackupFilesDir)
+          try {
+            val revision = framedCopy(archive(c),work,::guard)
+            val resolver = c.contentResolver
+            fun open() = resolver.openInputStream(uri) ?: throw FileNotFoundException()
+            guard()
+            val empty = try { open().use { it.read() == -1 } } catch (_: FileNotFoundException) { null }
+            val occupied = "保存先が空ではありません。上書きせず中止しました"
+            if (empty == null) {
+              // MediaStore can materialize a newly allocated file only on its first rw open.
+              withVaultUri(c,uri,true,::guard) { destination ->
+                vaultCheck(destination.size() == 0L,occupied)
+                RandomAccessFile(work,"r").use { local ->
+                  destination.publish(null,VaultFile(local.channel,local.channel,::guard),revision)
+                }
+              }
+            } else {
+              vaultCheck(empty,occupied)
+              work.inputStream().use { input ->
+                (resolver.openOutputStream(uri,"w") ?: throw FileNotFoundException()).use {
+                  transferVault(input,it,revision.end)
+                }
+              }
+            }
+            work.inputStream().buffered().use { expected ->
+              openSyncDocument(false,::guard) { open() }.buffered().use { actual ->
+                val a = ByteArray(128*1024)
+                val b = ByteArray(a.size)
+                val reader = DataInputStream(actual)
+                while (true) {
+                  guard()
+                  val n = expected.read(a)
+                  if (n < 0) break
+                  reader.readFully(b,0,n)
+                  vaultCheck(a.contentEquals(b),"コピーを確認できません。元の同期先は変更していません")
+                }
+                vaultCheck(actual.read() == -1)
+              }
+            }
+          } finally { work.delete() }
+          status.update { it.copy(failed = false,message = "コピーを確認しました。同期先は元のままです。切り替える場合は全端末で同じコピーを選び直してください") }
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (e: Exception) { fail(if (e is VaultProblem) e else VaultProblem("コピーを確認できません。元の同期先は変更していません。空き容量と接続をご確認ください")) }
+        finally { status.update { it.copy(busy = false) } }
+      }
+    }
+  }
+
   fun setStreamMode(context: Context, enabled: Boolean) {
     val c = context.applicationContext
     scope.launch {
@@ -675,10 +741,10 @@ internal object SingleFileSync {
               awaiting -> "端末内に保持中・別端末の受信確認待ち"
               else -> "この端末の最終書き込みを受信済み　" + readers.joinToString()
             }
-            p.edit().putBoolean("awaiting",awaiting).putString("delivery",delivery)
+            p.edit().putInt("format",head.version).putBoolean("awaiting",awaiting).putString("delivery",delivery)
               .remove("rollback").remove("dirty").apply()
             runCatching { waitForPeer(c,p,awaiting) }
-            status.update { it.copy(stream = streaming,offerStream = false,delivery = delivery,awaiting = awaiting,
+            status.update { it.copy(format = head.version,stream = streaming,offerStream = false,delivery = delivery,awaiting = awaiting,
               retained = if (anchor == receipt.anchor) it.retained else retained(c)) }
             receipt to null
           }
