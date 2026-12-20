@@ -16,6 +16,38 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class VaultProviderTest {
+  @Test fun offlineAfterVerifiedCleanupOnAndroid() = runBlocking {
+    if (android.os.Build.VERSION.SDK_INT < 29) return@runBlocking
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val root = File(context.cacheDir,UUID.randomUUID().toString()).apply { mkdirs() }
+    val resolver = context.contentResolver
+    // Retain only URIs created by this test. Never query or clear the user's Downloads.
+    val entries = mutableMapOf<String,android.net.Uri>()
+    val storage = object : StorageTree {
+      override fun names() = entries.keys.toSet()
+      override fun size(name: String) = resolver.openFileDescriptor(entries.getValue(name),"r")!!.use { it.statSize }
+      override fun read(name: String) = requireNotNull(resolver.openInputStream(entries.getValue(name)))
+      override fun create(name: String,write: (java.io.OutputStream)->Unit) {
+        check(name !in entries)
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,ContentValues().apply {
+          put(MediaStore.MediaColumns.DISPLAY_NAME,"lab-"+root.name+"-"+name)
+          put(MediaStore.MediaColumns.MIME_TYPE,"application/octet-stream")
+        })!!
+        entries[name]=uri
+        resolver.openOutputStream(uri,"w")!!.use(write)
+      }
+      override fun removeOriginal(name: String) {
+        check(resolver.delete(entries.getValue(name),null,null)==1)
+        entries.remove(name)
+      }
+    }
+    try { maintenanceLab(root,storage) { android.util.Log.i("Folder695",it) } }
+    finally {
+      entries.values.forEach { resolver.delete(it,null,null) }
+      root.deleteRecursively()
+    }
+  }
+
   @Test fun mediaStoreAppendReopenAndConflict() = runBlocking {
     if (android.os.Build.VERSION.SDK_INT < 29) return@runBlocking
     val context = ApplicationProvider.getApplicationContext<Context>()

@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 
 internal data class VaultStatus(
+  val storage: StorageUsage? = null, val organizedAt: Long = 0,
   val name: String = "", val automatic: Boolean = true, val wifi: Boolean = false,
   val busy: Boolean = false, val message: String = "端末内のみ", val last: Long = 0,
   val kind: String = "file", val invite: String = "", val diagnosis: String = "",
@@ -90,9 +91,25 @@ internal object SingleFileSync {
   private var watch: Job? = null
   private var observer: android.database.ContentObserver? = null
   private var lastEpoch = -1L
+  @Volatile private var quietUntil = 0L
+  private var folderListing: Set<String>? = null
+  private var listingExpires = 0L
+  private fun indexDir(c: Context) = File(c.cacheDir,"folder-index-695")
+  private fun usage(p: SharedPreferences): StorageUsage? = if (!p.contains("files")) null else
+    StorageUsage(p.getInt("files",0),p.getLong("bytes",0),p.getBoolean("estimate",false),
+      p.getInt("groups",0),p.getInt("waiting",0))
+  private fun saveUsage(p: SharedPreferences, u: StorageUsage) {
+    p.edit().putInt("files",u.count).putLong("bytes",u.bytes).putBoolean("estimate",u.unknown)
+      .putInt("groups",u.groups).putInt("waiting",u.pending).apply {
+        if (u.removed > 0) putLong("saved",u.reclaimed).putLong("organized",System.currentTimeMillis())
+      }.apply()
+    status.update { it.copy(storage = u,organizedAt = p.getLong("organized",0),saved = p.getLong("saved",0)) }
+  }
   private val cleanup = java.util.concurrent.atomic.AtomicBoolean()
   private fun cleanupOnce(c: Context) {
     if (!cleanup.compareAndSet(false,true)) return
+    indexDir(c).listFiles()?.filter { it.isDirectory && it.name.startsWith("open-") }
+      ?.forEach { it.deleteRecursively() }
     c.noBackupFilesDir.listFiles()?.filter {
       (it.name.startsWith("peer-") && it.name.endsWith(".incoming")) ||
         (it.name.startsWith("folder-vault-") && it.name.endsWith(".tmp")) ||
@@ -420,6 +437,7 @@ internal object SingleFileSync {
         return@launch
       }
       status.update { it.copy(kind = mode(p),name = p.getString("name",null) ?: "MyNote.mynote",
+        storage = usage(p),organizedAt = p.getLong("organized",0),saved = p.getLong("saved",0),
         format = p.getInt("format",0),stream = p.getBoolean("stream",false), delivery = p.getString("delivery","").orEmpty(), awaiting = p.getBoolean("awaiting",false),
         last = p.getLong("last",0), wifi = p.getBoolean("wifi",false), automatic = auto,
         message = if (auto) "更新を確認待ち" else "手動同期") }
@@ -436,6 +454,8 @@ internal object SingleFileSync {
   @Synchronized fun changed(context: Context) {
     if (!connected || editors.get() > 0) return
     val c = context.applicationContext
+    val batch = status.value.kind == "folder"
+    if (batch) quietUntil = android.os.SystemClock.elapsedRealtime()+12000L
     pending?.cancel()
     pending = scope.launch {
       val p = prefs(c)
@@ -449,7 +469,7 @@ internal object SingleFileSync {
       status.update { if (it.busy || it.failed) it else it.copy(message = "未同期の変更があります") }
       if (!p.getBoolean("auto",true)) return@launch
       if (editors.get() == 0) {
-        delay(2400)
+        delay(if (batch) 11000 else 2400)
         scope.launch { if (!run(c)) schedule(c,false) }
       }
     }
@@ -482,6 +502,8 @@ internal object SingleFileSync {
       secret(c).saveApiKey("")
       lastEpoch = -1
       folderArchive(c).delete()
+      folderListing = null
+      indexDir(c).deleteRecursively()
       archive(c).delete()
       p.edit().clear().commit()
       status.value = VaultStatus(retained = retained(c))
@@ -500,6 +522,7 @@ internal object SingleFileSync {
         val resolver = c.contentResolver
         val job = currentCoroutineContext()
         val seed = File(c.noBackupFilesDir,"folder-migration.tmp")
+        var storage: FolderStorage? = null
         var acquired = false
         fun guard() {
           job.ensureActive()
@@ -521,7 +544,9 @@ internal object SingleFileSync {
           val repo = FileNotebookRepository.getInstance(c)
           val writer = device(p)
           cleanupOnce(c)
-          val folder = FolderVault(tree,folderArchive(c),writer,::guard)
+          val packed = FolderStorage(tree,indexDir(c),writer,::guard)
+          storage = packed
+          val folder = FolderVault(packed,folderArchive(c),writer,::guard)
           var migratedConflicts = 0
           if (previous != null) {
             folder.checkDestination()
@@ -558,6 +583,7 @@ internal object SingleFileSync {
               migrate -> "フォルダに移行しました。元のファイルは残っています"
               else -> "初回同期完了。ほかの端末でも同じフォルダを選んでください"
             })
+          saveUsage(p,packed.usage())
           record(c,p,exchange.receipt.anchor)
           if (auto) schedule(c,true)
           if (foreground) visible(c,true)
@@ -567,6 +593,7 @@ internal object SingleFileSync {
         catch (e: OutOfMemoryError) { fail(e); false }
         finally {
           seed.delete()
+          storage?.close()
           if (acquired) runCatching { resolver.releasePersistableUriPermission(uri,3) }
           status.update { it.copy(busy = false) }
         }
@@ -595,6 +622,9 @@ internal object SingleFileSync {
       }
       if (!run(c,manual = true) && status.value.automatic) schedule(c,false)
     }
+  }
+  fun organize(context: Context) {
+    scope.launch { run(context.applicationContext,manual = true,organize = true) }
   }
   fun now(context: Context, history: Boolean = false, restore: VaultAnchor? = null) {
     val c = context.applicationContext
@@ -699,7 +729,8 @@ internal object SingleFileSync {
     status.update { it.copy(message = message,failed = true,busy = false,offerStream = error is DocumentModeProblem) }
   }
 
-  suspend fun run(c: Context, manual: Boolean = false, history: Boolean = false, restore: VaultAnchor? = null): Boolean =
+  suspend fun run(c: Context, manual: Boolean = false, history: Boolean = false, restore: VaultAnchor? = null,
+    organize: Boolean = false): Boolean =
     withContext(Dispatchers.IO) {
       mutex.withLock {
         val p = prefs(c)
@@ -713,6 +744,7 @@ internal object SingleFileSync {
         connected = true
         val kind = mode(p)
         val wifi = p.getBoolean("wifi",false) || kind == "host" || kind == "peer"
+        if (!manual && kind == "folder" && android.os.SystemClock.elapsedRealtime() < quietUntil) return@withLock false
         val job = currentCoroutineContext()
         var nextNetworkCheck = 0L
         fun guard() {
@@ -770,9 +802,34 @@ internal object SingleFileSync {
             cleanupOnce(c)
             status.update { it.copy(message = "フォルダの変更を照合中…") }
             val tree = SafSyncTree(c.contentResolver,uri,::guard)
-            val exchange = FolderVault(tree,folderArchive(c),device(p),::guard)
-              .sync(repo,anchor,p.getString("tag",null),unchanged = !manual && before == lastEpoch)
-            exchange.receipt to exchange.tag
+            val writer = device(p)
+            FolderStorage(tree,indexDir(c),writer,::guard).use { packed ->
+              val tag = p.getString("tag",null)
+              val elapsed = android.os.SystemClock.elapsedRealtime()
+              if (!manual && anchor != null && tag != null && before == lastEpoch &&
+                elapsed < listingExpires && folderListing == packed.physicalListing() &&
+                folderArchive(c).isFile && folderArchive(c).revision69().anchor() == anchor) {
+                return@use VaultReceipt(anchor,0,0,0) to tag
+              }
+              folderListing = null
+              val folder = FolderVault(packed,folderArchive(c),writer,::guard)
+              val exchange = folder.sync(repo,anchor,tag,unchanged = !manual && before == lastEpoch)
+              // Record a successful transfer even if optional housekeeping cannot finish.
+              val stats = try {
+                packed.maintain(folder.coldHistory(exchange.tag),organize) { key, time ->
+                  val name = "pack-"+key
+                  if (!p.contains(name)) p.edit().putLong(name,time).apply()
+                  p.getLong(name,time)
+                }
+              } catch (e: CancellationException) { throw e }
+              catch (_: Exception) { packed.usage().copy(message = "同期済み・整理は保留しました。次回再試行します") }
+              saveUsage(p,stats)
+              if (stats.message.isBlank() && stats.count < 4096) {
+                folderListing = packed.physicalListing().toSet()
+                listingExpires = elapsed+15*60*1000L
+              }
+              exchange.receipt to exchange.tag
+            }
           } else if (kind != "file") {
             network(c,p,repo,kind,anchor,manual,::guard)
           } else {
@@ -855,6 +912,7 @@ internal object SingleFileSync {
             "Google Drive・再読み込み成功。サーバーへの転送完了は未確認") }
           val notice = when {
             receipt.conflicts > 0 -> "競合 ${receipt.conflicts} 冊を別のノートとして保持しました"
+            kind == "folder" && !status.value.storage?.message.isNullOrEmpty() -> status.value.storage!!.message
             kind == "folder" -> if (receipt.sent == 0L && receipt.received == 0) "フォルダに変更はありません"
               else "フォルダを照合しました　取込 ${receipt.received} 冊・追加 " + android.text.format.Formatter.formatShortFileSize(c,receipt.sent)
             kind == "host" -> "親端末の共有ファイルを確認しました"

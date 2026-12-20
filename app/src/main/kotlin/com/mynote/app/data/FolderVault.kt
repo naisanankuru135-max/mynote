@@ -43,8 +43,8 @@ internal suspend fun stageMigration(input: InputStream, seed: File, repo: FileNo
 
 private const val WAIT_TREE = "フォルダの反映待ちです。端末の変更は保持しています。少し待って再試行してください"
 private val partName = Regex("mn694-[a-f0-9]{32}\\.part")
-private val commitName = Regex("mn694-([a-f0-9]{32})-([a-f0-9]{32}|0)-([a-f0-9]{32}|0)-([a-f0-9]{64})\\.ok")
-private data class Commit(val id: String, val parent: String, val other: String, val hash: String) {
+internal val commitName = Regex("mn694-([a-f0-9]{32})-([a-f0-9]{32}|0)-([a-f0-9]{32}|0)-([a-f0-9]{64})\\.ok")
+internal data class Commit(val id: String, val parent: String, val other: String, val hash: String) {
   val part get() = "mn694-$id.part"
   val marker get() = "mn694-$id-$parent-$other-$hash.ok"
   fun verifier() = MessageDigest.getInstance("SHA-256").apply { update("$id/$parent/$other/".toByteArray()) }
@@ -105,6 +105,24 @@ internal class FolderVault(private val tree: SyncTree, private val cache: File,
   }
 
   fun checkDestination() { heads() }
+
+  // Only closed history is eligible. Keep eight generations loose on every
+  // recently merged branch. Never collect an unreferenced or unfinished upload.
+  fun coldHistory(tag: String): List<Commit> {
+    val recent = mutableSetOf<String>()
+    var frontier = setOf(tag)
+    repeat(8) {
+      val next = mutableSetOf<String>()
+      for (id in frontier) {
+        if (id == "0" || !recent.add(id)) continue
+        val entry = commits[id] ?: return emptyList()
+        next.add(entry.parent)
+        next.add(entry.other)
+      }
+      frontier = next
+    }
+    return commits.values.filterNot { it.id in recent }.sortedBy { it.id }
+  }
 
   private fun copy(input: InputStream, output: OutputStream?, md: MessageDigest? = null) {
     val buffer = ByteArray(128*1024)
@@ -225,6 +243,7 @@ internal class FolderVault(private val tree: SyncTree, private val cache: File,
         }
         val start = if (tip == "0") 0L else vault.size()
         val engine = VaultEngine(repo,vault,guard)
+        engine.reuseHistory = true
         engine.writer = writer
         engine.trackDelivery = true
         if (cached != null) {

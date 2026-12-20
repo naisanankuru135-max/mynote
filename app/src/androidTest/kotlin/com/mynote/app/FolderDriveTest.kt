@@ -24,7 +24,7 @@ class FolderDriveTest {
   @Test fun realTree() = runBlocking {
     val args = InstrumentationRegistry.getArguments()
     val target = args.getString("emptyDriveLab")
-    Assume.assumeTrue(target?.startsWith("000-MyNote-694-") == true)
+    Assume.assumeTrue(target?.startsWith("000-MyNote-694-") == true || target?.startsWith("000-MyNote-695-") == true)
     val c = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
     check(c.packageName.endsWith(".preview"))
     val uriFile = File(c.cacheDir,"folder-test-uri")
@@ -35,6 +35,12 @@ class FolderDriveTest {
     val uri = Uri.parse(uriFile.readText())
     val tree = SafSyncTree(c.contentResolver,uri,{})
     check(tree.title() == target)
+    if (target!!.startsWith("000-MyNote-695-")) {
+      maintenanceLab(File(c.cacheDir,"lab-"+UUID.randomUUID()).apply { mkdirs() },tree) {
+        android.util.Log.i("Folder695",it)
+      }
+      return@runBlocking
+    }
     val repo = FileNotebookRepository.getInstance(c)
     repo.refreshNotebooks()
     val p = c.getSharedPreferences("one_file_v1",0)

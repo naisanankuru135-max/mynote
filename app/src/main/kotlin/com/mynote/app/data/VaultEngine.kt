@@ -40,6 +40,7 @@ internal class VaultEngine(
   var networkBase: File? = null
   // Folder sync can prove ancestry via a second parent outside the primary byte stream.
   var mergedBase: Boolean = false
+  var reuseHistory: Boolean = false
   var trackDelivery = false
   var writer: String = ""
   var confirm: (VaultRevision, Boolean) -> Unit = { _, _ -> }
@@ -69,14 +70,14 @@ internal class VaultEngine(
         val old = VaultFile(it.channel,it.channel,checkActive)
         val verified = old.revision()
         vaultCheck(verified.anchor() == known)
-        VaultPlanner(file,shelf,current,verified,checkActive,old).plan()
+        VaultPlanner(file,shelf,current,verified,checkActive,old,reuseHistory = reuseHistory).plan()
       }
     } else if (backup != null && current != null) {
       java.io.RandomAccessFile(backup,"r").use {
         VaultPlanner(VaultFile(it.channel,it.channel,checkActive),shelf,current,common,checkActive).plan()
       }
     } else VaultPlanner(file,shelf,current,common,checkActive,
-      newFileVersion = if (trackDelivery) 2 else 1).plan()
+      newFileVersion = if (trackDelivery) 2 else 1,reuseHistory = reuseHistory).plan()
     val tagged = if (writer.isEmpty() || !draft.upload) draft else draft.copy(
       next = draft.next.copy(generation = draft.next.generation + "~" + writer,
         lineage = if (networkBase == null || current == null) emptyList()

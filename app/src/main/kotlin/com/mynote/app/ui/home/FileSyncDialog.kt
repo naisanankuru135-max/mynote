@@ -28,6 +28,7 @@ internal fun FileSyncDialog(close: () -> Unit) {
     if (it != null) SingleFileSync.linkFolder(context,it,true)
   }
   var migrating by remember { mutableStateOf(false) }
+  var showStorage by remember { mutableStateOf(false) }
   val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
     if (it != null) SingleFileSync.link(context,it,true)
   }
@@ -56,7 +57,25 @@ internal fun FileSyncDialog(close: () -> Unit) {
       }
       if (linked && state.kind == "folder") {
         Text("フォルダ同期・変更分のみ追加",style = MaterialTheme.typography.labelLarge)
-        Text("履歴を含む同期用ファイルです。移動・変更・削除は避けてください。ほかの端末でも同じフォルダを選びます。",style = MaterialTheme.typography.bodySmall)
+        Text("全端末を6.9.5以降に更新してください。履歴は自動でまとめます。同期用ファイルは直接変更・削除しないでください。",style = MaterialTheme.typography.bodySmall)
+        OutlinedButton({ showStorage = !showStorage }, Modifier.fillMaxWidth()) {
+          Text(if (showStorage) "同期ストレージを閉じる" else "同期ストレージを管理")
+        }
+        if (showStorage) {
+          val info = state.storage
+          fun size(n: Long) = android.text.format.Formatter.formatFileSize(context,n)
+          if (info == null) Text("同期すると使用量を表示します")
+          else {
+            Text("ファイル ${info.count} 件　使用量 " + size(info.bytes) + if (info.unknown) " 以上" else "")
+            Text("統合済み ${info.groups} 組　整理待ち ${info.pending} 組")
+          }
+          Text("最終整理　" + if (state.organizedAt > 0) date(state.organizedAt) else "未実施")
+          Text("前回の削減量　" + size(state.saved))
+          Text("直近8世代を残し、古い履歴を圧縮します。元ファイルは統合から7日以上たち、別端末で内容を確認した後に整理します。手動でもこの条件を守ります。",style = MaterialTheme.typography.bodySmall)
+          Button({ SingleFileSync.organize(context) },Modifier.fillMaxWidth(),enabled = !state.busy) {
+            Text("今すぐ同期して整理")
+          }
+        }
       }
       if (linked && state.kind == "file") {
         OutlinedButton({ migrating = true },Modifier.fillMaxWidth(),enabled = !state.busy) {

@@ -74,6 +74,7 @@ internal class VaultPlanner(
   private val baseFile: VaultFile = vault,
   newFileVersion: Int = 1,
   private val branch: Pair<VaultFile,VaultHead>? = null,
+  private val reuseHistory: Boolean = false,
 ) {
   private val remote = current?.head ?: VaultHead(version = newFileVersion)
   private val base = common?.head
@@ -86,9 +87,34 @@ internal class VaultPlanner(
     sources[source.hash] = source
     return source.hash
   }
-  private fun block(hash: String): VaultBlock = index.getOrPut(hash) {
-    val file = sources.getValue(hash)
-    VaultBlock(hash,tail,file.length,framed = remote.version == 2).also { tail += file.length }
+  private var historyChecked = false
+  private fun block(hash: String): VaultBlock {
+    if (reuseHistory && !historyChecked && hash !in index) {
+      historyChecked = true
+      // Reuse recently removed pages and attachments on undo/reimport. Only keep
+      // blocks needed by the current local draft, never entire previous indexes.
+      var end = remote.previous
+      var left = 8
+      while (end > 0L && left-- > 0) {
+        checkActive()
+        val old = vault.revision(end).head
+        vaultCheck(old.library == remote.library)
+        for (files in old.books.values) for (b in files.values) {
+          if (b.hash !in index && b.hash in sources) {
+            vault.copy(b,object : java.io.OutputStream() {
+              override fun write(b: Int) {}
+              override fun write(b: ByteArray,off: Int,len: Int) {}
+            })
+            index[b.hash] = b
+          }
+        }
+        end = old.previous
+      }
+    }
+    return index.getOrPut(hash) {
+      val file = sources.getValue(hash)
+      VaultBlock(hash,tail,file.length,framed = remote.version == 2).also { tail += file.length }
+    }
   }
 
   private fun disk(file: File): String {

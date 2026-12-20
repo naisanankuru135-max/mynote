@@ -89,5 +89,5 @@ internal fun RemoteInfo(state: VaultStatus, date: (Long) -> String) {
       Text((if (device == state.device) "この端末" else device) + "　" + date(time),style = MaterialTheme.typography.bodySmall)
     Text("端末の時計に基づく最終書き込みの記録です。",style = MaterialTheme.typography.bodySmall)
   }
-  if (state.saved > 0) Text("前回の自動整理で " + android.text.format.Formatter.formatFileSize(context,state.saved) + " 削減")
+  if (state.kind != "folder" && state.saved > 0) Text("前回の自動整理で " + android.text.format.Formatter.formatFileSize(context,state.saved) + " 削減")
 }

@@ -72,6 +72,15 @@ class NavigationUxTest {
       rule.onNodeWithText("この端末の同期を解除").performScrollTo().tapInDialog()
       rule.onNodeWithText("戻る").performClick()
       rule.onNodeWithText("sample.mynote").assertExists()
+      rule.runOnIdle {
+        sync.status.value = com.mynote.app.data.VaultStatus(name="Sample",kind="folder",
+          storage=com.mynote.app.data.StorageUsage(count=100,bytes=1048576,groups=3,pending=1))
+      }
+      rule.onNodeWithText("同期ストレージを管理").performScrollTo().tapInDialog()
+      rule.onNodeWithText("統合済み 3 組　整理待ち 1 組").performScrollTo().assertIsDisplayed()
+      rule.onNodeWithText("今すぐ同期して整理").performScrollTo().assertIsDisplayed()
+      rule.onNodeWithText("同期ストレージを閉じる").performScrollTo().tapInDialog()
+      rule.onNodeWithText("今すぐ同期して整理").assertDoesNotExist()
     } finally { sync.status.value = saved }
   }
 
