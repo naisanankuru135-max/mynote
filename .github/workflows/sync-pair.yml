@@ -23,14 +23,24 @@ jobs:
           image="system-images;android-33;default;x86_64"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator platform-tools "$image"
           adb start-server
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           for port in 5554 5556; do
             device=pixel_5
             if [[ "$port" == 5556 ]]; then device=pixel_tablet; fi
             if ! echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n sync$port -d "$device" -k "$image" --force; then
               echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n sync$port -d pixel_5 -k "$image" --force
             fi
+            if [[ ! -f "$ANDROID_AVD_HOME/sync$port.ini" ]]; then
+              avd_ini=$(find "$HOME" -name "sync$port.ini" -print -quit)
+              test -n "$avd_ini"
+              export ANDROID_AVD_HOME="$(dirname "$avd_ini")"
+            fi
+            "$ANDROID_HOME/emulator/emulator" -list-avds
             "$ANDROID_HOME/emulator/emulator" -avd sync$port -port "$port" -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader_indirect -memory 2048 -cores 2 > emu$port.log 2>&1 &
-            for i in {1..120}; do
+            pid=$!
+            for i in {1..90}; do
+              kill -0 "$pid" || { tail -n 60 emu$port.log; exit 1; }
               if timeout 5 adb -s emulator-$port shell getprop sys.boot_completed | grep -q 1; then break; fi
               sleep 3
             done
@@ -68,6 +78,6 @@ jobs:
           grep -E 'OK \(1 tests?\)' tablet.log
       - if: failure()
         run: |
-          tail -30 phone.log tablet.log emu*.log || true
-          adb -s emulator-5554 logcat -b crash -d || true
-          adb -s emulator-5556 logcat -b crash -d || true
+          tail -n 30 emu*.log phone.log tablet.log || true
+          timeout 10 adb -s emulator-5554 logcat -b crash -d || true
+          timeout 10 adb -s emulator-5556 logcat -b crash -d || true
