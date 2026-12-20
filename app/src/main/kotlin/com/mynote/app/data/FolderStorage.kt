@@ -256,8 +256,11 @@ internal class FolderStorage(
     if (!worked) {
       var bytes = 0L
       val candidates = cold.asSequence().filter { e ->
+        // Archived entries exist in the logical graph even after the provider
+        // has removed the original. Never query metadata for a virtual file.
+        if (e.part in packed || e.part !in files || e.marker !in files) return@filter false
         val n = raw.size(e.part)
-        if (e.part in packed || e.marker !in files || n == null || n !in 44..(MAX_PACK-bytes)) false
+        if (n == null || n !in 44..(MAX_PACK-bytes)) false
         else { bytes += n; true }
       }.take(128).toList()
       if (candidates.size >= (if (manual) 2 else 32)) {

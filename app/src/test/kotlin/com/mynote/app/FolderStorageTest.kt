@@ -18,7 +18,7 @@ internal class FolderStorageTest {
   private var clock = 1_000_000L
   private val drive = object : StorageTree {
     override fun names() = disk.keys.toSet()
-    override fun size(name: String) = disk[name]?.size?.toLong()
+    override fun size(name: String) = disk.getValue(name).size.toLong()
     override fun read(name: String): InputStream {
       if (name.endsWith(".pack")) packReads++
       return disk.getValue(name).inputStream()
