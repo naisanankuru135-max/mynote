@@ -13,7 +13,7 @@ import javax.security.auth.x500.X500Principal
 import kotlinx.coroutines.*
 
 internal const val WIFI_PORT = 49689
-private const val KEY = "mynote_sync_lan_v1"
+private const val KEY = "mynote_sync_lan_ec_v1"
 internal fun randomSecret() = ByteArray(24).also { SecureRandom().nextBytes(it) }.vaultHex()
 private fun pin(cert: X509Certificate) = digest(cert.encoded).vaultHex()
 
@@ -43,10 +43,10 @@ internal class WifiHost(private val store: HostVault, val pair: WifiPair, privat
     @Synchronized private fun keystore(): KeyStore {
       val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
       if (!store.containsAlias(KEY)) {
-        val gen = KeyPairGenerator.getInstance("RSA","AndroidKeyStore")
+        val gen = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC,"AndroidKeyStore")
         gen.initialize(KeyGenParameterSpec.Builder(KEY,KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
-          .setKeySize(2048).setDigests("SHA-256","SHA-384","SHA-512")
-          .setSignaturePaddings("PKCS1","PSS")
+          .setAlgorithmParameterSpec(java.security.spec.ECGenParameterSpec("secp256r1"))
+          .setDigests(KeyProperties.DIGEST_SHA256,KeyProperties.DIGEST_NONE)
           .setCertificateSubject(X500Principal("CN=MyNote"))
           .setCertificateSerialNumber(BigInteger.ONE)
           .setCertificateNotAfter(Date(System.currentTimeMillis()+315360000000L)).build())
@@ -62,7 +62,9 @@ internal class WifiHost(private val store: HostVault, val pair: WifiPair, privat
     val cert = keys.getCertificate(KEY) as X509Certificate
     vaultCheck(pin(cert) == pair.fingerprint)
     val manager = object : X509ExtendedKeyManager() {
-      override fun chooseServerAlias(type: String?, issuers: Array<out Principal>?, s: Socket?) = KEY.takeIf { type == "RSA" }
+      override fun chooseServerAlias(type: String?, issuers: Array<out Principal>?, s: Socket?) = KEY.takeIf { type == "EC" }
+      override fun chooseEngineServerAlias(type: String?, issuers: Array<out Principal>?, engine: SSLEngine?) =
+        chooseServerAlias(type,issuers,null)
       override fun getServerAliases(type: String?, issuers: Array<out Principal>?) = arrayOf(KEY)
       override fun chooseClientAlias(types: Array<out String>?, issuers: Array<out Principal>?, s: Socket?): String? = null
       override fun getClientAliases(type: String?, issuers: Array<out Principal>?): Array<String>? = null
@@ -72,7 +74,7 @@ internal class WifiHost(private val store: HostVault, val pair: WifiPair, privat
     val context = SSLContext.getInstance("TLS").apply { init(arrayOf(manager),null,null) }
     val listener = context.serverSocketFactory.createServerSocket() as SSLServerSocket
     listener.enabledProtocols = arrayOf("TLSv1.2")
-    listener.enabledCipherSuites = arrayOf("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256")
+    listener.enabledCipherSuites = arrayOf("TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256")
     listener.reuseAddress = true
     listener.bind(InetSocketAddress(WIFI_PORT),4)
     server = listener

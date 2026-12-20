@@ -55,6 +55,7 @@ class TwoDeviceSyncTest {
           waitFor("peer did not finish") { File(c.cacheDir,"done").exists() }
         } else {
           val pair = WifiPair.parse(File(c.cacheDir,"invite").readText()).copy(address = "10.0.2.2")
+          withContext(Dispatchers.IO) { WifiVault(pair).head() }
           sync.connect(c,"peer",pair.code())
           waitFor("missing first sync") { repo.notebooks.first().size == 1 }
           val note = repo.notebooks.first().single()
