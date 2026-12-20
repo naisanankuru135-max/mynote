@@ -73,6 +73,7 @@ internal class VaultPlanner(
   private val checkActive: () -> Unit = {},
   private val baseFile: VaultFile = vault,
   newFileVersion: Int = 1,
+  private val branch: Pair<VaultFile,VaultHead>? = null,
 ) {
   private val remote = current?.head ?: VaultHead(version = newFileVersion)
   private val base = common?.head
@@ -109,6 +110,13 @@ internal class VaultPlanner(
   }
 
   private fun readBook(meta: NotebookMeta): Book {
+    branch?.let { (source,head) ->
+      val files = head.books.getValue(meta.id)
+      val paths = (files - "meta.json").mapValues { (_, block) ->
+        add(VaultSource(block.hash,block.size) { source.stream(block) })
+      }
+      return Book(source.document(meta.id,files),paths)
+    }
     val dir = File(local.directory,meta.id)
     vaultCheck(safeVaultName(meta.id) && File(dir,"meta.json").isFile,"端末のノートを読み込めません")
     val doc = vaultJson.decodeFromString<NotebookDocument>(File(dir,"meta.json").readText())

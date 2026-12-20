@@ -83,6 +83,7 @@ internal object SingleFileSync {
   @Volatile private var connected = false
   @Volatile private var pending: Job? = null
   private fun archive(c: Context) = File(c.noBackupFilesDir,"offline-vault.mynote")
+  private fun folderArchive(c: Context) = File(c.noBackupFilesDir,"folder-vault.mynote")
   private fun prefs(c: Context) = c.getSharedPreferences("one_file_v1",0)
   @Volatile private var foreground = false
   @Volatile private var host: WifiHost? = null
@@ -94,12 +95,13 @@ internal object SingleFileSync {
     if (!cleanup.compareAndSet(false,true)) return
     c.noBackupFilesDir.listFiles()?.filter {
       (it.name.startsWith("peer-") && it.name.endsWith(".incoming")) ||
+        (it.name.startsWith("folder-vault-") && it.name.endsWith(".tmp")) ||
         (it.name.startsWith("remote-") && (it.name.endsWith(".tmp") || it.name.endsWith(".tmp.pack")))
     }?.forEach { it.delete() }
   }
   private fun secret(c: Context) = SecretStorage(File(c.noBackupFilesDir,"vault-login.bin"),"mynote_remote_v69")
   private fun shared(c: Context) = File(c.noBackupFilesDir,"host-vault.mynote")
-  private fun mode(p: SharedPreferences) = p.getString("uri","").orEmpty().removePrefix("mynote:")
+  private fun mode(p: SharedPreferences) = if (p.getBoolean("tree",false)) "folder" else p.getString("uri","").orEmpty().removePrefix("mynote:")
     .takeIf { it in listOf("host","peer","dav") } ?: "file"
   private fun device(p: SharedPreferences): String = p.getString("device",null) ?: run {
     val id = android.os.Build.MODEL.take(22).replace(Regex("[^\\p{L}0-9 -]"),"") + " #" + randomSecret().take(6)
@@ -167,7 +169,7 @@ internal object SingleFileSync {
         if (p.getBoolean("auto",true) && !mutex.isLocked && editors.get() == 0) {
           scope.launch { if (!run(c)) schedule(c,false) }
         }
-        delay(if (status.value.failed || kind == "dav") 30000 else 12000)
+        delay(if (kind == "folder") 60000 else if (status.value.failed || kind == "dav") 30000 else 12000)
       }
     }
   }
@@ -258,7 +260,7 @@ internal object SingleFileSync {
   private fun record(c: Context,p: SharedPreferences, anchor: VaultAnchor) {
     val devices = linkedMapOf<String,Long>()
     runCatching {
-      RandomAccessFile(archive(c),"r").use { f ->
+      RandomAccessFile(if (mode(p) == "folder") folderArchive(c) else archive(c),"r").use { f ->
         val vault = VaultFile(f.channel)
         var r = vault.revision()
         vaultCheck(r.anchor() == anchor)
@@ -273,6 +275,7 @@ internal object SingleFileSync {
     }
     status.update { it.copy(devices = devices,device = device(p),saved = p.getLong("saved",0),
       diagnosis = when(mode(p)) {
+        "folder" -> "フォルダの内容を照合しました。Driveへの転送・他端末への反映には時間がかかります。"
         "dav" -> "WebDAVの条件付き更新と版の照合に対応"
         "peer","host" -> "暗号化したWi-Fi接続・版の照合に対応"
         else -> "読み書き・再オープン確認済み。外部転送は未確認"
@@ -387,7 +390,7 @@ internal object SingleFileSync {
     val info = JobInfo.Builder(if (periodic) PERIOD else JOB, ComponentName(c,VaultSyncService::class.java))
       .setPersisted(true).setBackoffCriteria(30_000,JobInfo.BACKOFF_POLICY_EXPONENTIAL)
     if (mode(prefs(c)) != "file" || prefs(c).getBoolean("wifi",false)) info.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-    if (periodic) info.setPeriodic(if (mode(prefs(c)) == "file") 15*60_000L else 30*60_000L) else info.setMinimumLatency(15_000)
+    if (periodic) info.setPeriodic(if (mode(prefs(c)) in listOf("file","folder")) 15*60_000L else 30*60_000L) else info.setMinimumLatency(15_000)
     return info.build()
   }
   internal fun schedule(c: Context, periodic: Boolean) {
@@ -478,11 +481,98 @@ internal object SingleFileSync {
       if (mode(p) == "host") synchronized(shared(c).absolutePath.intern()) { shared(c).delete() }
       secret(c).saveApiKey("")
       lastEpoch = -1
+      folderArchive(c).delete()
       archive(c).delete()
       p.edit().clear().commit()
       status.value = VaultStatus(retained = retained(c))
     } }
   }
+  fun linkFolder(context: Context, uri: Uri, migrate: Boolean) {
+    val c = context.applicationContext
+    scope.launch { attachFolder(c,uri,migrate) }
+  }
+
+  internal suspend fun attachFolder(c: Context, uri: Uri, migrate: Boolean): Boolean =
+    withContext(Dispatchers.IO) {
+      mutex.withLock {
+        val p = prefs(c)
+        val previous = p.getString("uri",null)?.let(Uri::parse)
+        val resolver = c.contentResolver
+        val job = currentCoroutineContext()
+        val seed = File(c.noBackupFilesDir,"folder-migration.tmp")
+        var acquired = false
+        fun guard() {
+          job.ensureActive()
+          vaultCheck(editors.get() == 0 && !WritingLoad.busy(),"ノートを閉じてから再試行してください")
+          if (p.getBoolean("wifi",false)) {
+            val net = c.getSystemService(ConnectivityManager::class.java)
+            vaultCheck(net?.getNetworkCapabilities(net.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true,"Wi-Fiに接続してから再試行してください")
+          }
+        }
+        try {
+          guard()
+          vaultCheck(mode(p) == "file" && migrate == (previous != null),"同期先が変わりました。もう一度選択してください")
+          vaultCheck(android.provider.DocumentsContract.isTreeUri(uri))
+          status.update { it.copy(busy = true,failed = false,message = "専用フォルダを確認中…") }
+          acquired = resolver.persistedUriPermissions.none { it.uri == uri }
+          resolver.takePersistableUriPermission(uri,3)
+          val tree = SafSyncTree(resolver,uri,::guard)
+          val name = tree.title()
+          val repo = FileNotebookRepository.getInstance(c)
+          val writer = device(p)
+          cleanupOnce(c)
+          val folder = FolderVault(tree,folderArchive(c),writer,::guard)
+          var migratedConflicts = 0
+          if (previous != null) {
+            folder.checkDestination()
+            vaultCheck(!p.contains("prepared"),"未完了の書き込みがあります。先に元のファイルで同期を完了してください")
+            val known = p.getString("anchor",null)?.let { vaultJson.decodeFromString<VaultAnchor>(it) }
+            vaultCheck(known != null,"元の同期ファイルで一度同期を完了してください")
+            status.update { it.copy(message = "元の同期ファイルと端末の変更を照合中…") }
+            FileMailbox.protect(archive(c),writer,::guard)
+            refresh(c,previous,p,true)
+            migratedConflicts = (resolver.openInputStream(previous) ?: throw FileNotFoundException()).use {
+              stageMigration(it,seed,repo,checkNotNull(known),writer,::guard).conflicts
+            }
+          }
+          status.update { it.copy(message = "フォルダに初回同期中…") }
+          val exchange = folder.sync(repo,null,null,seed.takeIf { migrate })
+          val now = System.currentTimeMillis()
+          val auto = p.getBoolean("auto",true)
+          val wifi = p.getBoolean("wifi",false)
+          vaultCheck(p.edit().clear().putString("uri",uri.toString()).putString("name",name)
+            .putBoolean("tree",true).putString("device",writer).putBoolean("auto",auto).putBoolean("wifi",wifi)
+            .putString("tag",exchange.tag).putString("anchor",vaultJson.encodeToString(exchange.receipt.anchor))
+            .putLong("last",now).commit(),"端末の空き容量を確認してください")
+          acquired = false
+          if (previous != null) {
+            runCatching { resolver.releasePersistableUriPermission(previous,3) }
+            archive(c).delete()
+          }
+          cancel(c)
+          connected = true
+          lastEpoch = -1
+          status.value = VaultStatus(name = name,kind = "folder",automatic = auto,wifi = wifi,last = now,
+            retained = retained(c),message = when {
+              exchange.receipt.conflicts + migratedConflicts > 0 -> "競合を別冊に保持しました。ノート一覧をご確認ください"
+              migrate -> "フォルダに移行しました。元のファイルは残っています"
+              else -> "初回同期完了。ほかの端末でも同じフォルダを選んでください"
+            })
+          record(c,p,exchange.receipt.anchor)
+          if (auto) schedule(c,true)
+          if (foreground) visible(c,true)
+          true
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { fail(e); false }
+        catch (e: OutOfMemoryError) { fail(e); false }
+        finally {
+          seed.delete()
+          if (acquired) runCatching { resolver.releasePersistableUriPermission(uri,3) }
+          status.update { it.copy(busy = false) }
+        }
+      }
+    }
+
   fun link(context: Context, uri: Uri, create: Boolean) {
     val c = context.applicationContext
     scope.launch {
@@ -661,8 +751,9 @@ internal object SingleFileSync {
                 status.update { it.copy(message = "保存した世代を選択",history = versions) }
               }
             }
-            if (archive(c).isFile && archive(c).length() > 0L) {
-              RandomAccessFile(archive(c),"r").use { recover(VaultFile(it.channel,it.channel,::guard)) }
+            val local = if (kind == "folder") folderArchive(c) else archive(c)
+            if (local.isFile && local.length() > 0L) {
+              RandomAccessFile(local,"r").use { recover(VaultFile(it.channel,it.channel,::guard)) }
             } else {
               if (wifi) {
                 val net = c.getSystemService(ConnectivityManager::class.java)
@@ -675,7 +766,14 @@ internal object SingleFileSync {
           }
           val before = repo.vaultEpoch
           val streaming = kind == "file" && p.getBoolean("stream",false)
-          val (receipt,tag) = if (kind != "file") {
+          val (receipt,tag) = if (kind == "folder") {
+            cleanupOnce(c)
+            status.update { it.copy(message = "フォルダの変更を照合中…") }
+            val tree = SafSyncTree(c.contentResolver,uri,::guard)
+            val exchange = FolderVault(tree,folderArchive(c),device(p),::guard)
+              .sync(repo,anchor,p.getString("tag",null),unchanged = !manual && before == lastEpoch)
+            exchange.receipt to exchange.tag
+          } else if (kind != "file") {
             network(c,p,repo,kind,anchor,manual,::guard)
           } else {
             refresh(c,uri,p,manual)
@@ -757,6 +855,8 @@ internal object SingleFileSync {
             "Google Drive・再読み込み成功。サーバーへの転送完了は未確認") }
           val notice = when {
             receipt.conflicts > 0 -> "競合 ${receipt.conflicts} 冊を別のノートとして保持しました"
+            kind == "folder" -> if (receipt.sent == 0L && receipt.received == 0) "フォルダに変更はありません"
+              else "フォルダを照合しました　取込 ${receipt.received} 冊・追加 " + android.text.format.Formatter.formatShortFileSize(c,receipt.sent)
             kind == "host" -> "親端末の共有ファイルを確認しました"
             kind == "peer" -> "親端末の共有ファイルと照合しました"
             kind == "dav" -> "WebDAV上の版と照合しました"

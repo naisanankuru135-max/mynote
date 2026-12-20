@@ -21,6 +21,13 @@ import java.util.Date
 internal fun FileSyncDialog(close: () -> Unit) {
   val context = LocalContext.current
   val state by SingleFileSync.status.collectAsState()
+  val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
+    if (it != null) SingleFileSync.linkFolder(context,it,false)
+  }
+  val migration = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
+    if (it != null) SingleFileSync.linkFolder(context,it,true)
+  }
+  var migrating by remember { mutableStateOf(false) }
   val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
     if (it != null) SingleFileSync.link(context,it,true)
   }
@@ -41,7 +48,20 @@ internal fun FileSyncDialog(close: () -> Unit) {
       if (linked) Text(state.name, maxLines = 2, overflow = TextOverflow.Ellipsis,style = MaterialTheme.typography.titleMedium)
       if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
       Text(state.message, color = if (state.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+      if (!linked) {
+        Text("フォルダ同期（おすすめ）",style = MaterialTheme.typography.titleMedium)
+        Text("Google ドライブの「マイドライブ」内に専用の空フォルダを作成。2台目からは同じフォルダを選びます。変更分だけ追加し、元の版も残します。")
+        Text("ロックしたノートも含め、全冊と履歴が暗号化されずに保存されます。非公開の専用フォルダを選んでください。",style = MaterialTheme.typography.bodySmall)
+        Button({ folder.launch(null) },Modifier.fillMaxWidth(),enabled = !state.busy) { Text("同期フォルダを選ぶ") }
+      }
+      if (linked && state.kind == "folder") {
+        Text("フォルダ同期・変更分のみ追加",style = MaterialTheme.typography.labelLarge)
+        Text("履歴を含む同期用ファイルです。移動・変更・削除は避けてください。ほかの端末でも同じフォルダを選びます。",style = MaterialTheme.typography.bodySmall)
+      }
       if (linked && state.kind == "file") {
+        OutlinedButton({ migrating = true },Modifier.fillMaxWidth(),enabled = !state.busy) {
+          Text("フォルダ同期に移行")
+        }
         if (state.stream) {
           Text("互換モード・更新時はファイル全体を転送します。同時編集を避けてください。")
           TextButton({ SingleFileSync.setStreamMode(context,false) },enabled = !state.busy) { Text("通常モードに戻す") }
@@ -61,10 +81,9 @@ internal fun FileSyncDialog(close: () -> Unit) {
         }
         Text("新形式は全端末で6.9.3以降が必要です。受信記録は相手の取り込み後に届きます。",style = MaterialTheme.typography.bodySmall)
       }
-      if (state.last > 0) Text("ファイルの最終確認　" + date(state.last),style = MaterialTheme.typography.bodySmall)
+      if (state.last > 0) Text("同期先の最終確認　" + date(state.last),style = MaterialTheme.typography.bodySmall)
       if (!linked) {
-        Text("同じWi-Fi、WebDAV、1ファイル同期から選べます。")
-        Text("ロックしたノートも含む全冊を、過去の版とともに暗号化せず保存します。端末内にも復元用に同じ容量を使います。自分だけが使える場所を選んでください。既存ファイルを開くと端末の全冊も合流します。")
+        Text("端末にも復元用の容量が必要です。既存の同期先を選ぶと端末の全冊が合流します。",style = MaterialTheme.typography.bodySmall)
       }
       Row(verticalAlignment = Alignment.CenterVertically) {
         Text("自動同期",Modifier.weight(1f))
@@ -76,9 +95,10 @@ internal fun FileSyncDialog(close: () -> Unit) {
         Switch(state.wifi,{ SingleFileSync.configure(context,state.automatic,it) },enabled = !state.busy)
       }
       if (!linked) {
-        Text("Google Drive・1ファイル同期",style = MaterialTheme.typography.labelLarge)
+        HorizontalDivider()
+        Text("従来の1ファイル同期",style = MaterialTheme.typography.labelLarge)
         Text("全端末を6.9.3以降に更新してください。1台目で保存先にDriveを選び、2台目で同じファイルを開きます。MyNoteのGoogle認証は不要です。Driveの対応状況によって利用できない場合があります。",style = MaterialTheme.typography.bodySmall)
-        Button({ create.launch("MyNote-Sync.mynote") },Modifier.fillMaxWidth()) { Text("同期ファイルを新規作成") }
+        OutlinedButton({ create.launch("MyNote-Sync.mynote") },Modifier.fillMaxWidth(),enabled = !state.busy) { Text("同期ファイルを新規作成") }
         OutlinedButton({ open.launch(arrayOf("*/*")) },Modifier.fillMaxWidth()) { Text("既存の同期ファイルを開く") }
         HorizontalDivider()
         RemoteSetup(state)
@@ -111,6 +131,11 @@ internal fun FileSyncDialog(close: () -> Unit) {
       if (state.kind == "file" && !state.stream) Text("通常モードの保存先には位置指定の読み書きとロックが必要です。失敗時は端末のノートを残して再試行します。",style = MaterialTheme.typography.bodySmall)
     }
   },confirmButton = { TextButton(close) { Text("閉じる") } })
+  if (migrating) AlertDialog(onDismissRequest = { migrating = false },
+    title = { Text("フォルダ同期に移行") },
+    text = { Text("全端末で旧ファイルの同期を済ませ、移行中は編集を止めてください。1台目は非公開の空フォルダを作り、2台目以降も同じフォルダを選びます。ロックしたノートを含む全冊と履歴を暗号化せず保存します。元のファイルは残り、移行後の変更はフォルダだけに保存されます。") },
+    confirmButton = { TextButton({ migrating = false; migration.launch(null) }) { Text("移行先を選ぶ") } },
+    dismissButton = { TextButton({ migrating = false }) { Text("キャンセル") } })
   if (streamWarning) AlertDialog(onDismissRequest = { streamWarning = false },
     title = { Text("互換モードを使いますか？") },
     text = { Text("通常の追記ができない保存先向けです。読み込みと保存のたびにファイル全体を転送します。保存直前にも内容を確認しますが、同時更新や通信中断で同期先のデータが消える可能性があります。事前に別の場所にバックアップし、両端末で同時に編集しないでください。自動同期にも適用されます。") },

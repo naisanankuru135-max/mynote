@@ -38,6 +38,8 @@ internal class VaultEngine(
 
   // Network transports must confirm their conditional write before installing any local changes.
   var networkBase: File? = null
+  // Folder sync can prove ancestry via a second parent outside the primary byte stream.
+  var mergedBase: Boolean = false
   var trackDelivery = false
   var writer: String = ""
   var confirm: (VaultRevision, Boolean) -> Unit = { _, _ -> }
@@ -62,7 +64,7 @@ internal class VaultEngine(
     if (backup != null && current != null) file.cacheTo(backup,current)
     val cachedBase = networkBase
     val draft = if (common == null && cachedBase?.isFile == true && known != null &&
-      current != null && known.generation in current.head.lineage) {
+      current != null && (mergedBase || known.generation in current.head.lineage)) {
       java.io.RandomAccessFile(cachedBase,"r").use {
         val old = VaultFile(it.channel,it.channel,checkActive)
         val verified = old.revision()

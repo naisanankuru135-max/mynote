@@ -44,6 +44,7 @@ class NavigationUxTest {
     try {
       sync.status.value = com.mynote.app.data.VaultStatus()
       rule.setContent { MyNoteTheme { FileSyncDialog {} } }
+      rule.onNodeWithText("同期フォルダを選ぶ").performScrollTo().assertIsDisplayed()
       rule.onNodeWithText("同じWi-Fiで2台をつなぐ").performScrollTo().tapInDialog()
       rule.onNodeWithText("この端末を親にする").performScrollTo().assertIsDisplayed()
       rule.onNodeWithText("子として接続し、全冊を統合").performScrollTo().assertIsNotEnabled()
@@ -56,6 +57,9 @@ class NavigationUxTest {
       rule.runOnIdle {
         sync.status.value = com.mynote.app.data.VaultStatus(name = "sample.mynote",format = 1,failed = true,offerStream = true,message = "要確認")
       }
+      rule.onNodeWithText("フォルダ同期に移行").performScrollTo().tapInDialog()
+      rule.onNodeWithText("移行先を選ぶ").assertExists()
+      rule.onNodeWithText("キャンセル").performClick()
       rule.onNodeWithText("互換モードで再試行").performScrollTo().tapInDialog()
       rule.onNodeWithText("互換モードを使いますか？").assertExists()
       rule.onNodeWithText("キャンセル").performClick()
