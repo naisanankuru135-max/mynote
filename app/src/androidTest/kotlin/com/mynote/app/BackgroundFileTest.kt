@@ -32,12 +32,13 @@ class BackgroundFileTest {
       check(repo.notebooks.first().isEmpty())
       val meta = repo.createNotebook(if (create) "phone" else "tablet",NotebookMode.PAGED,PaperTemplate.GRID,0xff000000L)
       if (create) {
-        android.graphics.pdf.PdfDocument().use { pdf ->
+        val pdf = android.graphics.pdf.PdfDocument()
+        try {
           val page = pdf.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(210,297,1).create())
           page.canvas.drawText("MyNote",8f,30f,android.graphics.Paint())
           pdf.finishPage(page)
           repo.getPdfFile(meta.id).outputStream().use { pdf.writeTo(it) }
-        }
+        } finally { pdf.close() }
       }
     }
     val resolver = c.contentResolver
