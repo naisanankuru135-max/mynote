@@ -613,7 +613,8 @@ internal object SingleFileSync {
                 p.edit().remove("prepared").commit()
               }
             }
-            val initial = withVaultUri(c,uri,false,::guard) {
+            // Some providers materialize a new, empty document on the first non-truncating rw open.
+            val initial = withVaultUri(c,uri,create,::guard) {
               if (create) { vaultCheck(it.size() == 0L,"既存ファイルは初期化できません。「既存を開く」を選んでください"); null }
               else it.revision().anchor()
             }
@@ -626,8 +627,8 @@ internal object SingleFileSync {
               status.update { it.copy(message = "変更を照合中…") }
               // A stale prefix has to survive a fresh, separate read before we may append our pending work.
               val stale = initial != null && anchor != null && initial.end < anchor.end
-              val replay = stale && p.getString("rollback",null) == initial?.hash
-              if (stale && !replay) p.edit().putString("rollback",initial?.hash).commit()
+              val replay = stale && p.getString("rollback",null) == initial.hash
+              if (stale && !replay) p.edit().putString("rollback",initial.hash).commit()
               FileMailbox(repo,vault,archive(c),device(p),::guard).sync(anchor,create,replay) { prepared ->
                 vaultCheck(p.edit().putString("prepared",vaultJson.encodeToString(prepared)).commit(),
                   "端末の空き容量を確認してください")
