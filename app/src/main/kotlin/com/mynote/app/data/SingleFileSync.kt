@@ -18,6 +18,7 @@ internal data class VaultStatus(
   val busy: Boolean = false, val message: String = "端末内のみ", val last: Long = 0,
   val kind: String = "file", val invite: String = "", val diagnosis: String = "",
   val devices: Map<String,Long> = emptyMap(), val device: String = "", val saved: Long = 0,
+  val stream: Boolean = false, val offerStream: Boolean = false,
   val delivery: String = "", val refresh: String = "", val awaiting: Boolean = false,
   val retained: List<VaultVersion> = emptyList(),
   val failed: Boolean = false, val history: List<VaultVersion> = emptyList(),
@@ -26,8 +27,10 @@ internal data class VaultVersion(val anchor: VaultAnchor, val time: Long, val co
 
 internal suspend fun <T> withVaultUri(context: Context, uri: Uri, writable: Boolean,
   checkActive: () -> Unit = {}, body: suspend (VaultFile) -> T): T {
-  val fd = context.contentResolver.openFileDescriptor(uri, if (writable) "rw" else "r")
-    ?: throw IOException("開けません")
+  val fd = openSyncDocument(writable,checkActive) {
+    try { context.contentResolver.openFileDescriptor(uri, if (writable) "rw" else "r") }
+    catch (_: IllegalArgumentException) { throw DocumentModeProblem("保存先が通常の開き方に対応していません。互換モードをお試しください") }
+  }
   fd.use {
     // FileDescriptor constructors do not truncate the document. The provider owns the original fd.
     val input = android.os.ParcelFileDescriptor.AutoCloseInputStream(android.os.ParcelFileDescriptor.dup(fd.fileDescriptor))
@@ -41,7 +44,7 @@ internal suspend fun <T> withVaultUri(context: Context, uri: Uri, writable: Bool
           fd.close()
           return withVaultUri(context,uri,true,checkActive,body)
         }
-        throw VaultProblem("位置指定の読み書きができない保存先です。端末の変更は保持しています")
+        throw DocumentModeProblem("位置指定の読み書きができない保存先です。端末の変更は保持しています")
       }
       if (!writable) return body(VaultFile(reader,reader,checkActive))
       val output = android.os.ParcelFileDescriptor.AutoCloseOutputStream(android.os.ParcelFileDescriptor.dup(fd.fileDescriptor))
@@ -58,7 +61,7 @@ internal suspend fun <T> withVaultUri(context: Context, uri: Uri, writable: Bool
           }
         }
         val lock = try { writer.tryLock() } catch (_: IOException) {
-          throw VaultProblem("この保存先は書き込みロックに対応していません。端末内のファイルを選んでください")
+          throw DocumentModeProblem("この保存先は書き込みロックに対応していません。互換モードをお試しください")
         } ?: throw IOException("使用中")
         try { return body(VaultFile(reader,writer,checkActive)) }
         finally { lock.release() }
@@ -142,7 +145,7 @@ internal object SingleFileSync {
     watch = scope.launch {
       val p = prefs(c)
       val uri = p.getString("uri",null)?.let(Uri::parse) ?: return@launch
-      if (uri.scheme == "content") {
+      if (uri.scheme == "content" && !p.getBoolean("stream",false)) {
         val listener = object : android.database.ContentObserver(null) {
           override fun onChange(selfChange: Boolean) { requestRefresh(c) }
         }
@@ -159,6 +162,7 @@ internal object SingleFileSync {
         if (kind == "host" && !mutex.isLocked && editors.get() == 0) runCatching {
           if (wifiAddress(c) == null) stopHost() else listen(c,secret(c).loadApiKey())
         }
+        if (p.getBoolean("stream",false)) return@launch
         if (p.getBoolean("auto",true) && !mutex.isLocked && editors.get() == 0) {
           scope.launch { if (!run(c)) schedule(c,false) }
         }
@@ -307,7 +311,7 @@ internal object SingleFileSync {
 
   private fun observeInBackground(c: Context) {
     val p = prefs(c)
-    if (mode(p) != "file" || !p.contains("uri") || !p.getBoolean("auto",true)) return
+    if (mode(p) != "file" || !p.contains("uri") || !p.getBoolean("auto",true) || p.getBoolean("stream",false)) return
     runCatching {
       val scheduler = c.getSystemService(JobScheduler::class.java) ?: return
       val uri = Uri.parse(p.getString("uri",null) ?: return)
@@ -412,7 +416,7 @@ internal object SingleFileSync {
         return@launch
       }
       status.update { it.copy(kind = mode(p),name = p.getString("name",null) ?: "MyNote.mynote",
-        delivery = p.getString("delivery","").orEmpty(), awaiting = p.getBoolean("awaiting",false),
+        stream = p.getBoolean("stream",false), delivery = p.getString("delivery","").orEmpty(), awaiting = p.getBoolean("awaiting",false),
         last = p.getLong("last",0), wifi = p.getBoolean("wifi",false), automatic = auto,
         message = if (auto) "更新を確認待ち" else "手動同期") }
       if (auto) {
@@ -488,9 +492,9 @@ internal object SingleFileSync {
           c.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
           val p = prefs(c)
           if (p.contains("uri") && p.getString("uri","") != uri.toString()) throw VaultProblem("現在の同期を解除してから選んでください")
-          val name = c.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
+          val name = runCatching { c.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
-          } ?: "MyNote.mynote"
+          } }.getOrNull()?.takeIf { it.isNotBlank() } ?: "MyNote.mynote"
           p.edit().putString("uri",uri.toString()).putString("name",name).putBoolean("create",create).commit()
           status.update { it.copy(name = name,message = "同期を準備中",failed = false) }
           connected = true
@@ -507,9 +511,26 @@ internal object SingleFileSync {
       if (!run(c,true,history,restore) && status.value.automatic && !history && restore == null) schedule(c,false)
     }
   }
+  fun setStreamMode(context: Context, enabled: Boolean) {
+    val c = context.applicationContext
+    scope.launch {
+      val changed = mutex.withLock {
+        val p = prefs(c)
+        if (mode(p) != "file" || !p.contains("uri")) return@withLock false
+        if (!p.edit().putBoolean("stream",enabled).commit()) return@withLock false
+        status.update { it.copy(stream = enabled,offerStream = false) }
+        true
+      }
+      if (changed) {
+        if (enabled) c.getSystemService(JobScheduler::class.java)?.cancel(WATCH) else observeInBackground(c)
+        if (foreground) visible(c,true)
+        now(c)
+      }
+    }
+  }
   private fun fail(error: Throwable) {
     val message = when (error) {
-      is VaultProblem -> error.message.orEmpty()
+      is VaultProblem, is DocumentModeProblem -> error.message.orEmpty()
       is javax.net.ssl.SSLException -> "接続先の証明書を確認できません。安全のため送信を停止しました"
       is java.net.SocketException, is java.net.UnknownHostException, is java.net.SocketTimeoutException ->
         if (status.value.kind == "peer") "親端末でMyNoteを開き、同じWi-Fiと接続コードを確認してください" else "ネットワーク接続待ちです。端末の変更は保持しています"
@@ -519,7 +540,7 @@ internal object SingleFileSync {
       is OutOfMemoryError -> "メモリが足りません。ほかのアプリを閉じてください"
       else -> "同期未完了。空き容量・接続・保存先の読み書き対応を確認し再試行してください"
     }
-    status.update { it.copy(message = message,failed = true,busy = false) }
+    status.update { it.copy(message = message,failed = true,busy = false,offerStream = error is DocumentModeProblem) }
   }
 
   suspend fun run(c: Context, manual: Boolean = false, history: Boolean = false, restore: VaultAnchor? = null): Boolean =
@@ -550,7 +571,7 @@ internal object SingleFileSync {
         }
         try {
           guard()
-          status.update { it.copy(busy = true,failed = false,message = "同期ファイルを確認中…",history = emptyList()) }
+          status.update { it.copy(busy = true,failed = false,diagnosis = "",message = "同期ファイルを確認中…",history = emptyList()) }
           val repo = FileNotebookRepository.getInstance(c)
           val anchor = p.getString("anchor",null)?.let { vaultJson.decodeFromString<VaultAnchor>(it) }
           var create = p.getBoolean("create",false)
@@ -587,10 +608,16 @@ internal object SingleFileSync {
             return@withLock true
           }
           val before = repo.vaultEpoch
+          val streaming = kind == "file" && p.getBoolean("stream",false)
           val (receipt,tag) = if (kind != "file") {
             network(c,p,repo,kind,anchor,manual,::guard)
           } else {
             refresh(c,uri,p,manual)
+            val stream = if (!streaming) null else StreamVault(c.noBackupFilesDir,
+              { c.contentResolver.openInputStream(uri) ?: throw FileNotFoundException() },
+              { c.contentResolver.openOutputStream(uri,"w") ?: throw FileNotFoundException() },::guard,archive(c))
+            suspend fun <T> update(block: suspend (VaultFile) -> T): T =
+              if (stream == null) withVaultUri(c,uri,true,::guard,block) else stream.exchange(block)
             val ticket = p.getString("prepared",null)?.let { raw ->
               val old = vaultJson.decodeFromString<VaultAnchor>(raw)
               if (old.generation.isNotEmpty() || !archive(c).isFile) old else archive(c).revision69().anchor().also {
@@ -598,32 +625,34 @@ internal object SingleFileSync {
               }
             }
             if (ticket != null && archive(c).isFile) {
-              val resumed = withVaultUri(c,uri,true,::guard) { remote ->
+              val resumed = update { remote ->
                 RandomAccessFile(archive(c),"r").use {
                   remote.resumePrepared(VaultFile(it.channel,it.channel,::guard),ticket)
                 }
               }
               if (resumed) {
-                withVaultUri(c,uri,false,::guard) { vaultCheck(it.revision().anchor() == ticket) }
+                if (!streaming) withVaultUri(c,uri,false,::guard) { vaultCheck(it.revision().anchor() == ticket) }
                 create = false
                 p.edit().putBoolean("create",false).remove("prepared").commit()
               } else {
                 vaultCheck(!create,"別のファイルが見つかりました。同期を解除して保存先を確認してください")
-                withVaultUri(c,uri,false,::guard) { vaultCheck(it.revision().head.library == ticket.library) }
+                if (stream == null) withVaultUri(c,uri,false,::guard) { vaultCheck(it.revision().head.library == ticket.library) }
+                else stream.exchange { vaultCheck(it.revision().head.library == ticket.library) }
                 p.edit().remove("prepared").commit()
               }
             }
-            // Some providers materialize a new, empty document on the first non-truncating rw open.
-            val initial = withVaultUri(c,uri,create,::guard) {
-              if (create) { vaultCheck(it.size() == 0L,"既存ファイルは初期化できません。「既存を開く」を選んでください"); null }
-              else it.revision().anchor()
-            }
+            // Initialize a new document in a single non-truncating open. Closing a
+            // blank cloud document first can start an upload that blocks the next open.
+            val observed = if (create || streaming) null else withVaultUri(c,uri,false,::guard) { it.revision().anchor() }
             guard()
-            val receipt = if (!manual && ticket == null && initial != null && initial == anchor && before == lastEpoch) {
-              VaultReceipt(initial,0,0,0)
-            } else withVaultUri(c,uri,true,::guard) { vault ->
-              vaultCheck(if (initial == null) vault.size() == 0L else vault.revision().anchor() == initial,
-                "保存先が更新されました。再試行してください")
+            val receipt = if (!manual && ticket == null && observed != null && observed == anchor && before == lastEpoch) {
+              VaultReceipt(observed,0,0,0)
+            } else update { vault ->
+              val initial = if (create) {
+                vaultCheck(vault.size() == 0L,"既存ファイルは初期化できません。「既存を開く」を選んでください")
+                null
+              } else vault.revision().anchor()
+              vaultCheck(observed == null || observed == initial,"保存先が更新されました。再試行してください")
               status.update { it.copy(message = "変更を照合中…") }
               // A stale prefix has to survive a fresh, separate read before we may append our pending work.
               val stale = initial != null && anchor != null && initial.end < anchor.end
@@ -635,7 +664,7 @@ internal object SingleFileSync {
               }
             }
             // Reopen after close: some providers publish only when the last descriptor closes.
-            withVaultUri(c,uri,false) { vault ->
+            if (!streaming) withVaultUri(c,uri,false) { vault ->
               vaultCheck(vault.revision().anchor() == receipt.anchor,"保存先で更新を確認できません。再試行してください")
             }
             val head = archive(c).revision69().head
@@ -649,7 +678,7 @@ internal object SingleFileSync {
             p.edit().putBoolean("awaiting",awaiting).putString("delivery",delivery)
               .remove("rollback").remove("dirty").apply()
             runCatching { waitForPeer(c,p,awaiting) }
-            status.update { it.copy(delivery = delivery,awaiting = awaiting,
+            status.update { it.copy(stream = streaming,offerStream = false,delivery = delivery,awaiting = awaiting,
               retained = if (anchor == receipt.anchor) it.retained else retained(c)) }
             receipt to null
           }

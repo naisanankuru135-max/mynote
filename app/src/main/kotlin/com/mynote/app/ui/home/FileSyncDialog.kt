@@ -27,6 +27,7 @@ internal fun FileSyncDialog(close: () -> Unit) {
   val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
     if (it != null) SingleFileSync.link(context,it,false)
   }
+  var streamWarning by remember { mutableStateOf(false) }
   var disconnect by remember { mutableStateOf(false) }
   var restore by remember { mutableStateOf<VaultVersion?>(null) }
   fun date(ms: Long) = DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.SHORT).format(Date(ms))
@@ -38,6 +39,14 @@ internal fun FileSyncDialog(close: () -> Unit) {
       if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
       Text(state.message, color = if (state.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
       if (linked && state.kind == "file") {
+        if (state.stream) {
+          Text("互換モード・更新時はファイル全体を転送します。同時編集を避けてください。")
+          TextButton({ SingleFileSync.setStreamMode(context,false) },enabled = !state.busy) { Text("通常モードに戻す") }
+        } else if (state.offerStream) {
+          OutlinedButton({ streamWarning = true },Modifier.fillMaxWidth(),enabled = !state.busy) {
+            Text("互換モードで再試行")
+          }
+        }
         if (state.delivery.isNotBlank()) Text(state.delivery, style = MaterialTheme.typography.labelLarge,
           color = if (state.awaiting) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)
         if (state.refresh.isNotBlank()) Text(state.refresh,style = MaterialTheme.typography.bodySmall)
@@ -90,9 +99,14 @@ internal fun FileSyncDialog(close: () -> Unit) {
         }
       }
       Text("同じページの競合は「競合・」の別冊に残します。",style = MaterialTheme.typography.bodySmall)
-      if (state.kind == "file") Text("保存先には位置指定の読み書きとロックが必要です。失敗時は端末のノートを残して再試行します。",style = MaterialTheme.typography.bodySmall)
+      if (state.kind == "file" && !state.stream) Text("通常モードの保存先には位置指定の読み書きとロックが必要です。失敗時は端末のノートを残して再試行します。",style = MaterialTheme.typography.bodySmall)
     }
   },confirmButton = { TextButton(close) { Text("閉じる") } })
+  if (streamWarning) AlertDialog(onDismissRequest = { streamWarning = false },
+    title = { Text("互換モードを使いますか？") },
+    text = { Text("通常の追記ができない保存先向けです。読み込みと保存のたびにファイル全体を転送します。保存直前にも内容を確認しますが、同時更新や通信中断で同期先のデータが消える可能性があります。事前に別の場所にバックアップし、両端末で同時に編集しないでください。自動同期にも適用されます。") },
+    confirmButton = { TextButton({ streamWarning = false; SingleFileSync.setStreamMode(context,true) }) { Text("互換モードで再試行") } },
+    dismissButton = { TextButton({ streamWarning = false }) { Text("キャンセル") } })
   if (disconnect) AlertDialog(onDismissRequest = { disconnect = false },
     title = { Text("同期を解除しますか？") },
     text = { Text(if (state.kind == "host") "親端末の共有ファイルと履歴を削除し、接続コードを無効にします。端末のノートは残ります。先に子端末の同期を完了してください。" else "端末のノートと同期先のファイルは残ります。端末内の復元用コピーは削除されます。受信未確認の書き込みはこの端末で保護します。") },

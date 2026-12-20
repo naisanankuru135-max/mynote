@@ -54,8 +54,12 @@ class NavigationUxTest {
       rule.onNodeWithText("Wi-Fi接続時のみ").performScrollTo().assertIsDisplayed()
       rule.onNodeWithText("連携する").assertDoesNotExist()
       rule.runOnIdle {
-        sync.status.value = com.mynote.app.data.VaultStatus(name = "sample.mynote",failed = true,message = "要確認")
+        sync.status.value = com.mynote.app.data.VaultStatus(name = "sample.mynote",failed = true,offerStream = true,message = "要確認")
       }
+      rule.onNodeWithText("互換モードで再試行").performScrollTo().tapInDialog()
+      rule.onNodeWithText("互換モードを使いますか？").assertExists()
+      rule.onNodeWithText("キャンセル").performClick()
+      rule.runOnIdle { assertEquals(false,sync.status.value.stream) }
       rule.onNodeWithText("再試行").performScrollTo().assertIsDisplayed()
       rule.onNodeWithText("過去の版から復元").performScrollTo().assertIsDisplayed()
       rule.onNodeWithText("この端末の同期を解除").performScrollTo().tapInDialog()
