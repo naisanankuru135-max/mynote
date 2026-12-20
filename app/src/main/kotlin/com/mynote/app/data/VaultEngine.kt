@@ -38,6 +38,7 @@ internal class VaultEngine(
 
   // Network transports must confirm their conditional write before installing any local changes.
   var networkBase: File? = null
+  var trackDelivery = false
   var writer: String = ""
   var confirm: (VaultRevision, Boolean) -> Unit = { _, _ -> }
 
@@ -73,10 +74,12 @@ internal class VaultEngine(
         VaultPlanner(VaultFile(it.channel,it.channel,checkActive),shelf,current,common,checkActive).plan()
       }
     } else VaultPlanner(file,shelf,current,common,checkActive).plan()
-    val plan = if (writer.isEmpty() || !draft.upload) draft else draft.copy(
+    val tagged = if (writer.isEmpty() || !draft.upload) draft else draft.copy(
       next = draft.next.copy(generation = draft.next.generation + "~" + writer,
         lineage = if (networkBase == null || current == null) emptyList()
           else (listOf(current.head.generation) + current.head.lineage).take(256)))
+    val plan = if (trackDelivery && tagged.upload) tagged.copy(
+      next = FileMail.stamp(current?.head,tagged.next,writer)) else tagged
     checkActive()
     vaultCheck(repository.vaultEpoch == shelf.epoch,"編集中のため次回に同期します")
     file.unchanged(current)

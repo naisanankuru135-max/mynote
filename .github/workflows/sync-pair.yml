@@ -76,6 +76,27 @@ jobs:
           cat phone.log
           grep -E 'OK \(1 tests?\)' phone.log
           grep -E 'OK \(1 tests?\)' tablet.log
+      - name: Exchange file snapshots via Android jobs without launching activities
+        run: |
+          set -eo pipefail
+          for port in 5554 5556; do
+            adb -s emulator-$port shell pm clear com.mynote.app
+            adb -s emulator-$port shell run-as com.mynote.app mkdir -p cache
+          done
+          phase() {
+            adb -s emulator-$1 shell am instrument -w -e fileRole "$2" -e class com.mynote.app.BackgroundFileTest com.mynote.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$2.log"
+            grep -E 'OK \(1 tests?\)' "$2.log"
+          }
+          relay() {
+            adb -s emulator-$1 exec-out run-as com.mynote.app cat cache/outgoing | adb -s emulator-$2 shell -T 'run-as com.mynote.app sh -c "cat > cache/incoming"'
+          }
+          phase 5554 phoneWrite
+          relay 5554 5556
+          phase 5556 tabletRead
+          relay 5556 5554
+          phase 5554 phoneRead
+          relay 5554 5556
+          phase 5556 tabletAck
       - if: failure()
         run: |
           tail -n 30 emu*.log phone.log tablet.log || true

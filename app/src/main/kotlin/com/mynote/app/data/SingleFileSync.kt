@@ -18,9 +18,11 @@ internal data class VaultStatus(
   val busy: Boolean = false, val message: String = "端末内のみ", val last: Long = 0,
   val kind: String = "file", val invite: String = "", val diagnosis: String = "",
   val devices: Map<String,Long> = emptyMap(), val device: String = "", val saved: Long = 0,
+  val delivery: String = "", val refresh: String = "", val awaiting: Boolean = false,
+  val retained: List<VaultVersion> = emptyList(),
   val failed: Boolean = false, val history: List<VaultVersion> = emptyList(),
 )
-internal data class VaultVersion(val anchor: VaultAnchor, val time: Long, val count: Int)
+internal data class VaultVersion(val anchor: VaultAnchor, val time: Long, val count: Int, val retained: Boolean = false)
 
 internal suspend fun <T> withVaultUri(context: Context, uri: Uri, writable: Boolean,
   checkActive: () -> Unit = {}, body: suspend (VaultFile) -> T): T {
@@ -32,7 +34,15 @@ internal suspend fun <T> withVaultUri(context: Context, uri: Uri, writable: Bool
     input.use {
       val reader = input.channel
       try { reader.position(reader.size()) }
-      catch (_: IOException) { throw VaultProblem("この保存先は差分更新に非対応です。端末内の同期用ファイルを選んでください") }
+      catch (_: IOException) {
+        // Some cloud providers return a pipe for "r" but a seekable descriptor for "rw".
+        if (!writable) {
+          input.close()
+          fd.close()
+          return withVaultUri(context,uri,true,checkActive,body)
+        }
+        throw VaultProblem("位置指定の読み書きができない保存先です。端末の変更は保持しています")
+      }
       if (!writable) return body(VaultFile(reader,reader,checkActive))
       val output = android.os.ParcelFileDescriptor.AutoCloseOutputStream(android.os.ParcelFileDescriptor.dup(fd.fileDescriptor))
       output.use {
@@ -58,6 +68,8 @@ internal suspend fun <T> withVaultUri(context: Context, uri: Uri, writable: Bool
 }
 
 internal object SingleFileSync {
+  private const val WATCH = 6911
+  private const val RECEIPT = 6912
   private const val JOB = 6801
   private const val PERIOD = 6802
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -245,9 +257,10 @@ internal object SingleFileSync {
         val vault = VaultFile(f.channel)
         var r = vault.revision()
         vaultCheck(r.anchor() == anchor)
-        repeat(8) {
+        var inspected = 0
+        while (inspected++ < 32 && devices.size < 8) {
           val id = r.head.generation.substringAfter("~","旧バージョン").take(40)
-          if (!devices.containsKey(id)) devices[id] = r.head.time
+          if (!FileMail.ackOnly(r.head) && !devices.containsKey(id)) devices[id] = r.head.time
           if (r.head.previous == 0L) return@use
           r = vault.revision(r.head.previous)
         }
@@ -260,23 +273,131 @@ internal object SingleFileSync {
         else -> "読み書き・再オープン確認済み。外部転送は未確認"
       }) }
   }
+  private fun drive(uri: Uri) = uri.authority?.let {
+    it == "com.google.android.apps.docs.storage" || it.startsWith("com.google.android.apps.docs.storage.")
+  } == true
+
+  // A refresh hint is not proof that the provider made a network round trip.
+  private fun refresh(c: Context, uri: Uri, p: SharedPreferences, manual: Boolean) {
+    val now = System.currentTimeMillis()
+    val wait = p.getBoolean("awaiting",false)
+    val interval = if (wait || p.getBoolean("dirty",false)) 120000L else 900000L
+    if (!manual && !p.contains("rollback") && now - p.getLong("refreshAt",0) in 0 until interval) return
+    val signal = android.os.CancellationSignal()
+    val timer = scope.launch { delay(10000); signal.cancel() }
+    if (drive(uri)) {
+      val grant = c.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission && it.isWritePermission }
+      val flags = runCatching {
+        c.contentResolver.query(uri,arrayOf(android.provider.DocumentsContract.Document.COLUMN_FLAGS),null,null,null,signal)
+          ?.use { if (it.moveToFirst() && !it.isNull(0)) it.getInt(0) else null }
+      }.getOrNull()
+      val detail = when {
+        !grant -> "継続アクセスの権限なし。同じファイルを選び直してください"
+        flags == null -> "権限あり・書き込み対応を照合中"
+        flags and android.provider.DocumentsContract.Document.FLAG_SUPPORTS_WRITE == 0 -> "書き込み権限と共有設定を確認してください"
+        else -> "継続読み書き権限あり"
+      }
+      status.update { it.copy(diagnosis = "Google Drive・" + detail) }
+    }
+    val accepted = try { c.contentResolver.refresh(uri,null,signal) }
+      catch (_: Exception) { false } finally { timer.cancel() }
+    p.edit().putLong("refreshAt",now).apply()
+    status.update { it.copy(refresh = if (accepted) "更新要求を受理" else "更新要求は未対応または応答なし。開き直して確認") }
+  }
+
+  private fun observeInBackground(c: Context) {
+    val p = prefs(c)
+    if (mode(p) != "file" || !p.contains("uri") || !p.getBoolean("auto",true)) return
+    runCatching {
+      val scheduler = c.getSystemService(JobScheduler::class.java) ?: return
+      val uri = Uri.parse(p.getString("uri",null) ?: return)
+      val info = JobInfo.Builder(WATCH,ComponentName(c,VaultSyncService::class.java))
+        .addTriggerContentUri(JobInfo.TriggerContentUri(uri,0))
+        .setTriggerContentUpdateDelay(5000).setTriggerContentMaxDelay(30000).build()
+      scheduler.schedule(info)
+    }
+  }
+
+  fun rearm(c: Context,id: Int) {
+    if (id == RECEIPT) scope.launch {
+      delay(500)
+      val p = prefs(c)
+      if (p.contains("uri") && mode(p) == "file" && p.getBoolean("awaiting",false)) waitForPeer(c,p,true)
+    }
+    if (id == WATCH) scope.launch { delay(500); observeInBackground(c) }
+  }
+
+  private fun waitForPeer(c: Context, p: SharedPreferences, awaiting: Boolean) {
+    if (!awaiting || !p.getBoolean("auto",true)) {
+      p.edit().remove("checks").apply()
+      c.getSystemService(JobScheduler::class.java)?.cancel(RECEIPT)
+      return
+    }
+    val attempt = p.getInt("checks",0)
+    if (attempt >= 3) return
+    val scheduler = c.getSystemService(JobScheduler::class.java) ?: return
+    if (scheduler.getPendingJob(RECEIPT) != null) return
+    val job = JobInfo.Builder(RECEIPT,ComponentName(c,VaultSyncService::class.java))
+      .setPersisted(true).setMinimumLatency(listOf(60000L,180000L,480000L)[attempt])
+      .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build()
+    if (scheduler.schedule(job) == JobScheduler.RESULT_SUCCESS) p.edit().putInt("checks",attempt+1).apply()
+  }
+
+  private fun retained(c: Context): List<VaultVersion> = FileMailbox.protectedCopies(archive(c)).mapNotNull { f ->
+    runCatching {
+      val r = f.revision69()
+      VaultVersion(r.anchor(),r.head.time,r.head.books.size,true)
+    }.getOrNull()
+  }
+
+  fun listRetained(context: Context) {
+    val c = context.applicationContext
+    scope.launch { mutex.withLock { status.update { it.copy(retained = retained(c)) } } }
+  }
+
+  fun restoreRetained(context: Context, version: VaultVersion) {
+    val c = context.applicationContext
+    scope.launch {
+      mutex.withLock {
+        try {
+          val f = FileMailbox.protectedCopies(archive(c)).single { it.name == version.anchor.hash+".mynote" }
+          status.update { it.copy(busy = true) }
+          RandomAccessFile(f,"r").use {
+            val vault = VaultFile(it.channel)
+            val rev = vault.revision()
+            vaultCheck(version.retained && rev.anchor() == version.anchor)
+            val n = VaultEngine(FileNotebookRepository.getInstance(c),vault,{
+              vaultCheck(editors.get() == 0,"ノートを閉じてから復元してください")
+            }).restore(rev)
+            status.update { it.copy(message = "$n 冊を「復元・」として追加しました",failed = false) }
+          }
+          changed(c)
+        } catch (e: Exception) { fail(e) }
+        finally { status.update { it.copy(busy = false) } }
+      }
+    }
+  }
+
   private fun jobInfo(c: Context, periodic: Boolean): JobInfo {
     val info = JobInfo.Builder(if (periodic) PERIOD else JOB, ComponentName(c,VaultSyncService::class.java))
       .setPersisted(true).setBackoffCriteria(30_000,JobInfo.BACKOFF_POLICY_EXPONENTIAL)
     if (mode(prefs(c)) != "file" || prefs(c).getBoolean("wifi",false)) info.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-    if (periodic) info.setPeriodic(30*60_000L) else info.setMinimumLatency(15_000)
+    if (periodic) info.setPeriodic(if (mode(prefs(c)) == "file") 15*60_000L else 30*60_000L) else info.setMinimumLatency(15_000)
     return info.build()
   }
-  private fun schedule(c: Context, periodic: Boolean) {
+  internal fun schedule(c: Context, periodic: Boolean) {
     runCatching {
       val scheduler = c.getSystemService(JobScheduler::class.java) ?: return
-      if (scheduler.getPendingJob(if (periodic) PERIOD else JOB) == null)
-        scheduler.schedule(jobInfo(c,periodic))
+      val info = jobInfo(c,periodic)
+      val existing = scheduler.getPendingJob(info.id)
+      if (existing == null || periodic && existing.intervalMillis != info.intervalMillis)
+        scheduler.schedule(info)
+      if (periodic) observeInBackground(c)
     }
   }
   private fun cancel(c: Context) {
     pending?.cancel()
-    c.getSystemService(JobScheduler::class.java)?.let { it.cancel(JOB); it.cancel(PERIOD) }
+    c.getSystemService(JobScheduler::class.java)?.let { it.cancel(JOB); it.cancel(PERIOD); it.cancel(WATCH); it.cancel(RECEIPT) }
   }
 
   fun start(context: Context) {
@@ -285,11 +406,13 @@ internal object SingleFileSync {
       val p = prefs(c)
       connected = p.contains("uri")
       val auto = p.getBoolean("auto",true)
+      listRetained(c)
       if (!connected) {
         status.update { it.copy(automatic = auto,wifi = p.getBoolean("wifi",false)) }
         return@launch
       }
       status.update { it.copy(kind = mode(p),name = p.getString("name",null) ?: "MyNote.mynote",
+        delivery = p.getString("delivery","").orEmpty(), awaiting = p.getBoolean("awaiting",false),
         last = p.getLong("last",0), wifi = p.getBoolean("wifi",false), automatic = auto,
         message = if (auto) "更新を確認待ち" else "手動同期") }
       if (auto) {
@@ -307,12 +430,16 @@ internal object SingleFileSync {
     val c = context.applicationContext
     pending?.cancel()
     pending = scope.launch {
-      delay(1100)
       val p = prefs(c)
       if (!p.contains("uri")) return@launch
+      if (mode(p) == "file") {
+        p.edit().putBoolean("dirty",true).remove("checks").remove("delivery").apply()
+        status.update { it.copy(delivery = "") }
+      }
+      if (p.getBoolean("auto",true)) schedule(c,false)
+      delay(1100)
       status.update { if (it.busy || it.failed) it else it.copy(message = "未同期の変更があります") }
       if (!p.getBoolean("auto",true)) return@launch
-      schedule(c,false)
       if (editors.get() == 0) {
         delay(2400)
         scope.launch { if (!run(c)) schedule(c,false) }
@@ -331,9 +458,13 @@ internal object SingleFileSync {
   fun disconnect(context: Context) {
     val c = context.applicationContext
     scope.launch { mutex.withLock {
+      val p = prefs(c)
+      if (mode(p) == "file") {
+        try { FileMailbox.protect(archive(c),device(p)) }
+        catch (e: Exception) { fail(e); return@withLock }
+      }
       connected = false
       cancel(c)
-      val p = prefs(c)
       p.getString("uri",null)?.let { runCatching { c.contentResolver.releasePersistableUriPermission(Uri.parse(it),3) } }
       watch?.cancel()
       stopHost()
@@ -344,7 +475,7 @@ internal object SingleFileSync {
       lastEpoch = -1
       archive(c).delete()
       p.edit().clear().commit()
-      status.value = VaultStatus()
+      status.value = VaultStatus(retained = retained(c))
     } }
   }
   fun link(context: Context, uri: Uri, create: Boolean) {
@@ -432,10 +563,11 @@ internal object SingleFileSync {
                 status.update { it.copy(message = "$n 冊を「復元・」の名前で追加しました") }
               } else {
                 val versions = mutableListOf<VaultVersion>()
+                var inspected = 0
                 var rev = vault.recoverLatest()
-                while (versions.size < 8) {
+                while (versions.size < 8 && inspected++ < 128) {
                   vaultCheck(anchor == null || anchor.library == rev.head.library)
-                  versions += VaultVersion(rev.anchor(),rev.head.time,rev.head.books.size)
+                  if (!FileMail.ackOnly(rev.head)) versions += VaultVersion(rev.anchor(),rev.head.time,rev.head.books.size)
                   if (rev.head.previous == 0L) break
                   rev = vault.revision(rev.head.previous)
                 }
@@ -458,6 +590,7 @@ internal object SingleFileSync {
           val (receipt,tag) = if (kind != "file") {
             network(c,p,repo,kind,anchor,manual,::guard)
           } else {
+            refresh(c,uri,p,manual)
             val ticket = p.getString("prepared",null)?.let { raw ->
               val old = vaultJson.decodeFromString<VaultAnchor>(raw)
               if (old.generation.isNotEmpty() || !archive(c).isFile) old else archive(c).revision69().anchor().also {
@@ -491,7 +624,11 @@ internal object SingleFileSync {
               vaultCheck(if (initial == null) vault.size() == 0L else vault.revision().anchor() == initial,
                 "保存先が更新されました。再試行してください")
               status.update { it.copy(message = "変更を照合中…") }
-              VaultEngine(repo,vault,::guard).also { it.writer = device(p) }.sync(anchor,create,archive(c)) { prepared ->
+              // A stale prefix has to survive a fresh, separate read before we may append our pending work.
+              val stale = initial != null && anchor != null && initial.end < anchor.end
+              val replay = stale && p.getString("rollback",null) == initial?.hash
+              if (stale && !replay) p.edit().putString("rollback",initial?.hash).commit()
+              FileMailbox(repo,vault,archive(c),device(p),::guard).sync(anchor,create,replay) { prepared ->
                 vaultCheck(p.edit().putString("prepared",vaultJson.encodeToString(prepared)).commit(),
                   "端末の空き容量を確認してください")
               }
@@ -500,6 +637,19 @@ internal object SingleFileSync {
             withVaultUri(c,uri,false) { vault ->
               vaultCheck(vault.revision().anchor() == receipt.anchor,"保存先で更新を確認できません。再試行してください")
             }
+            val head = archive(c).revision69().head
+            val readers = FileMail.readers(head,device(p))
+            val awaiting = readers?.isEmpty() == true
+            val delivery = when {
+              readers == null -> "この端末からの送信記録はまだありません"
+              awaiting -> "端末内に保持中・別端末の受信確認待ち"
+              else -> "この端末の最終書き込みを受信済み　" + readers.joinToString()
+            }
+            p.edit().putBoolean("awaiting",awaiting).putString("delivery",delivery)
+              .remove("rollback").remove("dirty").apply()
+            runCatching { waitForPeer(c,p,awaiting) }
+            status.update { it.copy(delivery = delivery,awaiting = awaiting,
+              retained = if (anchor == receipt.anchor) it.retained else retained(c)) }
             receipt to null
           }
           lastEpoch = before
@@ -507,6 +657,8 @@ internal object SingleFileSync {
           p.edit().remove("prepared").putBoolean("create",false).putString("tag",tag).putLong("last",now)
             .putString("anchor",vaultJson.encodeToString(receipt.anchor)).commit()
           if (anchor != receipt.anchor || status.value.diagnosis.isBlank()) record(c,p,receipt.anchor)
+          if (kind == "file" && drive(uri)) status.update { it.copy(diagnosis =
+            "Google Drive・再読み込み成功。サーバーへの転送完了は未確認") }
           val notice = when {
             receipt.conflicts > 0 -> "競合 ${receipt.conflicts} 冊を別のノートとして保持しました"
             kind == "host" -> "親端末の共有ファイルを確認しました"
@@ -532,6 +684,7 @@ class VaultSyncService : JobService() {
       val success = SingleFileSync.run(applicationContext)
       tasks.remove(params.jobId)
       jobFinished(params,!success)
+      SingleFileSync.rearm(applicationContext,params.jobId)
     }
     return true
   }
