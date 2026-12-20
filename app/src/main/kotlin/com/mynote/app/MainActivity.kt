@@ -74,6 +74,16 @@ class MainActivity : FragmentActivity() {
 
   private val incomingActionFlow = MutableStateFlow<IncomingAppAction?>(null)
 
+  override fun onStart() {
+    super.onStart()
+    com.mynote.app.data.SingleFileSync.visible(applicationContext,true)
+  }
+
+  override fun onStop() {
+    com.mynote.app.data.SingleFileSync.visible(applicationContext,false)
+    super.onStop()
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     // FragmentActivity restores fragments and saved navigation state inside super.onCreate.
     installCrashLogger(applicationContext)

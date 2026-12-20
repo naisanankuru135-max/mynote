@@ -574,7 +574,7 @@ fun NotebookListScreen(
           if (!library && syncStatus.name.isNotBlank()) {
             IconButton({ showFileSync = true }) {
               if (syncStatus.busy) CircularProgressIndicator(Modifier.size(20.dp))
-              else Icon(if (syncStatus.failed) Icons.Default.Warning else Icons.Default.Description, "1ファイル同期　" + syncStatus.message,
+              else Icon(if (syncStatus.failed) Icons.Default.Warning else Icons.Default.Description, "端末間の同期　" + syncStatus.message,
                 tint = if (syncStatus.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
             }
           }
@@ -615,7 +615,7 @@ fun NotebookListScreen(
               }
               androidx.compose.material3.HorizontalDivider()
               action("設定", Icons.Default.Settings) { showSettingsDialog = true }
-              action("1ファイル同期", Icons.Default.CloudSync) { showFileSync = true }
+              action("端末間の同期", Icons.Default.CloudSync) { showFileSync = true }
               action("バックアップと復元", Icons.Default.FolderZip) { showBackupSheet = true }
               androidx.compose.material3.HorizontalDivider()
               action("まとめノートを作る", Icons.AutoMirrored.Filled.LibraryBooks) { showBundleBuilder = true }
@@ -3468,7 +3468,7 @@ private fun AppSettingsDialog(
         modifier = Modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        OutlinedButton(onFileSync,Modifier.fillMaxWidth()) { Text("1ファイル同期") }
+        OutlinedButton(onFileSync,Modifier.fillMaxWidth()) { Text("端末間の同期") }
         TextButton(onClick = onArrange) { Text("ホームの表示・フォルダの順序") }
         OptionSection("ペンと指の操作", "描画・図形補正・レーザー") {
           Text("ペン使用時の指の動作")

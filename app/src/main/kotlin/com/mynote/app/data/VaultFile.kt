@@ -22,6 +22,10 @@ internal fun safeVaultName(name: String) = name.isNotBlank() && name != "." && n
   val generation: String = UUID.randomUUID().toString(),
   val time: Long = System.currentTimeMillis(),
   val previous: Long = 0,
+  // Network stores retain compact ancestry proofs even when old block offsets are reclaimed.
+  @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+  @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+  val lineage: List<String> = emptyList(),
   val books: Map<String, Map<String, VaultBlock>> = emptyMap(),
   val folders: List<NotebookFolder> = emptyList(),
   val deleted: SyncTombstones = SyncTombstones(),
@@ -94,6 +98,23 @@ internal class VaultFile(
       end = start + magic.size - 1
     }
     throw VaultProblem("復元できる世代がありません")
+  }
+
+  fun stream(block: VaultBlock) = object : InputStream() {
+    private var pos = 0L
+    override fun read(): Int {
+      val b = ByteArray(1)
+      return if (read(b,0,1) < 0) -1 else b[0].toInt() and 255
+    }
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+      checkActive()
+      if (len == 0) return 0
+      if (pos >= block.size) return -1
+      val n = this@VaultFile.read.read(ByteBuffer.wrap(b,off,minOf(len.toLong(),block.size-pos).toInt()), block.offset+pos)
+      vaultCheck(n > 0)
+      pos += n
+      return n
+    }
   }
 
   fun copy(block: VaultBlock, out: OutputStream) {

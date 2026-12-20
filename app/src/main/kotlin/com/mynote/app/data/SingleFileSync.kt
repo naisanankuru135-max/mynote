@@ -16,6 +16,8 @@ import kotlinx.serialization.encodeToString
 internal data class VaultStatus(
   val name: String = "", val automatic: Boolean = true, val wifi: Boolean = false,
   val busy: Boolean = false, val message: String = "端末内のみ", val last: Long = 0,
+  val kind: String = "file", val invite: String = "", val diagnosis: String = "",
+  val devices: Map<String,Long> = emptyMap(), val device: String = "", val saved: Long = 0,
   val failed: Boolean = false, val history: List<VaultVersion> = emptyList(),
 )
 internal data class VaultVersion(val anchor: VaultAnchor, val time: Long, val count: Int)
@@ -66,10 +68,202 @@ internal object SingleFileSync {
   @Volatile private var pending: Job? = null
   private fun archive(c: Context) = File(c.noBackupFilesDir,"offline-vault.mynote")
   private fun prefs(c: Context) = c.getSharedPreferences("one_file_v1",0)
+  @Volatile private var foreground = false
+  @Volatile private var host: WifiHost? = null
+  private var watch: Job? = null
+  private var observer: android.database.ContentObserver? = null
+  private var lastEpoch = -1L
+  private val cleanup = java.util.concurrent.atomic.AtomicBoolean()
+  private fun cleanupOnce(c: Context) {
+    if (!cleanup.compareAndSet(false,true)) return
+    c.noBackupFilesDir.listFiles()?.filter {
+      (it.name.startsWith("peer-") && it.name.endsWith(".incoming")) ||
+        (it.name.startsWith("remote-") && (it.name.endsWith(".tmp") || it.name.endsWith(".tmp.pack")))
+    }?.forEach { it.delete() }
+  }
+  private fun secret(c: Context) = SecretStorage(File(c.noBackupFilesDir,"vault-login.bin"),"mynote_remote_v69")
+  private fun shared(c: Context) = File(c.noBackupFilesDir,"host-vault.mynote")
+  private fun mode(p: SharedPreferences) = p.getString("uri","").orEmpty().removePrefix("mynote:")
+    .takeIf { it in listOf("host","peer","dav") } ?: "file"
+  private fun device(p: SharedPreferences): String = p.getString("device",null) ?: run {
+    val id = android.os.Build.MODEL.take(22).replace(Regex("[^\\p{L}0-9 -]"),"") + " #" + randomSecret().take(6)
+    p.edit().putString("device",id).commit()
+    id
+  }
+  private fun wifiAddress(c: Context): String? {
+    val cm = c.getSystemService(ConnectivityManager::class.java) ?: return null
+    val n = cm.activeNetwork ?: return null
+    if (cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) return null
+    return cm.getLinkProperties(n)?.linkAddresses?.map { it.address }
+      ?.firstOrNull { it is java.net.Inet4Address && it.isSiteLocalAddress }?.hostAddress
+  }
+  private fun requestRefresh(c: Context) {
+    if (!foreground || !status.value.automatic || editors.get() > 0 || status.value.busy) return
+    scope.launch { delay(450); if (foreground && !mutex.isLocked && !run(c)) schedule(c,false) }
+  }
+  @Synchronized private fun stopHost() {
+    host?.close()
+    host = null
+    status.update { it.copy(invite = "") }
+  }
+  @Synchronized private fun listen(c: Context, token: String) {
+    if (!foreground) return
+    cleanupOnce(c)
+    val ip = wifiAddress(c) ?: throw VaultProblem("同じWi-Fiに接続してください。端末内の変更は保存されています")
+    if (host?.pair?.address == ip) return
+    stopHost()
+    val pair = WifiHost.invite(ip,token)
+    val server = WifiHost(HostVault(shared(c)) { requestRefresh(c) },pair) {
+      foreground && host?.pair == pair && wifiAddress(c) == ip
+    }
+    host = server
+    try { server.start() } catch (e: Exception) { stopHost(); throw e }
+    status.update { it.copy(invite = pair.code()) }
+  }
+  @Synchronized fun visible(context: Context, active: Boolean) {
+    val c = context.applicationContext
+    foreground = active
+    watch?.cancel()
+    observer?.let { runCatching { c.contentResolver.unregisterContentObserver(it) } }
+    observer = null
+    if (!active) { stopHost(); return }
+    watch = scope.launch {
+      val p = prefs(c)
+      val uri = p.getString("uri",null)?.let(Uri::parse) ?: return@launch
+      if (uri.scheme == "content") {
+        val listener = object : android.database.ContentObserver(null) {
+          override fun onChange(selfChange: Boolean) { requestRefresh(c) }
+        }
+        synchronized(this@SingleFileSync) {
+          if (foreground && isActive) runCatching {
+            c.contentResolver.registerContentObserver(uri,false,listener)
+            observer = listener
+          }
+        }
+      }
+      delay(1000)
+      while (isActive && foreground && p.contains("uri")) {
+        val kind = mode(p)
+        if (kind == "host" && !mutex.isLocked && editors.get() == 0) runCatching {
+          if (wifiAddress(c) == null) stopHost() else listen(c,secret(c).loadApiKey())
+        }
+        if (p.getBoolean("auto",true) && !mutex.isLocked && editors.get() == 0) {
+          scope.launch { if (!run(c)) schedule(c,false) }
+        }
+        delay(if (status.value.failed || kind == "dav") 30000 else 12000)
+      }
+    }
+  }
+
+  fun updateAddress(context: Context, code: String) {
+    val c = context.applicationContext
+    scope.launch {
+      mutex.withLock {
+        if (mode(prefs(c)) != "peer") return@launch
+        try {
+          val prev = WifiPair.parse(secret(c).loadApiKey())
+          val next = WifiPair.parse(code)
+          vaultCheck(prev.copy(address = next.address) == next,"別の親端末のコードです。現在の設定は維持しました")
+          vaultCheck(wifiAddress(c) != null,"同じWi-Fiに接続してください")
+          WifiVault(next).head()
+          secret(c).saveApiKey(next.code())
+        } catch (e: Exception) { fail(e); return@launch }
+      }
+      now(c)
+    }
+  }
+
+  fun connect(context: Context, kind: String, address: String = "", user: String = "", password: String = "") {
+    val c = context.applicationContext
+    scope.launch {
+      val ok = mutex.withLock {
+        val p = prefs(c)
+        if (p.contains("uri")) return@withLock false
+        try {
+          status.update { it.copy(busy = true,failed = false,message = "同期先の対応状況を確認中…") }
+          val value = when(kind) {
+            "host" -> {
+              vaultCheck(!shared(c).exists(),"以前の共有ファイルが残っています。誤った結合を防ぐため開始できません")
+              randomSecret()
+            }
+            "peer" -> WifiPair.parse(address).code()
+            "dav" -> {
+              val dav = DavVault(address,user,password)
+              if (p.getBoolean("wifi",false)) vaultCheck(wifiAddress(c) != null,"Wi-Fiに接続してください")
+              dav.diagnose()
+              password
+            }
+            else -> throw VaultProblem("同期先を確認してください")
+          }
+          if (kind != "dav") vaultCheck(wifiAddress(c) != null,"同じWi-Fiに接続してください")
+          val name = when(kind) {
+            "dav" -> "WebDAV · " + java.net.URL(address.trim()).host
+            "host" -> "Wi-Fi · 親端末"
+            else -> "Wi-Fi · 子端末"
+          }
+          secret(c).saveApiKey(value)
+          val config = p.edit().putString("uri","mynote:"+kind).putString("name",name)
+          if (kind == "dav") config.putString("url",address.trim()).putString("user",user.trim())
+          vaultCheck(config.commit())
+          connected = true
+          lastEpoch = -1
+          status.update { it.copy(name = name,kind = kind,busy = false) }
+          if (foreground) visible(c,true)
+          if (p.getBoolean("auto",true)) schedule(c,true)
+          true
+        } catch (e: Exception) { fail(e); false }
+      }
+      if (ok && !run(c,true) && status.value.automatic) schedule(c,false)
+    }
+  }
+
+  private suspend fun network(c: Context, p: SharedPreferences, repo: FileNotebookRepository, kind: String,
+    anchor: VaultAnchor?, manual: Boolean, guard: () -> Unit): Pair<VaultReceipt,String?> {
+    cleanupOnce(c)
+    val login = secret(c).loadApiKey()
+    vaultCheck(login.isNotBlank(),"接続情報を取得できません。解除して接続し直してください")
+    val store = when(kind) {
+      "dav" -> DavVault(p.getString("url","").orEmpty(),p.getString("user","").orEmpty(),login,guard)
+      "host" -> {
+        listen(c,login)
+        HostVault(shared(c))
+      }
+      else -> WifiVault(WifiPair.parse(login),guard)
+    }
+    val tag = p.getString("tag",null)
+    if (!manual && tag != null && anchor != null && lastEpoch == repo.vaultEpoch && store.head() == tag)
+      return VaultReceipt(anchor,0,0,0) to tag
+    val result = RemoteVault(store,archive(c),guard).exchange(repo,anchor,device(p),kind != "peer",tag)
+    if (result.reclaimed > 0) p.edit().putLong("saved",result.reclaimed).apply()
+    return result.receipt to result.tag
+  }
+
+  private fun record(c: Context,p: SharedPreferences, anchor: VaultAnchor) {
+    val devices = linkedMapOf<String,Long>()
+    runCatching {
+      RandomAccessFile(archive(c),"r").use { f ->
+        val vault = VaultFile(f.channel)
+        var r = vault.revision()
+        vaultCheck(r.anchor() == anchor)
+        repeat(8) {
+          val id = r.head.generation.substringAfter("~","旧バージョン").take(40)
+          if (!devices.containsKey(id)) devices[id] = r.head.time
+          if (r.head.previous == 0L) return@use
+          r = vault.revision(r.head.previous)
+        }
+      }
+    }
+    status.update { it.copy(devices = devices,device = device(p),saved = p.getLong("saved",0),
+      diagnosis = when(mode(p)) {
+        "dav" -> "WebDAVの条件付き更新と版の照合に対応"
+        "peer","host" -> "暗号化したWi-Fi接続・版の照合に対応"
+        else -> "読み書き・再オープン確認済み。外部転送は未確認"
+      }) }
+  }
   private fun jobInfo(c: Context, periodic: Boolean): JobInfo {
     val info = JobInfo.Builder(if (periodic) PERIOD else JOB, ComponentName(c,VaultSyncService::class.java))
       .setPersisted(true).setBackoffCriteria(30_000,JobInfo.BACKOFF_POLICY_EXPONENTIAL)
-    if (prefs(c).getBoolean("wifi",false)) info.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+    if (mode(prefs(c)) != "file" || prefs(c).getBoolean("wifi",false)) info.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
     if (periodic) info.setPeriodic(30*60_000L) else info.setMinimumLatency(15_000)
     return info.build()
   }
@@ -95,7 +289,7 @@ internal object SingleFileSync {
         status.update { it.copy(automatic = auto,wifi = p.getBoolean("wifi",false)) }
         return@launch
       }
-      status.update { it.copy(name = p.getString("name",null) ?: "MyNote.mynote",
+      status.update { it.copy(kind = mode(p),name = p.getString("name",null) ?: "MyNote.mynote",
         last = p.getLong("last",0), wifi = p.getBoolean("wifi",false), automatic = auto,
         message = if (auto) "更新を確認待ち" else "手動同期") }
       if (auto) {
@@ -141,6 +335,13 @@ internal object SingleFileSync {
       cancel(c)
       val p = prefs(c)
       p.getString("uri",null)?.let { runCatching { c.contentResolver.releasePersistableUriPermission(Uri.parse(it),3) } }
+      watch?.cancel()
+      stopHost()
+      observer?.let { runCatching { c.contentResolver.unregisterContentObserver(it) } }
+      observer = null
+      if (mode(p) == "host") synchronized(shared(c).absolutePath.intern()) { shared(c).delete() }
+      secret(c).saveApiKey("")
+      lastEpoch = -1
       archive(c).delete()
       p.edit().clear().commit()
       status.value = VaultStatus()
@@ -152,6 +353,7 @@ internal object SingleFileSync {
       mutex.withLock {
         try {
           vaultCheck(uri.scheme == "content","ファイル選択画面から選んでください")
+          vaultCheck(!prefs(c).contains("uri"),"現在の同期を解除してから選んでください")
           c.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
           val p = prefs(c)
           if (p.contains("uri") && p.getString("uri","") != uri.toString()) throw VaultProblem("現在の同期を解除してから選んでください")
@@ -161,6 +363,7 @@ internal object SingleFileSync {
           p.edit().putString("uri",uri.toString()).putString("name",name).putBoolean("create",create).commit()
           status.update { it.copy(name = name,message = "同期を準備中",failed = false) }
           connected = true
+          if (foreground) visible(c,true)
           if (p.getBoolean("auto",true)) schedule(c,true)
         } catch (error: Exception) { fail(error); return@launch }
       }
@@ -176,6 +379,9 @@ internal object SingleFileSync {
   private fun fail(error: Throwable) {
     val message = when (error) {
       is VaultProblem -> error.message.orEmpty()
+      is javax.net.ssl.SSLException -> "接続先の証明書を確認できません。安全のため送信を停止しました"
+      is java.net.SocketException, is java.net.UnknownHostException, is java.net.SocketTimeoutException ->
+        if (status.value.kind == "peer") "親端末でMyNoteを開き、同じWi-Fiと接続コードを確認してください" else "ネットワーク接続待ちです。端末の変更は保持しています"
       is SecurityException -> "読み書きの許可がありません。解除してから同じファイルを選び直してください"
       is FileNotFoundException -> "ファイルを開けません。保存先と接続を確認してください"
       is kotlinx.serialization.SerializationException -> "対応していない形式です。ファイルを確認してください"
@@ -197,7 +403,8 @@ internal object SingleFileSync {
           return@withLock false
         }
         connected = true
-        val wifi = p.getBoolean("wifi",false)
+        val kind = mode(p)
+        val wifi = p.getBoolean("wifi",false) || kind == "host" || kind == "peer"
         val job = currentCoroutineContext()
         var nextNetworkCheck = 0L
         fun guard() {
@@ -242,50 +449,69 @@ internal object SingleFileSync {
                 val net = c.getSystemService(ConnectivityManager::class.java)
                 vaultCheck(net?.getNetworkCapabilities(net.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true,"Wi-Fi接続待ちです")
               }
+              vaultCheck(kind == "file","まだ復元用の版がありません。同期後にもう一度お試しください")
               withVaultUri(c,uri,false,::guard) { recover(it) }
             }
             return@withLock true
           }
-          val ticket = p.getString("prepared",null)?.let { vaultJson.decodeFromString<VaultAnchor>(it) }
-          if (ticket != null && archive(c).isFile) {
-            val resumed = withVaultUri(c,uri,true,::guard) { remote ->
-              RandomAccessFile(archive(c),"r").use {
-                remote.resumePrepared(VaultFile(it.channel,it.channel,::guard),ticket)
+          val before = repo.vaultEpoch
+          val (receipt,tag) = if (kind != "file") {
+            network(c,p,repo,kind,anchor,manual,::guard)
+          } else {
+            val ticket = p.getString("prepared",null)?.let { raw ->
+              val old = vaultJson.decodeFromString<VaultAnchor>(raw)
+              if (old.generation.isNotEmpty() || !archive(c).isFile) old else archive(c).revision69().anchor().also {
+                vaultCheck(it.hash == old.hash && it.library == old.library && it.end == old.end)
               }
             }
-            if (resumed) {
-              withVaultUri(c,uri,false,::guard) { vaultCheck(it.revision().anchor() == ticket) }
-              create = false
-              p.edit().putBoolean("create",false).remove("prepared").commit()
-            } else {
-              vaultCheck(!create,"別のファイルが見つかりました。同期を解除して保存先を確認してください")
-              withVaultUri(c,uri,false,::guard) { vaultCheck(it.revision().head.library == ticket.library) }
-              p.edit().remove("prepared").commit()
+            if (ticket != null && archive(c).isFile) {
+              val resumed = withVaultUri(c,uri,true,::guard) { remote ->
+                RandomAccessFile(archive(c),"r").use {
+                  remote.resumePrepared(VaultFile(it.channel,it.channel,::guard),ticket)
+                }
+              }
+              if (resumed) {
+                withVaultUri(c,uri,false,::guard) { vaultCheck(it.revision().anchor() == ticket) }
+                create = false
+                p.edit().putBoolean("create",false).remove("prepared").commit()
+              } else {
+                vaultCheck(!create,"別のファイルが見つかりました。同期を解除して保存先を確認してください")
+                withVaultUri(c,uri,false,::guard) { vaultCheck(it.revision().head.library == ticket.library) }
+                p.edit().remove("prepared").commit()
+              }
             }
-          }
-          val initial = withVaultUri(c,uri,false,::guard) {
-            if (create) { vaultCheck(it.size() == 0L,"既存ファイルは初期化できません。「既存を開く」を選んでください"); null }
-            else it.revision().anchor()
-          }
-          guard()
-          val receipt = withVaultUri(c,uri,true,::guard) { vault ->
-            vaultCheck(if (initial == null) vault.size() == 0L else vault.revision().anchor() == initial,
-              "保存先が更新されました。再試行してください")
-            status.update { it.copy(message = "変更を照合中…") }
-            VaultEngine(repo,vault,::guard).sync(anchor,create,archive(c)) { prepared ->
-              vaultCheck(p.edit().putString("prepared",vaultJson.encodeToString(prepared)).commit(),
-                "端末の空き容量を確認してください")
+            val initial = withVaultUri(c,uri,false,::guard) {
+              if (create) { vaultCheck(it.size() == 0L,"既存ファイルは初期化できません。「既存を開く」を選んでください"); null }
+              else it.revision().anchor()
             }
+            guard()
+            val receipt = if (!manual && ticket == null && initial != null && initial == anchor && before == lastEpoch) {
+              VaultReceipt(initial,0,0,0)
+            } else withVaultUri(c,uri,true,::guard) { vault ->
+              vaultCheck(if (initial == null) vault.size() == 0L else vault.revision().anchor() == initial,
+                "保存先が更新されました。再試行してください")
+              status.update { it.copy(message = "変更を照合中…") }
+              VaultEngine(repo,vault,::guard).also { it.writer = device(p) }.sync(anchor,create,archive(c)) { prepared ->
+                vaultCheck(p.edit().putString("prepared",vaultJson.encodeToString(prepared)).commit(),
+                  "端末の空き容量を確認してください")
+              }
+            }
+            // Reopen after close: some providers publish only when the last descriptor closes.
+            withVaultUri(c,uri,false) { vault ->
+              vaultCheck(vault.revision().anchor() == receipt.anchor,"保存先で更新を確認できません。再試行してください")
+            }
+            receipt to null
           }
-          // Reopen after close: some providers publish only when the last descriptor closes.
-          withVaultUri(c,uri,false) { vault ->
-            vaultCheck(vault.revision().anchor() == receipt.anchor,"保存先で更新を確認できません。再試行してください")
-          }
+          lastEpoch = before
           val now = System.currentTimeMillis()
-          p.edit().remove("prepared").putBoolean("create",false).putLong("last",now)
+          p.edit().remove("prepared").putBoolean("create",false).putString("tag",tag).putLong("last",now)
             .putString("anchor",vaultJson.encodeToString(receipt.anchor)).commit()
+          if (anchor != receipt.anchor || status.value.diagnosis.isBlank()) record(c,p,receipt.anchor)
           val notice = when {
             receipt.conflicts > 0 -> "競合 ${receipt.conflicts} 冊を別のノートとして保持しました"
+            kind == "host" -> "親端末の共有ファイルを確認しました"
+            kind == "peer" -> "親端末の共有ファイルと照合しました"
+            kind == "dav" -> "WebDAV上の版と照合しました"
             receipt.sent == 0L && receipt.received == 0 -> "ファイルに変更はありません"
             else -> "ファイル更新済み　取込 ${receipt.received} 冊・追記 " + android.text.format.Formatter.formatShortFileSize(c,receipt.sent)
           }

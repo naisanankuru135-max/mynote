@@ -7,8 +7,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 
-@Serializable internal data class VaultAnchor(val library: String, val end: Long, val hash: String)
-internal fun VaultRevision.anchor() = VaultAnchor(head.library,end,hash)
+@Serializable internal data class VaultAnchor(val library: String, val end: Long, val hash: String, val generation: String = "")
+internal fun VaultRevision.anchor() = VaultAnchor(head.library,end,hash,head.generation)
 internal data class VaultReceipt(val anchor: VaultAnchor, val sent: Long, val received: Int, val conflicts: Int)
 
 internal class VaultEngine(
@@ -21,10 +21,25 @@ internal class VaultEngine(
   private fun ancestor(head: VaultRevision, known: VaultAnchor?): VaultRevision? {
     if (known == null) return null
     vaultCheck(head.head.library == known.library,"別の同期ファイルに置き換わっています。選び直してください")
-    if (head.end < known.end) return null
-    val previous = if (head.end == known.end) head else try { file.revision(known.end) } catch (_: VaultProblem) { null }
-    return previous?.takeIf { it.anchor() == known }
+    if (head.end >= known.end) {
+      val old = if (head.end == known.end) head else try { file.revision(known.end) } catch (_: VaultProblem) { null }
+      if (old?.hash == known.hash) return old
+    }
+    // Compaction changes offsets and hashes but keeps generation IDs.
+    if (known.generation.isEmpty()) return null
+    var cursor = head
+    repeat(16) {
+      if (cursor.head.generation == known.generation) return cursor
+      if (cursor.head.previous == 0L) return null
+      cursor = file.revision(cursor.head.previous)
+    }
+    return null
   }
+
+  // Network transports must confirm their conditional write before installing any local changes.
+  var networkBase: File? = null
+  var writer: String = ""
+  var confirm: (VaultRevision, Boolean) -> Unit = { _, _ -> }
 
   suspend fun sync(known: VaultAnchor?, create: Boolean = false, backup: File? = null, onPrepared: (VaultAnchor) -> Unit = {}): VaultReceipt = withContext(Dispatchers.IO) {
     checkActive()
@@ -36,7 +51,7 @@ internal class VaultEngine(
       java.io.RandomAccessFile(backup,"r").use { saved ->
         val old = VaultFile(saved.channel)
         val stale = try {
-          old.revision(known.end).anchor() == known && old.revision(current.end).anchor() == current.anchor()
+          old.revision(known.end).hash == known.hash && old.revision(current.end).anchor() == current.anchor()
         } catch (_: VaultProblem) { false }
         vaultCheck(!stale,"保存先が古い版を表示中です。端末の版を保持して転送完了を待ちます")
       }
@@ -44,11 +59,24 @@ internal class VaultEngine(
     val common = current?.let { ancestor(it,known) }
     val shelf = repository.vaultShelf()
     if (backup != null && current != null) file.cacheTo(backup,current)
-    val plan = if (backup != null && current != null) {
+    val cachedBase = networkBase
+    val draft = if (common == null && cachedBase?.isFile == true && known != null &&
+      current != null && known.generation in current.head.lineage) {
+      java.io.RandomAccessFile(cachedBase,"r").use {
+        val old = VaultFile(it.channel,it.channel,checkActive)
+        val verified = old.revision()
+        vaultCheck(verified.anchor() == known)
+        VaultPlanner(file,shelf,current,verified,checkActive,old).plan()
+      }
+    } else if (backup != null && current != null) {
       java.io.RandomAccessFile(backup,"r").use {
         VaultPlanner(VaultFile(it.channel,it.channel,checkActive),shelf,current,common,checkActive).plan()
       }
     } else VaultPlanner(file,shelf,current,common,checkActive).plan()
+    val plan = if (writer.isEmpty() || !draft.upload) draft else draft.copy(
+      next = draft.next.copy(generation = draft.next.generation + "~" + writer,
+        lineage = if (networkBase == null || current == null) emptyList()
+          else (listOf(current.head.generation) + current.head.lineage).take(256)))
     checkActive()
     vaultCheck(repository.vaultEpoch == shelf.epoch,"編集中のため次回に同期します")
     file.unchanged(current)
@@ -75,6 +103,9 @@ internal class VaultEngine(
         }
       }
     }
+    checkActive()
+    vaultCheck(repository.vaultEpoch == shelf.epoch,"編集中のため次回に同期します")
+    confirm(result,plan.upload)
     if (backup != null) {
       java.io.RandomAccessFile(backup,"r").use { apply(shelf,plan,result,VaultFile(it.channel,it.channel,checkActive)) }
     } else apply(shelf,plan,result,file)

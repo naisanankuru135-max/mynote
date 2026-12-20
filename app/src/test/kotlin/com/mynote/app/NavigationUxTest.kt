@@ -44,6 +44,11 @@ class NavigationUxTest {
     try {
       sync.status.value = com.mynote.app.data.VaultStatus()
       rule.setContent { MyNoteTheme { FileSyncDialog {} } }
+      rule.onNodeWithText("同じWi-Fiで2台をつなぐ").performScrollTo().tapInDialog()
+      rule.onNodeWithText("この端末を親にする").performScrollTo().assertIsDisplayed()
+      rule.onNodeWithText("子として接続し、全冊を統合").performScrollTo().assertIsNotEnabled()
+      rule.onNodeWithText("WebDAVで自動同期").performScrollTo().tapInDialog()
+      rule.onNodeWithText("診断して同期を開始").performScrollTo().assertIsNotEnabled()
       rule.onNodeWithText("同期ファイルを新規作成").performScrollTo().assertIsDisplayed()
       rule.onNodeWithText("既存の同期ファイルを開く").performScrollTo().assertIsDisplayed()
       rule.onNodeWithText("Wi-Fi接続時のみ").performScrollTo().assertIsDisplayed()

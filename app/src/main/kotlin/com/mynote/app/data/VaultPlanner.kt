@@ -71,6 +71,7 @@ internal class VaultPlanner(
   private val vault: VaultFile, private val local: LocalShelf,
   private val current: VaultRevision?, private val common: VaultRevision?,
   private val checkActive: () -> Unit = {},
+  private val baseFile: VaultFile = vault,
 ) {
   private val remote = current?.head ?: VaultHead()
   private val base = common?.head
@@ -139,11 +140,11 @@ internal class VaultPlanner(
     for (id in active.keys + remote.books.keys) {
       checkActive()
       val mine = active[id]?.let(::readBook)
-      fun load(head: VaultHead?) = head?.books?.get(id)?.let { files ->
-        Book(vault.document(id,files), (files - "meta.json").mapValues { it.value.hash })
+      fun load(head: VaultHead?, source: VaultFile = vault) = head?.books?.get(id)?.let { files ->
+        Book(source.document(id,files), (files - "meta.json").mapValues { it.value.hash })
       }
       val theirs = load(remote)
-      val original = if (common?.hash == current?.hash) theirs else load(base)
+      val original = if (common?.hash == current?.hash) theirs else load(base,baseFile)
       fun store(book: Book) {
         val dest = book.doc.meta.id
         books[dest] = if (dest == id && book.same(theirs)) remote.books.getValue(id) else encoded(book)
