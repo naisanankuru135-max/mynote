@@ -203,10 +203,14 @@ internal class FolderVault(private val tree: SyncTree, private val cache: File,
     seed: File? = null, unchanged: Boolean = false): Exchange {
     guard()
     val tips = heads()
-    if (tag != null) vaultCheck(tag in commits,WAIT_TREE)
+    if (tag != null && tag !in commits) {
+      vaultCheck(tree is FolderStorage && tree.retired(tag) && known != null,WAIT_TREE)
+    }
     val cached = tag?.takeIf { cache.isFile && runCatching { cache.revision69().anchor() == known }.getOrDefault(false) }
-    if (unchanged && known != null && cached != null && tips.singleOrNull() == cached)
+    if (unchanged && known != null && cached != null && tips.singleOrNull() == cached) {
+      (tree as? FolderStorage)?.completed(cache,commits.values.toList(),cached,known)
       return Exchange(VaultReceipt(known,0,0,0),cached,0)
+    }
     // Local-only edits can append to the private archive. On failure remove only
     // our uncommitted suffix. A crash leaves a mismatching cache, rebuilt above.
     val appendLocal = cached != null && tips.singleOrNull() == cached
@@ -256,11 +260,13 @@ internal class FolderVault(private val tree: SyncTree, private val cache: File,
             sent += vault.size()-start
           }
         }
+        if (tag != null && tag !in commits) vaultCheck(vault.revision().head.library == known?.library,WAIT_TREE)
         val base = known?.takeIf { vault.size() > 0 && vault.revision().head.library == it.library }
         engine.sync(base,create = vault.size() == 0L)
       }
       if (!appendLocal) work.installAt(cache)
       installed = true
+      (tree as? FolderStorage)?.completed(cache,commits.values.toList(),tip,receipt.anchor)
       return Exchange(receipt.copy(sent = sent,conflicts = conflicts+receipt.conflicts),tip,0)
     } finally {
       if (!appendLocal) work.delete()

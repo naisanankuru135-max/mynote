@@ -28,6 +28,7 @@ internal fun FileSyncDialog(close: () -> Unit) {
     if (it != null) SingleFileSync.linkFolder(context,it,true)
   }
   var migrating by remember { mutableStateOf(false) }
+  var shownVersions by remember(state.history) { mutableIntStateOf(8) }
   var showStorage by remember { mutableStateOf(false) }
   val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
     if (it != null) SingleFileSync.link(context,it,true)
@@ -51,13 +52,13 @@ internal fun FileSyncDialog(close: () -> Unit) {
       Text(state.message, color = if (state.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
       if (!linked) {
         Text("フォルダ同期（おすすめ）",style = MaterialTheme.typography.titleMedium)
-        Text("Google ドライブの「マイドライブ」内に専用の空フォルダを作成。2台目からは同じフォルダを選びます。変更分だけ追加し、元の版も残します。")
+        Text("Google ドライブの「マイドライブ」内に専用の空フォルダを作成。2台目からは同じフォルダを選びます。普段は変更分を追加し、古い版を定期的に整理します。")
         Text("ロックしたノートも含め、全冊と履歴が暗号化されずに保存されます。非公開の専用フォルダを選んでください。",style = MaterialTheme.typography.bodySmall)
         Button({ folder.launch(null) },Modifier.fillMaxWidth(),enabled = !state.busy) { Text("同期フォルダを選ぶ") }
       }
       if (linked && state.kind == "folder") {
-        Text("フォルダ同期・変更分のみ追加",style = MaterialTheme.typography.labelLarge)
-        Text("全端末を6.9.5以降に更新してください。履歴は自動でまとめます。同期用ファイルは直接変更・削除しないでください。",style = MaterialTheme.typography.bodySmall)
+        Text("フォルダ同期・差分転送",style = MaterialTheme.typography.labelLarge)
+        Text("全端末を6.9.6以降に更新してください。履歴は自動でまとめます。同期用ファイルは直接変更・削除しないでください。",style = MaterialTheme.typography.bodySmall)
         OutlinedButton({ showStorage = !showStorage }, Modifier.fillMaxWidth()) {
           Text(if (showStorage) "同期ストレージを閉じる" else "同期ストレージを管理")
         }
@@ -67,13 +68,28 @@ internal fun FileSyncDialog(close: () -> Unit) {
           if (info == null) Text("同期すると使用量を表示します")
           else {
             Text("ファイル ${info.count} 件　使用量 " + size(info.bytes) + if (info.unknown) " 以上" else "")
+            info.detail?.let { detail ->
+              Text("現在のノート　" + size(detail.notes))
+              Text("PDF・画像・音声など　" + size(detail.attachments))
+              Text("端末の復元履歴・管理情報　" + size(detail.history))
+              Text("内訳は重複を除いた端末上の値です。保存先の使用量とは異なります。",style = MaterialTheme.typography.bodySmall)
+            }
+            if (info.versions > 0) Text("前回の再構成で残した版　${info.versions} 世代")
+            if (info.waitingBytes > 0) Text("確認・保留中の元データ　" + size(info.waitingBytes))
             Text("統合済み ${info.groups} 組　整理待ち ${info.pending} 組")
           }
           Text("最終整理　" + if (state.organizedAt > 0) date(state.organizedAt) else "未実施")
           Text("前回の削減量　" + size(state.saved))
-          Text("直近8世代を残し、古い履歴を圧縮します。元ファイルは統合から7日以上たち、別端末で内容を確認した後に整理します。手動でもこの条件を守ります。",style = MaterialTheme.typography.bodySmall)
+          Text("直近8世代と30日分を保持し、31～90日前は週ごとに残します。別端末の確認と7日以上の保留後に元ファイルを整理します。手動でもこの条件を守ります。",style = MaterialTheme.typography.bodySmall)
           Button({ SingleFileSync.organize(context) },Modifier.fillMaxWidth(),enabled = !state.busy) {
             Text("今すぐ同期して整理")
+          }
+          if (info != null) {
+            Text("端末の索引　" + size(info.indexes) + "（上限の目安 16 MiB）")
+            Text("消去後の初回同期には時間がかかります。未送信の変更は残ります。",style = MaterialTheme.typography.bodySmall)
+            TextButton({ SingleFileSync.clearIndexes(context) },enabled = !state.busy && info.indexes > 0L) {
+              Text("再作成できる索引を消去")
+            }
           }
         }
       }
@@ -129,11 +145,12 @@ internal fun FileSyncDialog(close: () -> Unit) {
         OutlinedButton({ SingleFileSync.now(context,history = true) },Modifier.fillMaxWidth(),enabled = !state.busy) {
           Text("過去の版から復元")
         }
-        state.history.forEachIndexed { i, version ->
+        state.history.take(shownVersions).forEachIndexed { i, version ->
           TextButton({ restore = version },enabled = version.count > 0 && !state.busy) {
             Text((if (i == 0) "最新　" else "") + date(version.time) + "　" + version.count + "冊")
           }
         }
+        if (state.history.size > shownVersions) TextButton({ shownVersions += 8 }) { Text("さらに古い版を表示") }
         TextButton({ disconnect = true },enabled = !state.busy) { Text("この端末の同期を解除") }
       }
       HorizontalDivider()

@@ -97,6 +97,21 @@ jobs:
           phase 5554 phoneRead
           relay 5554 5556
           phase 5556 tabletAck
+      - name: Verify checkpoint cleanup and delayed edits across restarts
+        run: |
+          set -eo pipefail
+          step() {
+            adb -s emulator-$1 shell am instrument -w -e folderPhase "$2" -e class com.mynote.app.FolderPairTest com.mynote.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$2.log"
+            grep -E 'OK \(1 tests?\)' "$2.log"
+            adb -s emulator-$1 exec-out run-as com.mynote.app cat cache/folder-out | adb -s emulator-$3 shell -T 'run-as com.mynote.app sh -c "cat > cache/folder-in"'
+          }
+          step 5554 seed 5556
+          step 5556 edit 5554
+          step 5554 advance 5556
+          step 5556 verify 5554
+          step 5554 prune 5556
+          step 5556 return 5554
+          step 5554 check 5556
       - if: failure()
         run: |
           tail -n 30 emu*.log phone.log tablet.log || true

@@ -18,7 +18,7 @@ internal class SafSyncTree(private val resolver: ContentResolver, private val tr
 
   override fun removeOriginal(name: String) {
     guard()
-    vaultCheck(commitName.matches(name) || Regex("mn694-[a-f0-9]{32}\\.part").matches(name))
+    vaultCheck(maintenanceName(name))
     val uri = urls.getValue(name)
     vaultCheck(initialIds[name] == uri,"保存先でファイルが変わりました。整理を停止しました")
     val info = arrayOf(Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE,Document.COLUMN_FLAGS)

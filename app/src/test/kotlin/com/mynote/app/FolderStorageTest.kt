@@ -31,7 +31,7 @@ internal class FolderStorageTest {
     }
     override fun removeOriginal(name: String) {
       if (stopAfter-- == 0) throw IOException("offline")
-      check(name.startsWith("mn694-") && disk.remove(name)!=null)
+      check(maintenanceName(name) && disk.remove(name)!=null)
     }
   }
   private inner class Device(val id: String) {
@@ -69,6 +69,168 @@ internal class FolderStorageTest {
       if (it == 0) b.sync()
     }
   }
+
+  private suspend fun rotate(): Device {
+    seed()
+    b.edit("offline")
+    clock = System.currentTimeMillis()+180*DAY696
+    val pending = a.sync()
+    assertEquals(8,pending.versions)
+    assertTrue(pending.waitingBytes > 0)
+    assertEquals(1,disk.keys.count { it.endsWith(".cut") })
+    assertEquals(24,disk.keys.count { it.startsWith("mn694-") })
+    val c = Device("C")
+    c.sync()
+    assertEquals(listOf("v11"),c.read())
+    assertEquals(0,a.sync().removed)
+    clock += HOLD_MS+1
+    return c
+  }
+
+  @Test fun expiredHistoryAndOfflineEditsSurviveTwoRotations() = runBlocking {
+    val c = rotate()
+    assertEquals(24,a.sync().removed)
+    assertEquals(4,disk.size)
+    repeat(11) { a.edit("next$it"); a.sync() }
+    clock += 100*DAY696
+    a.sync()
+    c.sync()
+    clock += HOLD_MS+1
+    assertTrue(a.sync().removed > 0)
+    // The second checkpoint was sealed at next8. Later edits are live deltas.
+    assertEquals(4,disk.keys.count { it.startsWith("mn696-") })
+    assertEquals(2,disk.keys.count { it.endsWith(".ok") })
+    assertEquals(2,disk.keys.count { it.endsWith(".part") })
+    b.sync()
+    val fresh = Device("fresh")
+    fresh.sync()
+    assertEquals(listOf("next10","offline"),fresh.read())
+  }
+
+  @Test fun interruptedCheckpointCleanupPreservesBothVersions() = runBlocking {
+    rotate()
+    stopAfter=5
+    assertTrue(runCatching { a.sync() }.isFailure)
+    stopAfter=Int.MAX_VALUE
+    assertEquals(19,a.sync().removed)
+    b.sync()
+    assertEquals(listOf("offline","v11"),b.read())
+  }
+
+  @Test fun badCheckpointOrReceiptBlocksCollection() = runBlocking {
+    rotate()
+    for (suffix in listOf(".base",".map",".read",".cut")) {
+      val name = disk.keys.single { it.endsWith(suffix) }
+      val saved = disk.getValue(name)
+      disk[name]=byteArrayOf(1)
+      assertTrue(suffix,runCatching { a.sync() }.isFailure)
+      assertEquals(24,disk.keys.count { it.startsWith("mn694-") })
+      disk[name]=saved
+    }
+    assertEquals(24,a.sync().removed)
+  }
+
+  @Test fun noPeerNoExpirationAndLostOfflineCacheKeepsEdit() = runBlocking {
+    seed()
+    b.edit("old")
+    clock = System.currentTimeMillis()+200*DAY696
+    a.sync()
+    clock += 200*DAY696
+    assertEquals(0,a.sync().removed)
+    assertEquals(24,disk.keys.count { it.startsWith("mn694-") })
+    Device("peer").sync()
+    a.sync()
+    b.archive.delete()
+    b.sync()
+    assertEquals(listOf("old","v11"),b.read())
+  }
+
+  @Test fun retentionBoundariesAndIndexEviction() {
+    val now = HOLD_MS*1000
+    val policy = Retention(now)
+    repeat(8) { assertTrue(policy.keep(now-200*DAY696)) }
+    assertTrue(policy.keep(now-30*DAY696))
+    assertTrue(policy.keep(now-31*DAY696))
+    assertFalse(policy.keep(now-32*DAY696))
+    assertTrue(policy.keep(now-90*DAY696))
+    assertFalse(policy.keep(now-91*DAY696))
+    assertTrue(policy.keep(now+1))
+    val dir = tmp.newFolder()
+    val archive = File(dir,"offline.mynote").apply { writeText("keep") }
+    for (i in 1..5) File(dir,i.toString().repeat(64)+".list").writeBytes(ByteArray(1000))
+    assertEquals(2000L,trimIndexes(dir,2000))
+    assertEquals(0L,trimIndexes(dir,0))
+    assertEquals("keep",archive.readText())
+  }
+
+  @Test fun backgroundPassCollectsOnlyAfterPeerAndPreservesDeletionConflict() = runBlocking {
+    seed()
+    b.edit("edited-offline")
+    a.repo.moveToTrash(doc.meta.id)
+    a.sync()
+    clock = System.currentTimeMillis()+180*DAY696
+    assertEquals(8,a.sync(skip=true).versions)
+    Device("new").sync()
+    clock += HOLD_MS+1
+    assertTrue(a.sync(skip=true).removed > 0)
+    b.sync()
+    val fresh = Device("fresh")
+    fresh.sync()
+    assertTrue("edited-offline" in fresh.read())
+  }
+
+  @Test fun delayedBranchBlocksPruningAndPreservesBothEdits() = runBlocking {
+    seed()
+    val older = disk.toMap()
+    clock = System.currentTimeMillis()+180*DAY696
+    a.sync()
+    Device("peer").sync()
+    val snapshot = disk.toMap()
+    disk.clear()
+    disk.putAll(older)
+    b.edit("late")
+    b.sync()
+    disk.putAll(snapshot)
+    clock += HOLD_MS+1
+    assertEquals(0,a.sync().removed)
+    assertTrue("late" in a.read())
+    assertTrue("v11" in a.read())
+    assertTrue(older.keys.all { it in disk })
+  }
+
+  @Test fun independentPageMergeUsesPrivateBaseAndSkipsUnchangedPdf() = runBlocking {
+    seed(1)
+    val bytes = ByteArray(512000) { it.toByte() }
+    a.repo.getPdfFile(doc.meta.id).writeBytes(bytes)
+    a.sync()
+    b.sync()
+    b.edit("new page two",1)
+    repeat(10) { a.edit("revised$it"); a.sync() }
+    clock = System.currentTimeMillis()+180*DAY696
+    a.sync()
+    Device("peer").sync()
+    clock += HOLD_MS+1
+    a.sync()
+    val stats = b.sync()
+    assertEquals(bytes.size.toLong(),stats.detail!!.attachments)
+    assertTrue(b.last!!.receipt.sent in 1..50000)
+    assertEquals(listOf("revised9"),b.read())
+    assertEquals(listOf("new page two"),b.read(1))
+    assertArrayEquals(bytes,b.repo.getPdfFile(doc.meta.id).readBytes())
+  }
+
+  @Test fun staleListingCannotEraseNewerWork() = runBlocking {
+    rotate()
+    a.sync()
+    val stale = disk.toMap()
+    a.edit("newer")
+    a.sync()
+    disk.clear()
+    disk.putAll(stale)
+    assertTrue(runCatching { a.sync() }.isFailure)
+    assertEquals(listOf("newer"),a.read())
+  }
+
 
   @Test fun automaticBatchAndOfflineConflict() = runBlocking {
     seed(40)

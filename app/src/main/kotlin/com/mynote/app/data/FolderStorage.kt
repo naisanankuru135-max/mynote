@@ -1,6 +1,7 @@
 package com.mynote.app.data
 
 import java.io.*
+import kotlinx.serialization.encodeToString
 import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.UUID
@@ -14,7 +15,8 @@ internal interface StorageTree : SyncTree {
 
 internal data class StorageUsage(val count: Int = 0, val bytes: Long = 0, val unknown: Boolean = false,
   val groups: Int = 0, val pending: Int = 0, val reclaimed: Long = 0, val removed: Int = 0,
-  val message: String = "")
+  val message: String = "", val detail: UsageDetail? = null, val indexes: Long = 0,
+  val versions: Int = 0, val waitingBytes: Long = 0)
 
 internal const val HOLD_MS = 7L*24*60*60*1000
 private const val MAX_PACK = 192L*1024*1024
@@ -22,6 +24,10 @@ private const val WAIT = "整理用データの反映待ちです。元の版を
 private val sealPattern = Regex("mn695-([0-9a-f]{32})-([0-9a-f]{64})-([0-9a-f]{64})-([0-9a-f]{24})\\.seal")
 private val dataPattern = Regex("mn695-[0-9a-f]{32}\\.pack")
 private val ackPattern = Regex("mn695-([0-9a-f]{64})-([0-9a-f]{24})\\.seen")
+internal fun maintenanceName(name: String) = commitName.matches(name) ||
+  Regex("mn694-[a-f0-9]{32}\\.part").matches(name) || sealPattern.matches(name) ||
+  dataPattern.matches(name) || ackPattern.matches(name) || cutName.matches(name) ||
+  cutData.matches(name) || cutAck.matches(name)
 private fun fingerprint(text: String) = digest(text.toByteArray()).vaultHex()
 private fun parseEntry(name: String): Commit {
   val (id,parent,other,hash) = (commitName.matchEntire(name) ?: throw VaultProblem(WAIT)).destructured
@@ -35,13 +41,176 @@ private data class Pack(val id: String, val hash: String, val index: String, val
   fun ack(peer: String) = "mn695-$key-$peer.seen"
 }
 
-// Physical storage is a lossless overlay on the 6.9.4 commit graph. No generation
-// or ancestor is renumbered, even when an offline writer branches years later.
+// Pack files preserve an entire subgraph. A checkpoint replaces that graph
+// with a self-contained root and retains the old IDs for returning clients.
 internal class FolderStorage(
   private val raw: StorageTree, private val directory: File, device: String,
   private val guard: () -> Unit = {},
   private val now: () -> Long = System::currentTimeMillis,
 ) : SyncTree, Closeable {
+  private var source: SnapshotSource? = null
+  private val cuts = linkedMapOf<String,Checkpoint>()
+  private val hidden = mutableSetOf<String>()
+  private var branched = false
+
+  fun completed(file: File, graph: List<Commit>, tip: String, anchor: VaultAnchor) {
+    source = SnapshotSource(file,graph,tip,anchor)
+  }
+  fun retired(tag: String) = cuts.values.any { tag in it.retired }
+
+  private fun loadCut(marker: String, fresh: Boolean = false): Checkpoint {
+    val (id,key) = cutName.matchEntire(marker)!!.destructured
+    val name = "mn696-$id.map"
+    vaultCheck(name in files,WAIT)
+    val local = File(directory,"$key.map")
+    val cached = if (!fresh && local.isFile && local.length() in 1..INDEX_LIMIT)
+      runCatching { local.readBytes() }.getOrNull()?.takeIf { digest(it).vaultHex() == key }
+    else null
+    val bytes = cached ?: raw.read(name).use { input ->
+      val out = ByteArrayOutputStream()
+      val buffer = ByteArray(32768)
+      while (true) {
+        guard()
+        val n = input.read(buffer)
+        if (n < 0) break
+        vaultCheck(n > 0 && out.size()+n <= INDEX_LIMIT,WAIT)
+        out.write(buffer,0,n)
+      }
+      out.toByteArray().also {
+        vaultCheck(digest(it).vaultHex() == key,WAIT)
+        runCatching { directory.mkdirs(); local.writeBytes(it) }
+      }
+    }
+    val cut = vaultJson.decodeFromString<Checkpoint>(String(bytes,Charsets.UTF_8))
+    vaultCheck(cut.time > 0 && cut.id == id && cut.data in files && commitName.matches(cut.root.marker) &&
+      cut.originals.none { it == name || it == marker || it == cut.data } &&
+      cut.originals.all(::maintenanceName) && id !in cut.retired,WAIT)
+    return cut
+  }
+
+  private fun expandCuts(all: MutableSet<String>) {
+    val markers = files.filter(cutName::matches)
+    // A retired marker is removed first, before its map or payload. A lagging
+    // provider that shows only half a generation must retry, never infer deletion.
+    val found = markers.associateWith { loadCut(it) }
+    for (item in found.values) hidden.addAll(item.originals)
+    for ((marker,cut) in found) if (marker !in hidden) {
+      cuts[marker] = cut
+      all.add(cut.root.marker)
+      all.add(cut.root.part)
+    }
+    vaultCheck(found.isEmpty() || cuts.isNotEmpty(),WAIT)
+    // A delayed upload may still be based on the previous graph. If available,
+    // include both roots in the conservative merge; otherwise heads() fails closed.
+    val retiredIds = cuts.values.flatMapTo(hashSetOf()) { it.retired }
+    if (cuts.isNotEmpty() && files.any { name ->
+        val m = commitName.matchEntire(name)
+        name !in hidden && m != null && (m.groupValues[2] in retiredIds || m.groupValues[3] in retiredIds)
+      }) {
+      branched = true
+      hidden.clear()
+      for ((marker,cut) in found) {
+        cuts[marker] = cut
+        all.add(cut.root.marker)
+        all.add(cut.root.part)
+      }
+    }
+  }
+
+  private fun verifyBase(cut: Checkpoint) {
+    vaultCheck(checkpointHash(raw.read(cut.data),cut.root,guard) == cut.hash,WAIT)
+  }
+
+  private fun checkpoint(s: SnapshotSource, time: Long, firstSeen: (String,Long) -> Long): StorageUsage? {
+    if (branched || cuts.size > 1) return usage().copy(message = "分岐した履歴を保護中です。自動削除を停止しました")
+    for ((marker,cut) in cuts) {
+      val remaining = cut.originals.filter { it in files }
+      if (remaining.isEmpty()) continue
+      val key = cutName.matchEntire(marker)!!.groupValues[2]
+      val ack = files.firstOrNull {
+        val m = cutAck.matchEntire(it)
+        m != null && m.groupValues[1] == key && m.groupValues[2] != cut.author
+      }
+      if (owner != cut.author && ack == null) {
+        checkSmall(marker,key)
+        verifyBase(cut)
+        small("mn696-$key-$owner.read",key)
+        return usage().copy(message = "新しい基準データを確認しました")
+      }
+      if (owner != cut.author) return null
+      // Only a locally recorded publication can authorize pruning, even if
+      // another writer supplies a plausible manifest with this device ID.
+      val start = firstSeen(key,-1L)
+      if (ack == null || start != cut.time || time-start < HOLD_MS) return null
+      checkSmall(ack,key)
+      checkSmall(marker,key)
+      vaultCheck(loadCut(marker,true) == cut,WAIT)
+      verifyBase(cut)
+      vaultCheck(raw.names() == files,WAIT)
+      var bytes = 0L
+      var count = 0
+      for (name in remaining.sortedBy { if (cutName.matches(it) || sealPattern.matches(it) || commitName.matches(it)) 0 else 1 }) {
+        guard()
+        bytes += raw.size(name) ?: 0L
+        raw.removeOriginal(name)
+        files.remove(name)
+        count++
+      }
+      return usage().copy(removed = count,reclaimed = (bytes-(raw.size(cut.data) ?: bytes)-
+        (raw.size(cut.map) ?: 0L)-128).coerceAtLeast(0),message = "古い履歴を整理しました")
+    }
+    if ((s.commits.size < 10 && cuts.values.none { time-it.time > 30*DAY696 }) || cuts.values.any { time-it.time < HOLD_MS } ||
+      members.values.any(::remains)) return null
+    val stamp = File(directory,"checked696")
+    if (stamp.isFile && time-stamp.lastModified() in 0 until DAY696) return null
+    directory.mkdirs()
+    val target = File.createTempFile("snapshot-",".tmp",directory)
+    try {
+      val n = s.rebuild(target,time,guard)
+      if (n == 0) {
+        stamp.writeText("checked")
+        stamp.setLastModified(time)
+        return null
+      }
+      val originals = linkedSetOf<String>()
+      for (entry in s.commits) {
+        if (entry.marker in files) originals.add(entry.marker)
+        if (entry.part in files) originals.add(entry.part)
+      }
+      val live = s.commits.toHashSet()
+      for ((pack,entries) in members) {
+        vaultCheck(entries.all { it in live },WAIT)
+        originals.add(pack.file)
+        originals.add(pack.seal)
+        originals.addAll(files.filter { it.startsWith("mn695-"+pack.key+"-") && ackPattern.matches(it) })
+      }
+      for ((marker,old) in cuts) {
+        originals.addAll(listOf(marker,old.map,old.data))
+        val key = cutName.matchEntire(marker)!!.groupValues[2]
+        originals.addAll(files.filter { it.startsWith("mn696-$key-") && cutAck.matches(it) })
+      }
+      vaultCheck(originals.all(::maintenanceName),WAIT)
+      if (files.any { it !in originals && !cutData.matches(it) && !it.endsWith(".part") && !dataPattern.matches(it) } || raw.names() != files) return null
+      val id = UUID.randomUUID().toString().replace("-","")
+      val hash = checkpointHash(target.inputStream(),Commit(id,"0","0",""),guard)
+      val cut = Checkpoint(id,owner,hash,(cuts.values.flatMap { it.retired }+s.commits.map { it.id }).distinct(),
+        originals.toList(),time,n)
+      val bytes = vaultJson.encodeToString(cut).toByteArray()
+      if (bytes.size > INDEX_LIMIT) return null
+      val key = digest(bytes).vaultHex()
+      val marker = "mn696-$id-$key.cut"
+      create(cut.data) { out -> target.inputStream().use { transferVault(it,out,target.length(),guard) } }
+      verifyBase(cut)
+      create(cut.map) { it.write(bytes) }
+      vaultCheck(loadCut(marker,true) == cut && raw.names() == files,WAIT)
+      firstSeen(key,time)
+      small(marker,key)
+      cuts[marker] = cut
+      return usage().copy(message = "復元用に "+n+" 世代を残して再構成しました。別端末の確認待ちです")
+    } finally { target.delete() }
+  }
+
+
   private val owner = fingerprint(device).take(24)
   private val session by lazy { File(directory,"open-"+UUID.randomUUID()).apply { mkdirs() } }
   private val files = mutableSetOf<String>()
@@ -125,7 +294,9 @@ internal class FolderStorage(
     logical?.let { return it }
     physicalListing()
     val all = linkedSetOf<String>()
+    expandCuts(all)
     for (name in files) {
+      if (name in hidden || cutName.matches(name) || cutData.matches(name) || cutAck.matches(name)) continue
       guard()
       if (dataPattern.matches(name) || ackPattern.matches(name)) continue
       val seal = sealPattern.matchEntire(name)
@@ -149,6 +320,7 @@ internal class FolderStorage(
   }
 
   override fun read(name: String): InputStream {
+    cuts.values.firstOrNull { it.root.part == name }?.let { return raw.read(it.data) }
     val pack = packed[name] ?: return raw.read(name)
     if (pack !in opened) verify(pack)
     return File(opened.getValue(pack),name).inputStream()
@@ -207,6 +379,7 @@ internal class FolderStorage(
   // to decode and acknowledge the exact pack, plus a local seven-day hold.
   fun maintain(cold: List<Commit>, manual: Boolean, firstSeen: (String,Long) -> Long): StorageUsage {
     val time = now()
+    source?.let { checkpoint(it,time,firstSeen)?.let { stats -> return stats } }
     var removed = 0
     var reclaimed = 0L
     var message = ""
@@ -269,14 +442,20 @@ internal class FolderStorage(
         message = "${candidates.size} 世代を統合しました。元のファイルは確認待ちです"
       }
     }
-    val waiting = members.values.count(::remains)
+    val waiting = members.values.count(::remains)+cuts.values.count { c -> c.originals.any { it in files } }
     if (message.isEmpty() && manual) message = if (waiting > 0) "別端末の確認または保留期間の終了を待っています"
       else "整理できる古い世代はありません"
-    return usage().copy(pending = waiting,reclaimed = reclaimed,removed = removed,message = message)
+    return usage().copy(reclaimed = reclaimed,removed = removed,message = message)
   }
 
-  fun usage() = StorageUsage(files.size,files.sumOf { raw.size(it) ?: 0L },files.any { raw.size(it) == null },
-    members.size,members.values.count(::remains))
+  fun usage(): StorageUsage {
+    val pending = cuts.values.filter { c -> c.originals.any { it in files } }
+    val waiting = pending.flatMap { it.originals }.filter { it in files }.distinct().sumOf { raw.size(it) ?: 0L }
+    return StorageUsage(files.size,files.sumOf { raw.size(it) ?: 0L },files.any { raw.size(it) == null },
+      members.size,members.values.count(::remains)+pending.size,
+      detail = source?.file?.usageDetail(), indexes = trimIndexes(directory),
+      versions = cuts.values.maxOfOrNull { it.versions } ?: 0, waitingBytes = waiting)
+  }
 
   private companion object {
     val discard = object : OutputStream() {

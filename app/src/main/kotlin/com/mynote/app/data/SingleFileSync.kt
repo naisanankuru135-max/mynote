@@ -94,12 +94,17 @@ internal object SingleFileSync {
   @Volatile private var quietUntil = 0L
   private var folderListing: Set<String>? = null
   private var listingExpires = 0L
+  @Volatile private var nextRefresh = 0L
   private fun indexDir(c: Context) = File(c.cacheDir,"folder-index-695")
   private fun usage(p: SharedPreferences): StorageUsage? = if (!p.contains("files")) null else
     StorageUsage(p.getInt("files",0),p.getLong("bytes",0),p.getBoolean("estimate",false),
-      p.getInt("groups",0),p.getInt("waiting",0))
+      p.getInt("groups",0),p.getInt("waiting",0),
+      detail = if (p.contains("notes696")) UsageDetail(p.getLong("notes696",0),p.getLong("media696",0),p.getLong("history696",0)) else null,
+      indexes = p.getLong("idx696",0), versions = p.getInt("versions696",0), waitingBytes = p.getLong("pending696",0))
   private fun saveUsage(p: SharedPreferences, u: StorageUsage) {
     p.edit().putInt("files",u.count).putLong("bytes",u.bytes).putBoolean("estimate",u.unknown)
+      .putLong("idx696",u.indexes).putInt("versions696",u.versions).putLong("pending696",u.waitingBytes)
+      .apply { u.detail?.let { putLong("notes696",it.notes).putLong("media696",it.attachments).putLong("history696",it.history) } }
       .putInt("groups",u.groups).putInt("waiting",u.pending).apply {
         if (u.removed > 0) putLong("saved",u.reclaimed).putLong("organized",System.currentTimeMillis())
       }.apply()
@@ -108,7 +113,7 @@ internal object SingleFileSync {
   private val cleanup = java.util.concurrent.atomic.AtomicBoolean()
   private fun cleanupOnce(c: Context) {
     if (!cleanup.compareAndSet(false,true)) return
-    indexDir(c).listFiles()?.filter { it.isDirectory && it.name.startsWith("open-") }
+    indexDir(c).listFiles()?.filter { (it.isDirectory && it.name.startsWith("open-")) || (it.isFile && it.name.startsWith("snapshot-") && it.name.endsWith(".tmp")) }
       ?.forEach { it.deleteRecursively() }
     c.noBackupFilesDir.listFiles()?.filter {
       (it.name.startsWith("peer-") && it.name.endsWith(".incoming")) ||
@@ -167,7 +172,7 @@ internal object SingleFileSync {
       val uri = p.getString("uri",null)?.let(Uri::parse) ?: return@launch
       if (uri.scheme == "content" && !p.getBoolean("stream",false)) {
         val listener = object : android.database.ContentObserver(null) {
-          override fun onChange(selfChange: Boolean) { requestRefresh(c) }
+          override fun onChange(selfChange: Boolean) { nextRefresh = 0L; requestRefresh(c) }
         }
         synchronized(this@SingleFileSync) {
           if (foreground && isActive) runCatching {
@@ -623,6 +628,19 @@ internal object SingleFileSync {
       if (!run(c,manual = true) && status.value.automatic) schedule(c,false)
     }
   }
+  fun clearIndexes(context: Context) {
+    val c = context.applicationContext
+    scope.launch {
+      mutex.withLock {
+        if (mode(prefs(c)) != "folder") return@withLock
+        folderListing = null
+        val remaining = trimIndexes(indexDir(c),0)
+        prefs(c).edit().putLong("idx696",remaining).apply()
+        status.update { it.copy(storage = it.storage?.copy(indexes = remaining),
+          message = if (remaining == 0L) "再作成できる索引を消去しました" else "一部の索引は使用中です") }
+      }
+    }
+  }
   fun organize(context: Context) {
     scope.launch { run(context.applicationContext,manual = true,organize = true) }
   }
@@ -774,7 +792,7 @@ internal object SingleFileSync {
                 val versions = mutableListOf<VaultVersion>()
                 var inspected = 0
                 var rev = vault.recoverLatest()
-                while (versions.size < 8 && inspected++ < 128) {
+                while (versions.size < (if (kind == "folder") 128 else 8) && inspected++ < 128) {
                   vaultCheck(anchor == null || anchor.library == rev.head.library)
                   if (!FileMail.ackOnly(rev.head)) versions += VaultVersion(rev.anchor(),rev.head.time,rev.head.books.size)
                   if (rev.head.previous == 0L) break
@@ -801,11 +819,15 @@ internal object SingleFileSync {
           val (receipt,tag) = if (kind == "folder") {
             cleanupOnce(c)
             status.update { it.copy(message = "フォルダの変更を照合中…") }
-            val tree = SafSyncTree(c.contentResolver,uri,::guard)
+            val elapsed = android.os.SystemClock.elapsedRealtime()
+            // Even between explicit refreshes enumerate provider names: a writer
+            // can publish a side branch without changing our own latest marker.
+            val force = manual || before != lastEpoch || folderListing == null || elapsed >= nextRefresh
+            val tree = SafSyncTree(c.contentResolver,uri,::guard,refresh = force)
+            if (force) nextRefresh = elapsed+5*60*1000L
             val writer = device(p)
             FolderStorage(tree,indexDir(c),writer,::guard).use { packed ->
               val tag = p.getString("tag",null)
-              val elapsed = android.os.SystemClock.elapsedRealtime()
               if (!manual && anchor != null && tag != null && before == lastEpoch &&
                 elapsed < listingExpires && folderListing == packed.physicalListing() &&
                 folderArchive(c).isFile && folderArchive(c).revision69().anchor() == anchor) {

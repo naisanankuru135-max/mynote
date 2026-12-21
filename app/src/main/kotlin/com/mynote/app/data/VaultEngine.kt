@@ -1,6 +1,7 @@
 package com.mynote.app.data
 
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -149,7 +150,7 @@ internal class VaultEngine(
       val incoming = plan.changed.map { id ->
         val files = plan.next.books.getValue(id)
         val doc = local.document(id,files)
-        extract(File(stage,id),files,local)
+        extract(File(stage,id),files,local,if (reuseHistory) File(shelf.directory,id) else null)
         doc.meta
       }
       file.unchanged(result)
@@ -157,12 +158,39 @@ internal class VaultEngine(
     } finally { stage.deleteRecursively() }
   }
 
-  private fun extract(dir: File, files: Map<String,VaultBlock>, source: VaultFile = file) {
+  // The transaction swaps the entire directory. Stage unchanged files of the same
+  // notebook by link, never sharing writable files between independent books.
+  private fun reuse(existing: File, output: File, block: VaultBlock): Boolean {
+    if (!existing.isFile || existing.length() != block.size || existing.canonicalFile != existing.absoluteFile) return false
+    try {
+      java.nio.file.Files.createLink(output.toPath(),existing.toPath())
+    } catch (_: IOException) { return false }
+      catch (_: UnsupportedOperationException) { return false }
+      catch (_: SecurityException) { return false }
+    val md = java.security.MessageDigest.getInstance("SHA-256")
+    output.inputStream().use { input ->
+      val buf = ByteArray(65536)
+      while (true) {
+        checkActive()
+        val n = input.read(buf)
+        if (n < 0) break
+        md.update(buf,0,n)
+      }
+    }
+    if (md.digest().vaultHex() == block.hash) return true
+    // Never open a mismatching hard link for writing.
+    vaultCheck(output.delete())
+    return false
+  }
+
+  private fun extract(dir: File, files: Map<String,VaultBlock>, source: VaultFile = file, existing: File? = null) {
     for ((path,block) in files) {
       checkActive()
       val output = File(dir,path)
       vaultCheck(output.canonicalFile.toPath().startsWith(dir.canonicalFile.toPath()) && !output.exists())
       output.parentFile?.mkdirs()
+      if (existing != null && path != "meta.json" && reuse(File(existing,path),output,block)) continue
+      vaultCheck(output.createNewFile())
       output.outputStream().use { source.copy(block,it) }
     }
   }

@@ -77,7 +77,7 @@ internal fun framedCopy(original: File, target: File, guard: () -> Unit = {}): V
     converted
   }
 
-private fun rebuildVault(source: VaultFile, versions: Sequence<VaultRevision>, target: File,
+internal fun rebuildVault(source: VaultFile, versions: Sequence<VaultRevision>, target: File,
   version: Int, guard: () -> Unit): VaultRevision {
   val blocks = mutableMapOf<String,VaultBlock>()
   return RandomAccessFile(target,"rw").use { out ->
