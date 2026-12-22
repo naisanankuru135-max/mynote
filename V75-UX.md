@@ -44,3 +44,20 @@
 - [ユーザー目線での判断] 受領確認は対応版で相手が取り込んだ書き込み単位。全端末の一致やGoogle Driveへのアップロード完了を保証しない。
 - [ユーザー目線での判断] ロックは画面上のアクセス制限。出力・同期・バックアップには本文や添付が含まれる。共有先の閲覧権限を確認し、Web共有の終了、通知の非表示、ミラーの停止を行う。ウィジェットには公開ノート名と学習状況が出る。検索と直近ではロック状態に注意する。
 - 暗号化保管の別設計案は、Android Keystoreで端末側の鍵を保護し、既存のストリーム暗号化ライブラリを用いる。複数端末での復旧方法と移行の読み戻し試験を先に整え、明示的な選択で別コピーへ移行する。7.5は既存ファイルを変換しない。
+
+[7.5.0のコード](https://github.com/naisanankuru135-max/mynote/commit/49ef31eaef0c92ff2b91286bc0c82facc321d10c) でJVM 445件、[Android CI](https://github.com/naisanankuru135-max/mynote/actions/runs/51084026566)、[Android計装29件](https://github.com/naisanankuru135-max/mynote/actions/runs/51084025796)、[エミュレーター間同期26件](https://github.com/naisanankuru135-max/mynote/actions/runs/51084033819)に合格。Anki再取込とPDFの表示・文字抽出も確認しました。
+
+
+## 公開APKの検証記録
+
+[Android 13で7.4から上書き更新](https://github.com/naisanankuru135-max/mynote/actions/runs/51087484611)と[Android 15で新規起動](https://github.com/naisanankuru135-max/mynote/actions/runs/51087491039)に成功しました。Android 13の同じエミュレーターで各版5回の中央値を比較しました。
+
+|測定値|7.4.0|7.5.0|
+|---|---:|---:|
+|コールド起動|2,578 ms|1,939 ms|
+|起動時PSS|65,547 KiB|65,913 KiB|
+|起動時RSS|160,988 KiB|159,336 KiB|
+
+512 MiBのJVMで15秒間に処理できた筆画追加と表示範囲計算は、7.4の前回記録が各222万回、7.5の3回が各185万・198万・179万回でした。7.5の最終周の95パーセンタイルは追加が1,100〜1,700 ns、範囲計算が1,100〜1,400 nsです。対象のEditorStorage.ktとVerticalStripLayout.ktには差分がありませんが、別時点の測定で前回の処理回数に届きませんでした。実機での筆記性能が同じとは判断できません。
+
+7.4と7.5で通常・縮小ペンバーは時計を除いて一致し、3種類のPDF試料は描画見本が一致しました。文字保持版の「記入例」をPyMuPDF・pypdf・pdfplumberから抽出できました。Anki試料の再取込で既存カードの学習履歴が維持されました。
