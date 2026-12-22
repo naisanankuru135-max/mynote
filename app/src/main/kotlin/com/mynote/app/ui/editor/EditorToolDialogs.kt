@@ -41,7 +41,12 @@ internal fun ExtractDialog(vm: EditorViewModel, index: Int?, dismiss: () -> Unit
           count < 0 -> Text("ページ数を確認しています…")
           count == 0 -> Text("元のPDFを開けません。PDFのページで開き直すか、「書き出し」からノートを保存してください。")
           else -> {
-            Text("元のPDFは全${count}ページです。ノートの書き込みや編集を含めるには「書き出し」を使います。")
+            Text("元のPDFは全${count}ページです。「原稿だけ」にはノートの書き込みは入りません。")
+            val state=vm.uiState.value
+            val mapping=state.pages.withIndex().filter{it.value.pdfSourceFileName==state.currentPage?.pdfSourceFileName && it.value.pdfPageIndex!=null}.groupBy{it.value.pdfPageIndex}
+            pages?.take(12)?.forEach { n ->
+              Text("原稿 $n → ノート "+(mapping[n-1]?.joinToString { (it.index+1).toString() } ?: "該当なし"))
+            }
             OutlinedTextField(input, { input = it }, label = { Text("ページ番号（例 1, 3-5）") },
               isError = pages == null, singleLine = true,
               supportingText = { Text(if (pages == null) "1〜${count}の番号か、小さい順の範囲を入力してください" else "重複を除き、元の順に${pages.size}ページを保存") })
@@ -49,7 +54,7 @@ internal fun ExtractDialog(vm: EditorViewModel, index: Int?, dismiss: () -> Unit
         }
       }
     },
-    confirmButton = { if (count > 0) Button(enabled = pages != null, onClick = { pages?.let(save) }) { Text("保存先を選ぶ") } },
+    confirmButton = { if (count > 0) Button(enabled = pages != null, onClick = { pages?.let(save) }) { Text("原稿だけを保存") } },
     dismissButton = { Column {
       if (annotated != null) TextButton(enabled = pages != null, onClick = { pages?.let(annotated) }) { Text("書き込み付きで書き出す") }
       TextButton(onClick = dismiss) { Text("閉じる") }

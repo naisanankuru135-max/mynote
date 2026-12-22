@@ -45,7 +45,7 @@ object PdfFormAndSignatureHelper {
         val acro = doc.documentCatalog.acroForm ?: return@use emptyList()
         if (pdfPageIndex >= doc.numberOfPages) return@use emptyList()
         val targetPage = doc.getPage(pdfPageIndex)
-        val media = targetPage.mediaBox
+        val media = targetPage.cropBox
         val ptW = media.width.coerceAtLeast(1f)
         val ptH = media.height.coerceAtLeast(1f)
         val sx = pageWidthDp / ptW
@@ -53,8 +53,8 @@ object PdfFormAndSignatureHelper {
 
         val out = mutableListOf<PdfFormFieldEntry>()
         acro.fieldTree.forEach { field ->
-          val widgetOnPage = field.widgets.firstOrNull { w -> w.page == targetPage }
-            ?: if (pdfPageIndex == 0 && field.widgets.firstOrNull()?.page == null) field.widgets.firstOrNull() else null
+          val widgetOnPage = field.widgets.firstOrNull { w -> w.page?.cosObject === targetPage.cosObject || targetPage.annotations.any { it.cosObject === w.cosObject } }
+            ?: if (doc.numberOfPages == 1 && field.widgets.firstOrNull()?.page == null) field.widgets.firstOrNull() else null
           if (widgetOnPage == null) return@forEach
 
           val rect = widgetOnPage.rectangle?.let { r ->

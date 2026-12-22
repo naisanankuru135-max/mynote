@@ -181,6 +181,10 @@ internal val featureIds = mapOf(
   "コンパス" to "menu.070",
 )
 private val allIds = mapOf(
+  "プロ書出し" to "tool72.1",
+  "ページ表示" to "tool72.2",
+  "消しゴム" to "tool72.3",
+
   "ペンの色・太さ" to "extra.1",
   "教材＋メモ" to "extra.2",
   "左へ90°回転" to "extra.3",
@@ -191,12 +195,13 @@ private val allIds = mapOf(
   "このページを表紙にする" to "extra.9",
   "移動履歴とリンク" to "navigation.links",
   "ページ送りを連動" to "panes.link",
+  "余白をまとめて変更" to "page.margin.batch",
   "表紙を比較して選択" to "cover.compare",
   "取り込み元の資料を開く" to "source.open",
 ) + featureIds
 private val labelsById=allIds.entries.associate { it.value to it.key }
-private fun storeFeature(key:String)=allIds[key] ?: key
-private fun readFeature(id:String)=labelsById[id] ?: id
+internal fun storeFeature(key:String)=allIds[key] ?: key
+internal fun readFeature(id:String)=labelsById[id] ?: id
 
 internal fun featureKey(label: String): String = when (label) {
   "連動送りを解除" -> "ページ送りを連動"
@@ -572,7 +577,7 @@ internal fun EditorDirectory(
 
 @Composable
 internal fun SettingSwitch(label: String, value: Boolean, change: () -> Unit) {
-  Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(value, role = Role.Switch) { change() }, verticalAlignment = Alignment.CenterVertically) {
+  Row(Modifier.testTag(settingId(label)).fillMaxWidth().heightIn(min = 48.dp).toggleable(value, role = Role.Switch) { change() }, verticalAlignment = Alignment.CenterVertically) {
     Text(label, Modifier.weight(1f))
     Switch(checked = value, onCheckedChange = null)
   }
@@ -602,6 +607,23 @@ internal fun SettingLevel(label: String, value: Float, range: ClosedFloatingPoin
 }
 
 internal val settingIds=mapOf(
+  "1枚ずつ新しいページに追加" to "switch72.1",
+  "こすって消す" to "switch72.2",
+  "こすって消す感度" to "switch72.3",
+  "このノート専用の色・太さにする" to "switch72.4",
+  "ページ背景・PDF元データを含める" to "switch72.5",
+  "印刷で答えを隠す" to "switch72.6",
+  "強さ" to "switch72.7",
+  "白・明色ペンを白紙印刷時に自動黒反転" to "switch72.8",
+  "答えを隠す" to "switch72.9",
+  "終了日時を直接入力" to "switch72.10",
+  "罫線・方眼テンプレを含める" to "switch72.11",
+  "背景を含める" to "switch72.12",
+  "背景デコ・透かしを含める" to "switch72.13",
+  "蛍光ペンを含める" to "switch72.14",
+  "追加余白を除く" to "switch72.15",
+  "通常PDFを見開きで書き出す" to "switch72.16",
+  "音量" to "switch72.17",
   "タッチ パン 移動 なげなわ 無効 指で描く" to "setting.1",
   "消す対象 フィルタ" to "setting.2",
   "筆圧 ペンに戻る" to "setting.3",
@@ -649,5 +671,5 @@ internal val settingIds=mapOf(
 internal fun settingId(label:String)=when(label){
   "横向き 位置"->"setting.44"
   "縦向き 位置"->"setting.45"
-  else->settingIds[label] ?: "setting."+label
+  else->settingIds[label] ?: settingIds[label.substringBefore("（")] ?: "setting."+label
 }

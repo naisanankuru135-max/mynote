@@ -74,9 +74,11 @@ object FreeMediaSearchClient {
       }
       val ctx=kotlinx.coroutines.currentCoroutineContext()
       val bytes=conn.inputStream.use { it.limitedBytes(16*MIB){ctx.ensureActive()} }
+      if(conn.contentLengthLong>=0L && conn.contentEncoding==null)
+        require(bytes.size.toLong()==conn.contentLengthLong){"画像が途中で切れました。もう一度お試しください"}
       val opts=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
       android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)
-      require(opts.outWidth.toLong()*opts.outHeight<=16_000_000L){"画像が大きすぎます。小さい画像を選んでください"}
+      require(opts.outWidth>0 && opts.outHeight>0 && opts.outWidth.toLong()*opts.outHeight<=16_000_000L){"画像が大きすぎます。小さい画像を選んでください"}
       Result.success(bytes)
     } catch (e: Exception) {
       Result.failure(e)
@@ -97,7 +99,7 @@ object FreeMediaSearchClient {
       }
       val code = conn.responseCode
       val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-      val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+      val text = stream?.use { it.limitedBytes(4*MIB).toString(Charsets.UTF_8) }.orEmpty()
       if (code !in 200..299) throw IOException("検索エラー HTTP $code: ${text.take(160)}")
       return text
     } finally {

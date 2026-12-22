@@ -51,6 +51,7 @@ object PdfEditPreviewCache {
     root: File,
     maxFiles: Int = MAX_FILES,
     maxBytes: Long = MAX_BYTES,
+    protectedFile: File? = null,
   ) {
     if (!root.exists()) return
     val pdfFiles = root.walkTopDown()
@@ -62,6 +63,7 @@ object PdfEditPreviewCache {
     var count = pdfFiles.size
     for (file in pdfFiles) {
       if (count <= maxFiles && totalBytes <= maxBytes) break
+      if (file == protectedFile) continue
       val len = file.length()
       if (file.delete()) {
         totalBytes -= len

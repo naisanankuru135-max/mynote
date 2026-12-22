@@ -12,7 +12,7 @@ import androidx.compose.ui.semantics.*
 
 @Composable
 internal fun EditorModes(page: String, pdf: Boolean, tool: EditorTool, select: (EditorTool)->Unit,
-  write: (String)->Unit, sign: ()->Unit, last: Boolean, append: ()->Unit, study:(()->Unit)?=null) {
+  write: (String)->Unit, sign: ()->Unit, last: Boolean, append: ()->Unit, study:(()->Unit)?=null,pdfHint:String="修正する文字をタップ") {
   val drafts = rememberSaveableStateHolder()
   drafts.SaveableStateProvider(page) {
     var text by rememberSaveable { mutableStateOf("") }
@@ -48,7 +48,7 @@ internal fun EditorModes(page: String, pdf: Boolean, tool: EditorTool, select: (
         }
         if(pdf && tool==EditorTool.PDF_TEXT_EDIT) {
           Row(Modifier.horizontalScroll(rememberScrollState()),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-            Text("　修正する文字をタップ",style=MaterialTheme.typography.labelSmall)
+            Text("　"+pdfHint,style=MaterialTheme.typography.labelSmall)
             TextButton({typing=true; select(EditorTool.PAN)}) {Text("書き足す")}
             TextButton(sign){Text("記入・署名")}
           }

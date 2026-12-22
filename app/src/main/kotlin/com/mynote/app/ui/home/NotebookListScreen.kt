@@ -293,11 +293,13 @@ fun NotebookListScreen(
     }
   }
 
+  var batchSources by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(emptyList<android.net.Uri>()) }
+
   val multiPdfPickerLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.OpenMultipleDocuments(),
   ) { uris ->
     if (uris.isNotEmpty()) {
-      viewModel.importMultiplePdfNotebooks(context, uris)
+      batchSources=uris
     }
   }
 
@@ -1079,17 +1081,22 @@ fun NotebookListScreen(
   val destination = remember(uiState.selectedFolderId, uiState.folders) {
     (listOf("マイノート") + buildFolderBreadcrumb(uiState.selectedFolderId, uiState.folders).map { it.name }).joinToString(" › ")
   }
+  if(batchSources.isNotEmpty()) PdfBatchReview(batchSources,destination,uiState.selectedFolderId,repository,
+    {batchSources=emptyList()},{ viewModel.importMultiplePdfNotebooks(context,it) },onOpenNotebook)
   reviewUri?.let { uri ->
     fun discard(){ if(importKind==ImportKind.PHOTO) discardCapture(context,uri);reviewUri=null }
     ImportReview(uri, importKind, destination, ::discard, {
       discard()
       if (importKind == ImportKind.PHOTO) launchCameraCapture() else launchDocumentScanner()
-    }, rescan = { launchDocumentScanner(it) }, scanner = { discard(); launchDocumentScanner() }, busy = replacing, notice = if (importKind == ImportKind.SCAN) scanNotice else null) { highContrast, prepared, angle, margin, firstSection ->
+    }, rescan = { launchDocumentScanner(it) }, scanner = { discard(); launchDocumentScanner() }, busy = replacing, notice = if (importKind == ImportKind.SCAN) scanNotice else null) { highContrast, prepared, angle, margin, firstSection, purpose, staged ->
       reviewUri = null
       when (importKind) {
-        ImportKind.PDF, ImportKind.SCAN -> viewModel.importPdf(context, prepared, onOpenNotebook)
+        ImportKind.PDF, ImportKind.SCAN -> viewModel.importPdf(context, prepared, { book ->
+          if(purpose!="注釈") context.getSharedPreferences("pdf_start",0).edit().putString(book,purpose).apply()
+          onOpenNotebook(book)
+        })
         ImportKind.PHOTO -> viewModel.importImageAsNotebook(context, uri, onOpenNotebook, highContrast,angle,margin)
-        ImportKind.OFFICE -> viewModel.importOfficeOrEpub(context, uri, onOpenNotebook,firstSection)
+        ImportKind.OFFICE -> viewModel.importOfficeOrEpub(context, uri, onOpenNotebook,firstSection,staged)
         ImportKind.MARKDOWN -> viewModel.importMarkdownAsNotebook(context, uri, onOpenNotebook)
       }
     }

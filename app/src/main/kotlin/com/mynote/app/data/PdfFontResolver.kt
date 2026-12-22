@@ -162,7 +162,7 @@ object PdfFontResolver {
     val target = File(dir, fileName)
     if (target.exists() && target.length() > 100_000L) return target
 
-    val tmp = File(dir, "$fileName.part")
+    val tmp = File.createTempFile("font_", ".part",dir)
     var conn: HttpURLConnection? = null
     return try {
       conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
@@ -174,11 +174,19 @@ object PdfFontResolver {
         return null
       }
       conn.inputStream.buffered().use { input ->
-        tmp.outputStream().use { out -> input.copyTo(out) }
+        tmp.outputStream().use { out -> val buffer=ByteArray(32768)
+          var total=0
+          while(true){
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
+            val n=input.read(buffer)
+            if(n<0)break
+            total+=n
+            require(total<=32*1024*1024)
+            out.write(buffer,0,n)
+          } }
       }
       if (tmp.length() > 100_000L) {
-        if (target.exists()) target.delete()
-        tmp.renameTo(target)
+        java.nio.file.Files.move(tmp.toPath(),target.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         target
       } else {
         tmp.delete()
@@ -188,6 +196,7 @@ object PdfFontResolver {
       if (tmp.exists()) tmp.delete()
       null
     } finally {
+      tmp.delete()
       conn?.disconnect()
     }
   }

@@ -575,6 +575,8 @@ data class PdfExportOptions(
   val asSpread: Boolean = false,
   val pageSelection: Set<String> = emptySet(),
   val coverRevealedTapes: Boolean = false,
+  val pdfPurpose: String = "auto",
+  val originalPaper:Boolean=false,
 )
 
 /**
@@ -726,6 +728,7 @@ data class PageObjects(
   val internalLinks: List<InternalLinkItem> = emptyList(),
   val fillRegions: List<ClosedFillRegion> = emptyList(),
   val formFieldValues: Map<String, String> = emptyMap(),
+  val formAppearances: List<PdfDirectEditRecord> = emptyList(),
   val comments: List<PageCommentThread> = emptyList(),
 )
 

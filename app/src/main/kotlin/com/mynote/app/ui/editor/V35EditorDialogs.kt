@@ -159,6 +159,8 @@ fun FunctionGraphPlotterDialog(
 fun PdfFormAndSignatureDialog(
   formFields: List<PdfFormFieldEntry>,
   savedSignatures: List<SignatureStamp>,
+  saving:Boolean,
+  feedback:String?,
   onSaveFormValues: (Map<String, String>) -> Unit,
   onSaveSignature: (name: String, svgContent: String) -> Unit,
   onInsertSignatureSvg: (svgContent: String) -> Unit,
@@ -176,15 +178,16 @@ fun PdfFormAndSignatureDialog(
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("✍ PDFフォーム入力 ＆ 電子署名", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
+    title = { Text("フォームと手書きサイン", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
-        var signing by remember { mutableStateOf(formFields.isEmpty()) }
+        var signing by remember(formFields) { mutableStateOf(formFields.isEmpty()) }
         Row {
           TextButton({ signing = false }) { Text("フォーム ${formFields.size}件") }
           TextButton({ signing = true }) { Text("署名") }
         }
         if (signing) {
+        Text("サインは見た目のみです。証明書による電子署名ではありません。")
         Text("サインは現在のページに貼り付けます。書き込みを含む別ファイルは「書き出し」から保存します。", style = MaterialTheme.typography.bodySmall)
         Text("① 保存済み透過サインスタンプ（1タップ貼付）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         if (savedSignatures.isEmpty()) {
@@ -249,7 +252,16 @@ fun PdfFormAndSignatureDialog(
         if (formFields.isEmpty()) {
           Text("このページには編集可能な AcroForm 項目がありません（通常ページまたは平坦化済みPDF）。", style = MaterialTheme.typography.bodySmall)
         } else {
-          formFields.forEach { field ->
+          var cursor by remember(formFields){mutableStateOf(-1)}
+          val blanks=formFields.indices.filter{fieldDrafts[formFields[it].fullyQualifiedName].isNullOrBlank()}
+          Text("未記入 ${blanks.size}件"+if(cursor>=0)" · ${cursor+1} / ${formFields.size}" else "")
+          Row {
+            TextButton({ cursor=if(cursor<=0)formFields.lastIndex else cursor-1 }){Text("前へ")}
+            TextButton({ cursor=(cursor+1)%formFields.size }){Text("次へ")}
+            TextButton({cursor=-1}){Text("一覧")}
+          }
+          blanks.forEach { i -> TextButton({cursor=i}){Text("未記入 · "+formFields[i].fullyQualifiedName)} }
+          (if(cursor<0)formFields else listOf(formFields[cursor])).forEach { field ->
             val cur = fieldDrafts[field.fullyQualifiedName].orEmpty()
             if (field.kind == PdfFormFieldKind.CHECKBOX) {
               val checked = cur.equals("true", ignoreCase = true) || cur == "1"
@@ -269,7 +281,10 @@ fun PdfFormAndSignatureDialog(
               )
             }
           }
-          Button(onClick = { onSaveFormValues(fieldDrafts.toMap()); onDismiss() }, modifier = Modifier.fillMaxWidth()) {
+          var attempted by remember { mutableStateOf(false) }
+          if(saving) Text("記入内容を確認しています…")
+          else if(attempted && !feedback.isNullOrBlank()) Text(feedback)
+          Button(enabled=!saving,onClick = { attempted=true;onSaveFormValues(fieldDrafts.toMap()) }, modifier = Modifier.fillMaxWidth()) {
             Text("PDFフォーム内容を書き込み保存")
           }
           }

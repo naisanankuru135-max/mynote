@@ -283,6 +283,7 @@ interface NotebookRepository {
     extensionLower: String,
     folderId: String? = null,
     firstSection:Int=1,
+    preparedSections:File?=null,
   ): NotebookMeta? = null
   suspend fun createNotebookFromWebClip(urlString: String, folderId: String? = null): Result<NotebookMeta> =
     Result.failure(UnsupportedOperationException())
@@ -3017,8 +3018,9 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     extensionLower: String,
     folderId: String?,
     firstSection:Int,
+    preparedSections:File?,
   ): NotebookMeta? = withContext(Dispatchers.IO) {
-    val sections = context.contentResolver.openInputStream(uri)?.use { inp ->
+    val sections = if(preparedSections?.isFile==true)readSections(preparedSections,firstSection) else context.contentResolver.openInputStream(uri)?.use { inp ->
       OfficeAndEpubConverter.extractSectionsFromArchive(inp, extensionLower).drop((firstSection-1).coerceAtLeast(0))
     }.orEmpty()
     if (sections.isEmpty()) return@withContext null

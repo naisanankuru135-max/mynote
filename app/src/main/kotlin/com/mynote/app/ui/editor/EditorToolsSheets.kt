@@ -1389,6 +1389,8 @@ fun ColorPickerSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExportSheet(
+  paged:Boolean=true,
+  canKeepText:Boolean=true,
   selection: Set<String> = emptySet(),
   scopeLabel: String = "全ページ",
   pageCount: Int = 1,
@@ -1422,7 +1424,10 @@ fun ExportSheet(
   var excludedLayerIds by remember { mutableStateOf(emptySet<String>()) }
   var quality by remember { mutableFloatStateOf(82f) }
 
+  var purpose by remember{mutableStateOf("auto")}
+  var trim by remember{mutableStateOf(false)}
   fun buildOptions() = PdfExportOptions(
+    pdfPurpose=purpose,originalPaper=trim && !asSpread && purpose!="text",
     asSpread = canSpread && asSpread,
     pageSelection = selection, coverRevealedTapes = includeTapes,
     includeBackground = includeBg,
@@ -1486,14 +1491,32 @@ fun ExportSheet(
         }
       }
       if (output == 0) {
-      if (canSpread) {
+      Row(Modifier.horizontalScroll(rememberScrollState())){
+        for((id,name) in listOf("auto" to "標準","safe" to "授業配布","text" to "文字保持","visual" to "印刷・見た目優先")){
+          if(id=="safe"&&!paged)continue
+          FilterChip(purpose==id,{
+            purpose=id;asSpread=false;includeBg=true;includeTapes=true
+            if(id=="visual"||id=="safe")quality=100f
+          },{Text(name)},enabled=id!="text"||canKeepText)
+        }
+      }
+      Text(when(purpose){
+        "safe"->"各ページを画像に固定し、テープを閉じます。検索・リンク・注釈の取り外しはできません。見本で隠す範囲を確認してください。"
+        "text"->"原稿の文字とリンクを可能な範囲で保持。置換前の文字が残る場合があります。機密資料には使わないでください。"
+        "visual"->"PDF原稿を画像にして書き込みを重ねます。原文の検索・リンクは使えません。"
+        else->"検索とリンクは原稿・編集内容によります。隠した答えを配る場合は授業配布を選びます。"
+      },style=MaterialTheme.typography.bodySmall)
+      if(!canKeepText)Text("文字保持には回転と余白のないPDFが必要です",style=MaterialTheme.typography.bodySmall)
+      Text("容量の目安　"+if(purpose=="text")"元のPDF＋注釈分" else "${pageCount*100} KB〜${pageCount*3} MB程度（画像量で変動）",style=MaterialTheme.typography.bodySmall)
+      if(!asSpread && purpose!="text" && paged)SettingSwitch("追加余白を除く（外側の筆跡は出力しない）",trim){trim=!trim}
+      if (canSpread && purpose!="safe" && purpose!="text") {
         SettingSwitch("通常PDFを見開きで書き出す", asSpread) { asSpread = !asSpread }
         if (asSpread) Text("見開きの綴じ方向と表紙設定を使います。PDFの元の文字は画像になります。", style = MaterialTheme.typography.bodySmall)
       }
-      SettingSwitch("ページ背景・PDF元データを含める", includeBg) { includeBg = !includeBg }
+      if(purpose!="text" && purpose!="safe")SettingSwitch("ページ背景・PDF元データを含める", includeBg) { includeBg = !includeBg }
       SettingSwitch("罫線・方眼テンプレを含める", includeTemplateLines) { includeTemplateLines = !includeTemplateLines }
       SettingSwitch("背景デコ・透かしを含める", includeDecors) { includeDecors = !includeDecors }
-      SettingSwitch("答えを隠す（開いたテープも閉じる）", includeTapes) { includeTapes = !includeTapes }
+      if(purpose!="safe") SettingSwitch("答えを隠す（開いたテープも閉じる）", includeTapes) { includeTapes = !includeTapes }
       SettingSwitch("蛍光ペンを含める", includeHighlighters) { includeHighlighters = !includeHighlighters }
       SettingSwitch("白・明色ペンを白紙印刷時に自動黒反転", autoInvertWhiteInk) { autoInvertWhiteInk = !autoInvertWhiteInk }
 

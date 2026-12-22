@@ -145,7 +145,13 @@ internal fun ToolbarPreview(state: EditorUiState) {
 
 internal fun matchesSetting(query: String, section: String, keywords: String): Boolean {
   val words = query.trim().split(Regex("\\s+")).filter { it.isNotBlank() && !section.contains(it, true) }
-  return words.isNotEmpty() && words.all { keywords.contains(it, true) }
+  val synonyms = when(settingId(keywords)){
+    settingId("左利き HUD 白紙 ページ番号 ダーク ズーム") -> " 左手 右手 右利き"
+    settingId("横罫 方眼 無地") -> " 罫線 用紙"
+    settingId("見開き 綴じ 右開き 中央 表紙 A3") -> " 2ページ 二ページ"
+    else -> ""
+  }
+  return words.isNotEmpty() && words.all { (keywords+synonyms).contains(it, true) }
 }
 
 @Composable

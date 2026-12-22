@@ -467,7 +467,9 @@ private fun SingleEditorPane(
   var showPaperStudioSheet by androidx.compose.runtime.saveable.rememberSaveable(notebookId) { mutableStateOf(false) }
   var showCopyPageNotebookDialog by remember { mutableStateOf(false) }
   var choosePolygon by remember { mutableStateOf(false) }
+  var marginScope by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(false)}
   var showExtractPdfDialog by remember { mutableStateOf(false) }
+  var extractSource by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
   var pendingExtractPages by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(listOf<Int>()) }
   var mirrorPresentation by remember { mutableStateOf<ExternalMirrorPresentation?>(null) }
 
@@ -556,6 +558,7 @@ private fun SingleEditorPane(
     if (joined) bookMetrics(uiState.pages, uiState.meta?.coverAlone == true, uiState.meta?.rightBinding == true, uiState.meta?.hideSpine == true)
     else VerticalStripLayout.computeMetrics(uiState.pages, horizontal = uiState.pageLayoutMode == PageLayoutMode.HORIZONTAL_CONTINUOUS)
   }
+  val annotationHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
   val annotationList = androidx.compose.foundation.lazy.rememberLazyListState()
   var spotlight by remember { mutableStateOf<Pair<Int, Float>?>(null) }
   LaunchedEffect(spotlight) {
@@ -771,7 +774,7 @@ private fun SingleEditorPane(
   ) { uri ->
     if(uri==null) showExportSheet=true
     if (uri != null) {
-      viewModel.extractPagesToPdf(context, pendingExtractPages, uri)
+      if(extractSource!=viewModel.uiState.value.currentPage?.id) showExtractPdfDialog=true else viewModel.extractPagesToPdf(context, pendingExtractPages, uri)
     }
   }
 
@@ -945,6 +948,22 @@ private fun SingleEditorPane(
 
   val meta = uiState.meta
   val page = uiState.currentPage
+  LaunchedEffect(notebookId,page?.id) {
+    if(page!=null) {
+      val prefs=context.getSharedPreferences("pdf_start",0)
+      val purpose=prefs.getString(notebookId,null) ?: return@LaunchedEffect
+      prefs.edit().remove(notebookId).apply()
+      when(purpose) {
+        "教材＋メモ" -> showStudy=true
+        "本文編集" -> viewModel.selectTool(EditorTool.PDF_TEXT_EDIT)
+      }
+    }
+  }
+  LaunchedEffect(page?.id,page?.rotationDegrees,page?.pdfPageIndex,page?.pdfSourceFileName,uiState.activeTool) {
+    viewModel.inspectCurrentPdf()
+  }
+  if(marginScope)MarginScope(uiState,viewModel){marginScope=false}
+  if(viewModel.adjustingMargins.value)AlertDialog({},title={Text("余白を反映中…")},confirmButton={androidx.compose.material3.LinearProgressIndicator()})
   var oldLink by remember(notebookId,page?.id){mutableStateOf<com.mynote.app.data.InternalLinkItem?>(null)}
   fun visit(link:com.mynote.app.data.InternalLinkItem){
     if(link.targetPageId==null) oldLink=link else viewModel.followLink(link,onOpenNotebook)
@@ -1356,7 +1375,19 @@ private fun SingleEditorPane(
 
         // 8c. C-08: PDF Highlight & Annotations Sidebar
         if (uiState.showAnnotationsSidebar) {
+          annotationHolder.SaveableStateProvider(notebookId) {
           AnnotationsSidebarPanel(
+            inkSummary = { leaf ->
+              leaf.layers.filter { it.isVisible }.mapNotNull { layer ->
+                val strokes = if (leaf.id == uiState.currentPage?.id) uiState.layerStrokes[layer.id].orEmpty()
+                  else repository.loadLayerStrokes(notebookId,leaf.id,layer.id)
+                val first = strokes.firstOrNull()?.stroke ?: return@mapNotNull null
+                val point = androidx.ink.strokes.StrokeInput()
+                first.inputs.populate(0,point)
+                val markers = strokes.count { it.effectiveToolType == com.mynote.app.data.PenToolType.HIGHLIGHTER }
+                "${layer.name} · ${strokes.size}画（蛍光 $markers）" to point.y
+              }
+            },
             listState = annotationList,
             locate = { index, y ->
               viewModel.jumpToMindMapSource(index, y, viewportSize.width.toFloat(), viewportSize.height.toFloat(), density)
@@ -1373,6 +1404,7 @@ private fun SingleEditorPane(
             onClose = viewModel::closeDock,
             modifier = Modifier.fillMaxSize(),
           )
+          }
         }
 
         if (uiState.showQuickAccessDrawer) {
@@ -2527,7 +2559,7 @@ private fun SingleEditorPane(
             onOpenTabs = if (simple) ({ showTabs = !showTabs }) else null,
             title = if (paneKey == "secondary") "② 編集　${meta.title}" else meta.title,
             mode = meta.mode,
-            hasPdf = meta.hasPdf,
+            hasPdf = page.pdfPageIndex!=null,
             pageIndex = uiState.startIndex,
             coverOnly = joined && meta.coverAlone && uiState.startIndex == 0,
             saving = uiState.savingEdits,
@@ -2567,7 +2599,10 @@ private fun SingleEditorPane(
           if (meta.mode != NotebookMode.DOCUMENT) EditorModes(page.id,page.pdfPageIndex != null,
             uiState.activeTool,viewModel::modeTool,{viewModel.addTextBox(it,viewportCenterWorld)},
             {viewModel.loadCurrentPageFormFields(); activeV35Dialog="form_sig"},
-            meta.mode==NotebookMode.PAGED && uiState.currentPageIndex==uiState.pages.lastIndex,viewModel::addPage,if(page.pdfPageIndex!=null || page.memoFor!=null) ({showStudy=true}) else null)
+            meta.mode==NotebookMode.PAGED && uiState.currentPageIndex==uiState.pages.lastIndex,viewModel::addPage,if(page.pdfPageIndex!=null || page.memoFor!=null) ({showStudy=true}) else null,uiState.pdfAccess.message)
+          if(uiState.activeTool==EditorTool.PDF_TEXT_EDIT && page.pdfPageIndex!=null)
+            PdfControls(uiState,viewModel,{showInsertSheet=true},{showPageOverviewSheet=true},viewModel::toggleAnnotationsSidebar,
+              {showExportSheet=true},{marginScope=true})
           if (if (simple) showTabs else uiState.openTabMetas.size > 1) {
             Row(
               modifier = Modifier
@@ -3652,6 +3687,8 @@ private fun SingleEditorPane(
       if (exportIds.isEmpty()) uiState.pages else uiState.pages.filter { it.id in exportIds }
     }
     ExportSheet(
+      paged=meta.mode==NotebookMode.PAGED,
+      canKeepText=exportPages.any{it.pdfPageIndex!=null} && exportPages.all{it.pdfPageIndex==null || it.rotationDegrees==0 && it.margin==com.mynote.app.data.PageMargin()},
       selection = exportIds,
       scopeLabel = if (exportIds.isEmpty()) "全${uiState.pages.size}ページ" else
         "選択${exportIds.size}枚　ノート順 " + uiState.pages.mapIndexedNotNull { i, p ->
@@ -3664,7 +3701,7 @@ private fun SingleEditorPane(
           com.mynote.app.data.bookOrder(exportPages.size, meta.coverAlone, meta.rightBinding)
             .elementAtOrNull(index).orEmpty().map { exportPages[it] }
         } else listOfNotNull(exportPages.getOrNull(index))
-        com.mynote.app.data.PdfHelper.handoutSample(repository, meta, leaves, opts)
+        com.mynote.app.data.PdfHelper.handoutSample(repository, meta, leaves, opts,context)
       },
       canSpread = meta.mode == NotebookMode.PAGED && exportPages.size > 1,
       onDismiss = { showExportSheet = false; exportIds = emptySet() },
@@ -3860,6 +3897,7 @@ private fun SingleEditorPane(
             else android.widget.Toast.makeText(context,"PDFのページを開いてください",android.widget.Toast.LENGTH_LONG).show()
           })
           if(uiState.pages.any{it.pdfPageIndex!=null}) action("表示・移動","教材＋メモ",true){showStudy=true}
+          action("ノート・用紙","余白をまとめて変更"){marginScope=true}
           action("編集・挿入", "挿入・余白・表", !meta.hasPdf) { showInsertSheet = true }
           action("編集・挿入", "元に戻す", run = viewModel::undo)
           action("編集・挿入", "やり直し", run = viewModel::redo)
@@ -4312,6 +4350,7 @@ private fun SingleEditorPane(
         showExportSheet = true
       }
     }) {
+      extractSource = uiState.currentPage?.id.orEmpty()
       pendingExtractPages = it
       showExtractPdfDialog = false
       extractPdfCreateLauncher.launch("${meta.title}_extracted.pdf")
@@ -4362,9 +4401,10 @@ private fun SingleEditorPane(
       formFields = uiState.pageFormFields,
       savedSignatures = uiState.settings.savedSignatures,
       onSaveFormValues = { vals ->
-        activeV35Dialog = null
-        viewModel.saveCurrentPageFormValues(context, vals)
+        viewModel.saveCurrentPageFormValues(vals) { if(activeV35Dialog=="form_sig")activeV35Dialog=null }
       },
+      saving=uiState.isRebuildingPdfPreview,
+      feedback=uiState.statusMessage,
       onSaveSignature = viewModel::saveSignatureStamp,
       onInsertSignatureSvg = { svg ->
         activeV35Dialog = null

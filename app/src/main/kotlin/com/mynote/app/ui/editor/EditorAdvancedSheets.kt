@@ -873,7 +873,8 @@ internal fun EditorMoreMenuSheet(
   val applyTemplateCurrentOnly = scopeIndex == 0
 
   var tag by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
-  var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+  var savedSection by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+  val section = readFeature(savedSection)
   var group by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
   var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
   var discard by remember { mutableStateOf(false) }
@@ -882,7 +883,7 @@ internal fun EditorMoreMenuSheet(
     when {
       section == "タイトル・タグ" && (titleEdit != title || tagsEdit != tags || tag.isNotBlank()) -> discard = true
       close -> onDismiss()
-      section.isNotEmpty() -> section = ""
+      section.isNotEmpty() -> savedSection = ""
       query.isNotEmpty() -> query = ""
       group.isNotEmpty() -> group = ""
       else -> onDismiss()
@@ -895,7 +896,7 @@ internal fun EditorMoreMenuSheet(
       tagsEdit = tags
       tag = ""
       discard = false
-      section = ""
+      savedSection = ""
     }) { Text("破棄して戻る") } },
     dismissButton = { TextButton(onClick = { discard = false }) { Text("編集を続ける") } })
   ActionDialog({ leave(false) }) {
@@ -905,7 +906,7 @@ internal fun EditorMoreMenuSheet(
           add(PanelAction(group, label, keywords = keywords, featured = featured) { onDismiss(); run() })
         }
         fun setting(label: String, keywords: String, featured: Boolean = false) {
-          add(PanelAction("設定", label, keywords = keywords, featured = featured) { section = label })
+          add(PanelAction("設定", label, keywords = keywords, featured = featured) { savedSection = storeFeature(label) })
         }
         tool("表示・移動", "ノート内検索・置換", true, run = onOpenSearch)
         tool("表示・移動", "集中モード", true, "フォーカス 全画面", onToggleFocusMode)
@@ -978,7 +979,7 @@ internal fun EditorMoreMenuSheet(
           addTag()
           if (titleEdit != title) onEditTitle(titleEdit.trim())
           if (tagsEdit != tags) onEditTags(tagsEdit.replace('、', ',').replace('，', ','))
-          section = ""
+          savedSection = ""
         }) { Text("変更を保存") }
       } else TextButton(onClick = { leave(true) }) { Text("閉じる") }
     }
@@ -1023,8 +1024,8 @@ internal fun EditorMoreMenuSheet(
         }
         if (section == "ペン・指・ページ表示") {
           Row {
-            TextButton({ section = "消しゴム" }) { Text("消しゴムの設定 ›") }
-            TextButton({ section = "ページ表示" }) { Text("ページ表示の設定 ›") }
+            TextButton({ savedSection = storeFeature("消しゴム") }) { Text("消しゴムの設定 ›") }
+            TextButton({ savedSection = storeFeature("ページ表示") }) { Text("ページ表示の設定 ›") }
           }
         }
         if (section == "消しゴム") {

@@ -4,6 +4,11 @@ import com.mynote.app.data.forExport
 
 import com.mynote.app.data.limitedBytes
 import com.mynote.app.data.transferLimited
+import com.mynote.app.data.PdfAccess
+import com.mynote.app.data.leafKey
+import com.mynote.app.data.originalPdf
+import com.mynote.app.data.replacements
+import com.mynote.app.data.PdfRevision
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -261,6 +266,7 @@ data class EditorUiState(
   val extractedPdfParagraphsByPage: Map<String, List<ExtractedPdfParagraph>> = emptyMap(),
   val activePdfEditSession: ActivePdfTextEditSession? = null,
   val isRebuildingPdfPreview: Boolean = false,
+  val pdfAccess:PdfAccess=PdfAccess.NONE,
   val smartInversion: Boolean = false,
   val isReadingMode: Boolean = false,
   val canUndo: Boolean = false,
@@ -2616,7 +2622,7 @@ class EditorViewModel(
       }
       if (prevObjects != snapshot.pageObjects) {
         persistObjects(snapshot.pageId, snapshot.pageObjects)
-        if (prevObjects.pdfTextEdits != snapshot.pageObjects.pdfTextEdits) {
+        if (prevObjects.replacements != snapshot.pageObjects.replacements) {
           syncPdfPreviewForPage(targetPage, snapshot.pageObjects)
         }
       }
@@ -4427,6 +4433,54 @@ class EditorViewModel(
 
   // --- Page Margins (Expansion & Trimming) ---
 
+  val adjustingMargins=androidx.compose.runtime.mutableStateOf(false)
+  internal fun applyMargins(indices:Set<Int>,margin:PageMargin){
+    if(adjustingMargins.value)return
+    val original=_uiState.value
+    if(indices==setOf(original.currentPageIndex)){updatePageMargin(margin);return}
+    adjustingMargins.value=true
+    viewModelScope.launch {
+      var count=0
+      try {
+        waitForPageWrites()
+        for(index in indices){
+          val page=original.pages.getOrNull(index)?:continue
+          if(page.margin==margin){count++;continue}
+          check(_uiState.value.pages.getOrNull(index)?.id==page.id)
+          if(index==original.currentPageIndex){updatePageMargin(margin);count++;continue}
+          val dx=margin.leftDp-page.margin.leftDp
+          val dy=margin.topDp-page.margin.topDp
+          val move=dx!=0f||dy!=0f
+          val shifted=if(move)withContext(Dispatchers.IO){
+            val layers=page.layers.associate { layer->
+              layer.id to StrokeTransform.translateStrokes(repository.loadLayerStrokes(notebookId,page.id,layer.id),dx,dy)
+            }
+            val objects=StrokeTransform.translateObjects(repository.loadPageObjects(notebookId,page.id),dx,dy)
+            layers to objects
+          }else null
+          val st=_uiState.value
+          check(st.pages[index]==page && st.currentPage?.id==original.currentPage?.id)
+          if(shifted!=null){
+            shifted.first.forEach{(id,lines)->persistLayer(page.id,id,lines)}
+            persistObjects(page.id,shifted.second)
+          }
+          _uiState.update{now->
+            now.copy(pages=now.pages.toMutableList().apply{set(index,page.copy(margin=margin))},
+              stripPageObjects=if(shifted!=null && page.id in now.stripPageObjects)now.stripPageObjects+(page.id to shifted.second) else now.stripPageObjects,
+              stripLayerStrokes=if(shifted!=null && page.id in now.stripLayerStrokes)now.stripLayerStrokes+(page.id to shifted.first) else now.stripLayerStrokes,
+              bookmarks=now.bookmarks.map{if(it.pageIndex==index)it.copy(worldX=it.worldX+dx,worldY=it.worldY+dy)else it})
+          }
+          persistDocument()
+          if(move)waitForPageWrites()
+          count++
+        }
+        reportStatus("余白を ${count} 枚に適用しました")
+      }catch(c:kotlinx.coroutines.CancellationException){throw c}
+      catch(_:Exception){reportStatus("余白を ${count} 枚に適用して停止しました。保存先を確認してください")}
+      finally{adjustingMargins.value=false}
+    }
+  }
+
   fun updatePageMargin(margin: PageMargin) {
     val state = _uiState.value
     val idx = state.currentPageIndex
@@ -5556,7 +5610,11 @@ class EditorViewModel(
               table.cells.forEachIndexed { i, value -> match(idx, "表", value, target = "${p.id}:table:${table.id}:$i") }
             }
             objs.pdfHighlights.forEach { match(idx, "PDFのハイライト", it.extractedText) }
-            objs.comments.forEach { match(idx, "コメント", it.body) }
+            objs.comments.forEach { thread ->
+              match(idx, "コメント", thread.body)
+              thread.replies.forEach { match(idx,"返信",it.text) }
+            }
+            objs.replacements.forEach { match(idx,"PDFの変更",it.newText) }
             match(idx, "手書き", p.recognizedHandwritingText)
           }
           if (state.pages.isNotEmpty()) state.audioClips.forEach { clip ->
@@ -5892,7 +5950,7 @@ class EditorViewModel(
     viewModelScope.launch {
       try {
         outputStream.use {
-          PdfHelper.exportPageToPng(repository, notebookId, meta, page, it, includeBg, includeTapes)
+          PdfHelper.exportPageToPng(repository, notebookId, meta, page, it, includeBg, includeTapes,getApplication<Application>())
         }
         _uiState.update { it.copy(statusMessage = "PNG画像を書き出しました") }
         onDone(true)
@@ -5920,6 +5978,7 @@ class EditorViewModel(
     viewModelScope.launch {
       try {
         outputStream.use {
+          waitForPageWrites()
           PdfHelper.exportNotebookToPdf(
             repository = repository,
             document = doc,
@@ -5930,6 +5989,8 @@ class EditorViewModel(
         }
         _uiState.update { it.copy(statusMessage = "PDFを書き出しました") }
         onDone(true)
+      } catch (_:OutOfMemoryError){
+        reportStatus("PDFが大きすぎます。ページを分けて保存してください");onDone(false)
       } catch (e: Exception) {
         _uiState.update { it.copy(statusMessage = "PDF書き出し失敗: ${e.message ?: "エラー"}") }
         onDone(false)
@@ -6082,73 +6143,52 @@ class EditorViewModel(
 
   // --- Direct PDF Content Stream Text Editing (Spec B) ---
 
-  private fun ensureExtractedPdfParagraphsForVisiblePages() {
-    val state = _uiState.value
-    val meta = state.meta ?: return
-    val indicesToLoad = if (isContinuousStrip(state)) state.displayRange.toList() else listOf(state.currentPageIndex)
-    val pagesNeedingExtract = indicesToLoad.mapNotNull { idx -> state.pages.getOrNull(idx) }
-      .filter { p -> (meta.hasPdf || p.pdfSourceFileName != null) && p.pdfPageIndex != null && p.id !in state.extractedPdfParagraphsByPage }
-    if (pagesNeedingExtract.isEmpty()) return
-
-    viewModelScope.launch {
-      val newlyExtracted = mutableMapOf<String, List<ExtractedPdfParagraph>>()
-      for (p in pagesNeedingExtract) {
-        val pdfIdx = p.pdfPageIndex ?: continue
-        val pdfFile = if (!p.pdfSourceFileName.isNullOrBlank()) {
-          repository.getPdfSourceFile(notebookId, p.pdfSourceFileName)
-        } else {
-          repository.getPdfFile(notebookId)
-        }
-        val blocks = PdfDirectTextEditor.extractParagraphs(pdfFile, pdfIdx)
-        newlyExtracted[p.id] = blocks
-      }
-      if (newlyExtracted.isNotEmpty()) {
-        _uiState.update { cur ->
-          cur.copy(extractedPdfParagraphsByPage = cur.extractedPdfParagraphsByPage + newlyExtracted)
-        }
+  private var pdfProbeJob:kotlinx.coroutines.Job?=null
+  private var pdfRequest=0L
+  private var inspected:com.mynote.app.data.PdfLeafKey?=null
+  fun inspectCurrentPdf(force:Boolean=false) {
+    val st=_uiState.value
+    val page=st.currentPage?:return
+    val key=page.leafKey
+    if(st.activeTool!=EditorTool.PDF_TEXT_EDIT || page.pdfPageIndex==null){
+      pdfRequest++;pdfProbeJob?.cancel();inspected=null
+      _uiState.update{it.copy(activePdfEditSession=null,pdfAccess=PdfAccess.NONE)}
+      return
+    }
+    if(!force && inspected==key)return
+    inspected=key
+    val token=++pdfRequest
+    pdfProbeJob?.cancel()
+    _uiState.update{it.copy(pdfAccess=PdfAccess.LOADING,activePdfEditSession=null,
+      extractedPdfParagraphsByPage=it.extractedPdfParagraphsByPage-page.id)}
+    pdfProbeJob=viewModelScope.launch {
+      val result=com.mynote.app.data.probePdf(repository.originalPdf(notebookId,page),page)
+      _uiState.update{now->
+        if(token!=pdfRequest || now.currentPage?.leafKey!=key || now.activeTool!=EditorTool.PDF_TEXT_EDIT)now
+        else now.copy(pdfAccess=result.status,extractedPdfParagraphsByPage=
+          com.mynote.app.data.keepNearbyBlocks(now.pages,now.currentPageIndex,now.extractedPdfParagraphsByPage,result.blocks))
       }
     }
   }
+  private fun ensureExtractedPdfParagraphsForVisiblePages()=inspectCurrentPdf()
 
   fun onPdfCanvasTap(stripWorldPos: Offset) {
     val state = _uiState.value
-    val meta = state.meta ?: return
+    if(state.activeTool!=EditorTool.PDF_TEXT_EDIT || state.isRebuildingPdfPreview)return
     val targetIdx = if (isContinuousStrip(state)) stripPageAt(state, stripWorldPos) else state.currentPageIndex
     val page = state.pages.getOrNull(targetIdx) ?: return
-    val pdfIdx = page.pdfPageIndex ?: return
-    if (!meta.hasPdf && page.pdfSourceFileName == null) return
-
-    if (targetIdx != state.currentPageIndex) {
-      activateLoadedStripPage(targetIdx) ?: return
+    if(targetIdx!=state.currentPageIndex){
+      activateLoadedStripPage(targetIdx)?:return
+      inspectCurrentPdf()
+      return
     }
+    if(page.leafKey!=inspected || state.pdfAccess!=PdfAccess.READY){inspectCurrentPdf();return}
     val local = stripWorldPos - stripOrigin(state, targetIdx)
     val localX = local.x
     val localY = local.y
-
     viewModelScope.launch {
-      var paragraphs = _uiState.value.extractedPdfParagraphsByPage[page.id]
-      if (paragraphs == null) {
-        val pdfFile = if (!page.pdfSourceFileName.isNullOrBlank()) {
-          repository.getPdfSourceFile(notebookId, page.pdfSourceFileName)
-        } else {
-          repository.getPdfFile(notebookId)
-        }
-        paragraphs = PdfDirectTextEditor.extractParagraphs(pdfFile, pdfIdx)
-        _uiState.update { cur ->
-          cur.copy(extractedPdfParagraphsByPage = cur.extractedPdfParagraphsByPage + (page.id to paragraphs))
-        }
-      }
-      if (paragraphs.isEmpty()) {
-        _uiState.update {
-          it.copy(
-            activePdfEditSession = null,
-            statusMessage = "このPDFは画像形式のため直接編集できません（AI読み取りをご利用ください）",
-          )
-        }
-        return@launch
-      }
-
-      val pageObjs = _uiState.value.stripPageObjects[page.id] ?: _uiState.value.pageObjects
+      val paragraphs = state.extractedPdfParagraphsByPage[page.id]?:return@launch
+      val pageObjs = state.pageObjects
       val hitPara = paragraphs.firstOrNull { para ->
         val sx = page.effectiveWidthDp / para.pageWidthPt.coerceAtLeast(1f)
         val sy = page.effectiveHeightDp / para.pageHeightPt.coerceAtLeast(1f)
@@ -6236,6 +6276,8 @@ class EditorViewModel(
     val state = _uiState.value
     val session = state.activePdfEditSession ?: return
     val page = state.pages.getOrNull(session.pageIndex) ?: return
+    if(page.id!=session.pageId || state.currentPage?.id!=page.id || inspected!=page.leafKey ||
+      state.pdfAccess!=PdfAccess.READY || state.isRebuildingPdfPreview)return
     val para = session.paragraph
 
     val record = PdfDirectEditRecord(
@@ -6259,76 +6301,54 @@ class EditorViewModel(
       pageHeightPt = para.pageHeightPt,
     )
 
-    val currentObjs = state.stripPageObjects[page.id] ?: state.pageObjects
-    val nextEdits = currentObjs.pdfTextEdits.filterNot { it.blockId == para.blockId } + record
-    val nextObjs = currentObjs.copy(pdfTextEdits = nextEdits)
-    _uiState.update { it.copy(activePdfEditSession = null) }
-    updateAndPersistObjects(page.id, nextObjs)
-    syncPdfPreviewForPage(page, nextObjs)
+    val next=state.pageObjects.pdfTextEdits.filterNot{it.blockId==para.blockId}+record
+    syncPdfPreviewForPage(page,state.pageObjects.copy(pdfTextEdits=next),true)
   }
 
-  fun revertPdfTextEdit() {
-    val state = _uiState.value
-    val session = state.activePdfEditSession ?: return
-    val page = state.pages.getOrNull(session.pageIndex) ?: return
-    val currentObjs = state.stripPageObjects[page.id] ?: state.pageObjects
-    val nextEdits = currentObjs.pdfTextEdits.filterNot { it.blockId == session.paragraph.blockId }
-    val nextObjs = currentObjs.copy(pdfTextEdits = nextEdits)
-    _uiState.update { it.copy(activePdfEditSession = null) }
-    updateAndPersistObjects(page.id, nextObjs)
-    syncPdfPreviewForPage(page, nextObjs)
+  fun revertPdfTextEdit(){
+    val session=_uiState.value.activePdfEditSession?:return
+    if(session.pageId==_uiState.value.currentPage?.id)undoPdfBlock(session.paragraph.blockId)
   }
-
-  private fun syncPdfPreviewForPage(page: PageMeta, objects: PageObjects) {
-    val meta = _uiState.value.meta ?: return
-    if (!meta.hasPdf && page.pdfSourceFileName == null) return
-    val pdfIdx = page.pdfPageIndex ?: return
-    val appCtx = getApplication<Application>().applicationContext
-    val srcPdf = if (!page.pdfSourceFileName.isNullOrBlank()) {
-      repository.getPdfSourceFile(notebookId, page.pdfSourceFileName)
-    } else {
-      repository.getPdfFile(notebookId)
-    }
-    val previewFile = PdfEditPreviewCache.previewFile(appCtx, notebookId, page.id)
-
+  fun undoPdfBlock(block:String){
+    val st=_uiState.value
+    val page=st.currentPage?:return
+    val o=st.pageObjects
+    syncPdfPreviewForPage(page,o.copy(pdfTextEdits=o.pdfTextEdits.filterNot{it.blockId==block}),true)
+  }
+  private var renderRequest=0L
+  private fun syncPdfPreviewForPage(page:PageMeta,objects:PageObjects,commit:Boolean=false,onSaved:()->Unit={}) {
+    if(page.pdfPageIndex==null)return
+    val before=_uiState.value
+    if(commit && before.isRebuildingPdfPreview)return
+    val token=++renderRequest
+    val src=repository.originalPdf(notebookId,page)
+    val ctx=getApplication<Application>()
     viewModelScope.launch {
-      _uiState.update { it.copy(isRebuildingPdfPreview = true) }
+      _uiState.update{it.copy(isRebuildingPdfPreview=true)}
       try {
-        if (objects.pdfTextEdits.isEmpty()) {
-          PdfEditPreviewCache.deletePagePreview(appCtx, notebookId, page.id)
-          PdfHelper.clearCacheForFile(previewFile)
-          val freshBmp = PdfHelper.renderPdfPageBitmap(srcPdf, pdfIdx, 1440, page.rotationDegrees)
-          _uiState.update { cur ->
-            cur.copy(
-              pdfBitmap = if (cur.currentPage?.id == page.id) freshBmp else cur.pdfBitmap,
-              stripPdfBitmaps = if (freshBmp != null) cur.stripPdfBitmaps + (page.id to freshBmp) else cur.stripPdfBitmaps - page.id,
-              statusMessage = "PDFテキストを元に戻しました",
-            )
-          }
-        } else {
-          val ok = PdfDirectTextEditor.buildSinglePagePreviewPdf(
-            sourcePdf = srcPdf,
-            pdfPageIndex = pdfIdx,
-            edits = objects.pdfTextEdits,
-            targetPreviewFile = previewFile,
-            context = appCtx,
-            userFontDir = repository.getFontDir(),
-          )
-          PdfHelper.clearCacheForFile(previewFile)
-          val freshBmp = if (ok && previewFile.exists()) {
-            PdfHelper.renderPdfPageBitmap(previewFile, 0, 1440, page.rotationDegrees)
-          } else null
-          _uiState.update { cur ->
-            cur.copy(
-              pdfBitmap = if (cur.currentPage?.id == page.id && freshBmp != null) freshBmp else cur.pdfBitmap,
-              stripPdfBitmaps = if (freshBmp != null) cur.stripPdfBitmaps + (page.id to freshBmp) else cur.stripPdfBitmaps,
-              statusMessage = if (ok) "PDFテキストを直接更新しました" else "PDF再生成に失敗しました",
-            )
-          }
+        val records=objects.replacements
+        val file=if(records.isEmpty())src else PdfRevision.build(ctx,repository,notebookId,page,src,records)
+        val bmp=file?.let{PdfHelper.renderPdfPageBitmap(it,if(records.isEmpty())page.pdfPageIndex else 0,1440,page.rotationDegrees)}
+        val cur=_uiState.value
+        if(token!=renderRequest || cur.currentPage?.leafKey!=page.leafKey)return@launch
+        if(bmp==null){
+          reportStatus(if(!src.exists())"元のPDFが見つかりません" else "変更を反映できません。元の内容を保持しました。文字数・特殊文字・空き容量を確認して再試行してください")
+          return@launch
         }
-      } finally {
-        _uiState.update { it.copy(isRebuildingPdfPreview = false) }
-      }
+        if(commit){
+          if(cur.pageObjects.replacements!=before.pageObjects.replacements || before.activePdfEditSession!=cur.activePdfEditSession){
+            reportStatus("編集中の内容が変わったため確定を中止しました");return@launch
+          }
+          updateAndPersistObjects(page.id,cur.pageObjects.copy(pdfTextEdits=objects.pdfTextEdits,
+            formFieldValues=objects.formFieldValues,formAppearances=objects.formAppearances))
+          onSaved()
+        }
+        _uiState.update{it.copy(pdfBitmap=bmp,stripPdfBitmaps=it.stripPdfBitmaps+(page.id to bmp),
+          activePdfEditSession=null,statusMessage=if(records.isEmpty())"元のPDF表示に戻しました" else "変更を保存しました。原本はそのままです")}
+      }catch(c:kotlinx.coroutines.CancellationException){throw c}
+      catch(_:OutOfMemoryError){reportStatus("空きメモリが不足しています。原本は変更していません")}
+      catch(_:Exception){reportStatus("PDFを開けません。原本の場所と空き容量を確認してください")}
+      finally{if(token==renderRequest)_uiState.update{it.copy(isRebuildingPdfPreview=false)}}
     }
   }
 
@@ -8843,6 +8863,7 @@ class EditorViewModel(
   }
 
   fun loadCurrentPageFormFields() {
+    _uiState.update { it.copy(pageFormFields=emptyList()) }
     val st = _uiState.value
     val meta = st.meta ?: return
     val page = st.currentPage ?: return
@@ -8857,32 +8878,26 @@ class EditorViewModel(
         pageWidthDp = page.effectiveWidthDp,
         pageHeightDp = page.effectiveHeightDp,
       )
-      _uiState.update { it.copy(pageFormFields = fields) }
+      _uiState.update { now->if(now.currentPage?.leafKey!=page.leafKey)now else now.copy(pageFormFields=fields.map{f->
+        f.copy(currentValue=now.pageObjects.formFieldValues[f.fullyQualifiedName]?:f.currentValue)
+      }) }
     }
   }
 
-  fun saveCurrentPageFormValues(context: Context, values: Map<String, String>) {
-    val st = _uiState.value
-    val meta = st.meta ?: return
-    val page = st.currentPage ?: return
-    viewModelScope.launch {
-      updateAndPersistObjects(page.id, st.pageObjects.copy(formFieldValues = values))
-      val resolved = PdfHelper.resolvePagePdfSource(context, repository, notebookId, page, st.pageObjects)
-      if (resolved != null) {
-        PdfFormAndSignatureHelper.writeFormValuesToPdf(resolved.first, values)
-          .onSuccess { count ->
-            reportStatus("PDFフォーム ${count}項目を保存しました")
-            loadPdfBitmapIfNeeded(meta, page)
-          }
-          .onFailure { err -> reportStatus(err.message ?: "PDFフォーム書込みに失敗しました") }
-      }
-    }
+  fun saveCurrentPageFormValues(values:Map<String,String>,onSaved:()->Unit){
+    val st=_uiState.value
+    val page=st.currentPage?:return
+    try{
+      val appearances=com.mynote.app.data.fieldAppearances(st.pageFormFields,values,page)
+      if(appearances.isEmpty())return
+      syncPdfPreviewForPage(page,st.pageObjects.copy(formFieldValues=values,formAppearances=appearances),true,onSaved)
+    }catch(e:Exception){reportStatus(e.message?:"フォームの入力欄を確認してください")}
   }
 
   fun saveSignatureStamp(name: String, svgContent: String) {
     val sig = SignatureStamp(name = name, svgContent = svgContent)
     updateSettingsInline { it.copy(savedSignatures = listOf(sig) + it.savedSignatures) }
-    reportStatus("電子署名「${sig.name}」を登録しました")
+    reportStatus("手書きサイン「${sig.name}」を登録しました")
   }
 
   fun deleteSignatureStamp(id: String) {
@@ -8905,11 +8920,11 @@ class EditorViewModel(
         y = 540f,
         widthDp = 220f,
         heightDp = 84f,
-        caption = "電子署名",
+        caption = "手書きサイン",
       )
       val curObjs = _uiState.value.pageObjects
       updateAndPersistObjects(pageId, curObjs.copy(images = curObjs.images + img), selectObjectId = img.id)
-      reportStatus("透過電子署名をページに貼付しました")
+      reportStatus("透過サインをページに貼付しました")
     }
   }
 

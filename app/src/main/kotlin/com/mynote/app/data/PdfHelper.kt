@@ -240,10 +240,10 @@ object PdfHelper {
   /**
    * Renders a full page to an offscreen [Bitmap], used for PNG export, page thumbnails, & AI analysis.
    */
-  internal suspend fun handoutSample(repository: NotebookRepository, meta: NotebookMeta, leaves: List<PageMeta>, options: PdfExportOptions): Bitmap? = withContext(Dispatchers.IO) {
+  internal suspend fun handoutSample(repository: NotebookRepository, meta: NotebookMeta, leaves: List<PageMeta>, options: PdfExportOptions, context:Context?=null): Bitmap? = withContext(Dispatchers.IO) {
     if (leaves.isEmpty()) return@withContext null
-    val w = leaves.sumOf { it.totalWidthDp.toDouble() }.toFloat().coerceAtLeast(1f)
-    val h = leaves.maxOf { it.totalHeightDp }.coerceAtLeast(1f)
+    val w = leaves.sumOf { (if(options.originalPaper)it.effectiveWidthDp else it.totalWidthDp).toDouble() }.toFloat().coerceAtLeast(1f)
+    val h = leaves.maxOf { if(options.originalPaper)it.effectiveHeightDp else it.totalHeightDp }.coerceAtLeast(1f)
     val scale = 560f / maxOf(w,h)
     val bitmap = createBitmap((w*scale).roundToInt().coerceIn(1,560), (h*scale).roundToInt().coerceIn(1,560))
     val canvas = Canvas(bitmap)
@@ -251,7 +251,8 @@ object PdfHelper {
       val saved = canvas.save()
       try {
         canvas.clipRect(0f,0f,leaf.totalWidthDp*scale,leaf.totalHeightDp*scale)
-        drawPageOntoCanvas(canvas, repository, meta.id, meta, leaf, scale, options, allowSaveLayer = true)
+        if(options.originalPaper)canvas.translate(-leaf.margin.leftDp*scale,-leaf.margin.topDp*scale)
+        drawPageOntoCanvas(canvas, repository, meta.id, meta, leaf, scale, options, allowSaveLayer = true,context=context)
       } finally { canvas.restoreToCount(saved) }
       canvas.translate(leaf.totalWidthDp*scale, 0f)
     }
@@ -267,6 +268,7 @@ object PdfHelper {
     includeBackground: Boolean = true,
     includeTapes: Boolean = true,
     options: PdfExportOptions? = null,
+    context:Context?=null,
   ): Bitmap = withContext(Dispatchers.IO) {
     val effectiveScale = minOf(
       scalePxPerDp,
@@ -292,6 +294,7 @@ object PdfHelper {
       page = page,
       scalePxPerDp = effectiveScale,
       options = effOpts,
+      context=context,
       allowSaveLayer = true,
     )
     bitmap
@@ -341,8 +344,10 @@ object PdfHelper {
     outputStream: OutputStream,
     includeBackground: Boolean = true,
     includeTapes: Boolean = true,
+    context: Context? = null,
   ) = withContext(Dispatchers.IO) {
     val bitmap = renderPageToBitmap(
+      context = context,
       repository = repository,
       notebookId = notebookId,
       meta = meta,
@@ -378,19 +383,9 @@ object PdfHelper {
       repository.getPdfFile(notebookId)
     }
     if (!srcPdf.exists()) return null
-    if (objects.pdfTextEdits.isNotEmpty() && context != null) {
-      val cached = PdfEditPreviewCache.getExistingPreview(context, notebookId, page.id)
-      if (cached != null) return cached to 0
-      val target = PdfEditPreviewCache.previewFile(context, notebookId, page.id)
-      val built = PdfDirectTextEditor.buildSinglePagePreviewPdf(
-        sourcePdf = srcPdf,
-        pdfPageIndex = pdfIdx,
-        edits = objects.pdfTextEdits,
-        targetPreviewFile = target,
-        context = context,
-        userFontDir = repository.getFontDir(),
-      )
-      if (built && target.exists()) return target to 0
+    if (objects.replacements.isNotEmpty() && context != null) {
+      val preview=PdfRevision.build(context,repository,notebookId,page,srcPdf,objects.replacements)
+      return preview?.let{it to 0}
     }
     return srcPdf to pdfIdx
   }
@@ -431,6 +426,16 @@ object PdfHelper {
     options: PdfExportOptions,
     context: Context? = null,
   ) = withContext(Dispatchers.IO) {
+    if(options.pdfPurpose=="safe"){
+      require(!options.asSpread && options.includeTapes && options.coverRevealedTapes && document.meta.mode==NotebookMode.PAGED){"配布用は暗記テープを閉じた単ページのみです"}
+      exportFlattened(repository,document,outputStream,options,context)
+      return@withContext
+    }
+    if(options.pdfPurpose=="text"){
+      require(!options.asSpread && options.includeBackground && document.pages.filter{it.pdfPageIndex!=null}.all{
+        it.margin==PageMargin() && it.rotationDegrees==0
+      }){"回転・余白付きの資料は見た目優先を選んでください"}
+    }
     if (options.asSpread && document.meta.mode == NotebookMode.PAGED) {
       val meta = document.meta
       val doc = PdfDocument()
@@ -464,7 +469,8 @@ object PdfHelper {
     val pageObjectsMap = document.pages.associate { p ->
       p.id to repository.loadPageObjects(document.meta.id, p.id)
     }
-    val hasDirectPdfEdits = options.includeBackground && pageObjectsMap.values.any { it.pdfTextEdits.isNotEmpty() }
+    val hasDirectPdfEdits = options.includeBackground && (options.pdfPurpose=="text" ||
+      (options.pdfPurpose=="auto" && !options.originalPaper && document.pages.all{it.rotationDegrees==0 && it.margin==PageMargin()} && pageObjectsMap.values.any { it.replacements.isNotEmpty() }))
     if (hasDirectPdfEdits) {
       exportWithPdfBoxDirectEdits(
         repository = repository,
@@ -484,11 +490,12 @@ object PdfHelper {
         pageCounter += exportDocumentBlocksToPdf(pdfDoc, document, pageCounter)
       }
       document.pages.forEach { page ->
-        val pageWidthPt = page.totalWidthDp.roundToInt().coerceAtLeast(200)
-        val pageHeightPt = page.totalHeightDp.roundToInt().coerceAtLeast(200)
+        val pageWidthPt = (if(options.originalPaper)page.effectiveWidthDp else page.totalWidthDp).roundToInt().coerceAtLeast(1)
+        val pageHeightPt = (if(options.originalPaper)page.effectiveHeightDp else page.totalHeightDp).roundToInt().coerceAtLeast(1)
         pageCounter += 1
         val pageInfo = PdfDocument.PageInfo.Builder(pageWidthPt, pageHeightPt, pageCounter).create()
         val pdfPage = pdfDoc.startPage(pageInfo)
+        if(options.originalPaper)pdfPage.canvas.translate(-page.margin.leftDp,-page.margin.topDp)
         drawPageOntoCanvas(
           canvas = pdfPage.canvas,
           repository = repository,
@@ -633,21 +640,20 @@ object PdfHelper {
         val objects = pageObjectsMap[page.id] ?: PageObjects()
         val pdfIdx = page.pdfPageIndex
         if (options.includeBackground && (document.meta.hasPdf || page.pdfSourceFileName != null) && pdfIdx != null) {
-          val srcFile = if (!page.pdfSourceFileName.isNullOrBlank()) {
-            repository.getPdfSourceFile(document.meta.id, page.pdfSourceFileName)
-          } else {
-            repository.getPdfFile(document.meta.id)
+          val (srcFile,srcIndex) = checkNotNull(resolvePagePdfSource(context,repository,document.meta.id,page,objects)){
+            "原稿または変更を開けません。ページを確認してください"
           }
           val srcDoc = openSrcDocs.getOrPut(srcFile.absolutePath) {
             PdfBoxDocument.load(srcFile)
           }
-          if (pdfIdx in 0 until srcDoc.numberOfPages) {
-            val imported = outDoc.importPage(srcDoc.getPage(pdfIdx))
-            if (objects.pdfTextEdits.isNotEmpty()) {
+          require(srcIndex in 0 until srcDoc.numberOfPages){"元のページがありません"}
+          if (srcIndex in 0 until srcDoc.numberOfPages) {
+            val imported = outDoc.copyLeaf(srcDoc.getPage(srcIndex))
+            if (context==null && objects.replacements.isNotEmpty()) {
               PdfDirectTextEditor.rewritePageContentStream(
                 doc = outDoc,
                 page = imported,
-                edits = objects.pdfTextEdits,
+                edits = objects.replacements,
                 context = context,
                 userFontDir = repository.getFontDir(),
               )
@@ -656,7 +662,7 @@ object PdfHelper {
               l.isVisible && l.id !in options.excludedLayerIds &&
                 repository.loadLayerStrokes(document.meta.id, page.id, l.id).isNotEmpty()
             }
-            val hasOverlayObjects = objects.images.isNotEmpty() ||
+            val hasOverlayObjects = objects.pdfHighlights.isNotEmpty() || objects.images.isNotEmpty() ||
               objects.shapes.isNotEmpty() ||
               objects.tables.isNotEmpty() ||
               objects.textBoxes.isNotEmpty() ||
@@ -664,9 +670,10 @@ object PdfHelper {
               (options.includeTapes && objects.tapes.any { options.coverRevealedTapes || !it.isRevealed }) ||
               (options.includeBackgroundDecors && objects.backgroundDecors.isNotEmpty())
             if (hasLayerStrokes || hasOverlayObjects) {
+              val overlayScale=minOf(1.5f,2000f/page.totalWidthDp,2800f/page.totalHeightDp)
               val overlayBmp = createBitmap(
-                (page.totalWidthDp * 1.5f).roundToInt().coerceIn(200, 2000),
-                (page.totalHeightDp * 1.5f).roundToInt().coerceIn(200, 2800),
+                (page.totalWidthDp * overlayScale).roundToInt().coerceAtLeast(1),
+                (page.totalHeightDp * overlayScale).roundToInt().coerceAtLeast(1),
               )
               try {
                 overlayBmp.eraseColor(Color.TRANSPARENT)
@@ -739,9 +746,10 @@ object PdfHelper {
         val sy = box.height / page.totalHeightDp.coerceAtLeast(1f)
         objs.internalLinks.forEach { link ->
           val sameNotebook = link.targetNotebookId.isNullOrBlank() || link.targetNotebookId == document.meta.id
-          if (sameNotebook && link.targetPageIndex in 0 until outDoc.numberOfPages) {
+          val target=link.targetPageId?.let{id->document.pages.indexOfFirst{it.id==id}}?:link.targetPageIndex
+          if (sameNotebook && target in 0 until outDoc.numberOfPages) {
             val dest = com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitDestination().apply {
-              this.page = outDoc.getPage(link.targetPageIndex)
+              this.page = outDoc.getPage(target)
             }
             val action = com.tom_roush.pdfbox.pdmodel.interactive.action.PDActionGoTo().apply {
               destination = dest
@@ -999,6 +1007,7 @@ object PdfHelper {
         } else {
           null
         }
+        if(pdfBmp==null && context!=null)error("原稿または変更を読み込めません。ページを確認してください")
         if (pdfBmp != null) {
           val left = page.margin.leftDp * scalePxPerDp
           val top = page.margin.topDp * scalePxPerDp
@@ -1893,7 +1902,7 @@ object PdfHelper {
           color = tape.colorHex.toInt()
           if (coverRevealed) alpha = 255
         }
-        canvas.drawRoundRect(rect, 6f * scale, 6f * scale, tapePaint)
+        if(coverRevealed)canvas.drawRect(rect,tapePaint) else canvas.drawRoundRect(rect, 6f * scale, 6f * scale, tapePaint)
       }
     }
   }

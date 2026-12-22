@@ -42,6 +42,8 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk=[33])
 class V33FeaturesTest {
 
   @get:Rule
@@ -220,6 +222,7 @@ class V33FeaturesTest {
 
   @Test
   fun pdfDirectEditorSelectiveTjReplacementPreservesNeighbors() {
+    com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(org.robolectric.RuntimeEnvironment.getApplication())
     val rawContent = """
       BT
       /F1 12 Tf
@@ -265,6 +268,7 @@ class V33FeaturesTest {
 
     PDDocument.load(outBytes.toByteArray()).use { reloaded ->
       val resultingStream = reloaded.getPage(0).contents.readBytes().toString(Charsets.ISO_8859_1)
+      assertTrue(com.tom_roush.pdfbox.text.PDFTextStripper().getText(reloaded).contains("UpdatedValue"))
       assertTrue("Expected KeepMe preserved inside same BT..ET: $resultingStream", resultingStream.contains("KeepMe"))
       assertFalse("Expected ReplaceTarget removed: $resultingStream", resultingStream.contains("ReplaceTarget"))
     }

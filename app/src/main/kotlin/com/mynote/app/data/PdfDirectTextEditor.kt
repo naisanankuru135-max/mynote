@@ -1,6 +1,8 @@
 package com.mynote.app.data
 
 import android.content.Context
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import com.tom_roush.pdfbox.contentstream.operator.Operator
 import com.tom_roush.pdfbox.cos.COSBase
 import com.tom_roush.pdfbox.cos.COSNumber
@@ -227,7 +229,7 @@ object PdfDirectTextEditor {
   ): List<ExtractedPdfParagraph> = withContext(Dispatchers.IO) {
     if (!pdfFile.exists() || pdfPageIndex < 0) return@withContext emptyList()
     PDDocument.load(pdfFile).use { doc ->
-      if (pdfPageIndex >= doc.numberOfPages) return@withContext emptyList()
+      if (pdfPageIndex >= doc.numberOfPages || !doc.currentAccessPermission.canExtractContent()) return@withContext emptyList()
       extractParagraphsFromDoc(doc, pdfPageIndex)
     }
   }
@@ -235,6 +237,7 @@ object PdfDirectTextEditor {
   internal fun extractParagraphsFromDoc(
     doc: PDDocument,
     pdfPageIndex: Int,
+    checkpoint: () -> Unit = {},
   ): List<ExtractedPdfParagraph> {
     if (pdfPageIndex !in 0 until doc.numberOfPages) return emptyList()
     val page = doc.getPage(pdfPageIndex)
@@ -252,7 +255,9 @@ object PdfDirectTextEditor {
         sortByPosition = true
       }
 
+      private var processed=0
       override fun processTextPosition(text: TextPosition) {
+        if(processed++ % 256 == 0)checkpoint()
         val rgb = runCatching {
           val packed = graphicsState.nonStrokingColor.toRGB()
           0xFF000000.toInt() or (packed and 0x00FFFFFF)
@@ -308,6 +313,7 @@ object PdfDirectTextEditor {
     edits: List<PdfDirectEditRecord>,
     context: Context?,
     userFontDir: File?,
+    overlayOnly:Boolean=false,
   ) {
     if (edits.isEmpty()) return
     val cropBox = page.cropBox ?: page.mediaBox
@@ -321,6 +327,14 @@ object PdfDirectTextEditor {
       }
     }
 
+    val strippedEditIds = HashSet<String>()
+    val fallbackMaskEditIds = HashSet<String>()
+    if(edits.any{it.blockId.startsWith("field:")}) {
+      page.annotations=page.annotations.filterNot{it.subtype=="Widget" && edits.any{edit->
+        edit.blockId=="field:"+it.cosObject.getString(com.tom_roush.pdfbox.cos.COSName.T)
+      }}
+    }
+    if(!overlayOnly && edits.any{!it.blockId.startsWith("field:")}){
     // Step 1: Parse tokens and strip BT..ET blocks whose draw coordinates intersect any edit bbox
     val parser = PDFStreamParser(page)
     parser.parse()
@@ -339,8 +353,6 @@ object PdfDirectTextEditor {
     var hasQuoteOpsInBt = false
     val matchedOpOperandStartIndices = HashSet<Int>()
     val opMatchedEditIds = HashSet<String>()
-    val strippedEditIds = HashSet<String>()
-    val fallbackMaskEditIds = HashSet<String>()
     var opOperandStartInBt = 0
 
     fun topDownPoint(tm: Affine2D): Pair<Float, Float> {
@@ -351,6 +363,7 @@ object PdfDirectTextEditor {
 
     fun findMatchingEdits(tx: Float, ty: Float): List<PdfDirectEditRecord> {
       return edits.filter { edit ->
+        if(edit.blockId.startsWith("field:"))return@filter false
         val tolX = maxOf(6f, edit.fontSizePt * 0.6f)
         val tolY = maxOf(6f, edit.fontSizePt * 0.8f)
         tx >= edit.origLeftPt - tolX &&
@@ -531,13 +544,15 @@ object PdfDirectTextEditor {
       writer.writeTokens(keptTokens)
     }
     page.setContents(newStream)
+    }
 
     // Step 2: Append replacement vector text blocks cleanly using 3-tier font resolution,
     // drawing a white background mask when falling back for complex BT..ET / XObject blocks.
     val fontCache = mutableMapOf<String, PDFont>()
     PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
-      for (edit in edits) {
-        val text = edit.newText.trimEnd()
+      for (raw in edits) {
+        val edit=raw.toPoints(cropBox)
+        val text = edit.newText.replace("\r\n","\n").replace('\r','\n').replace("\t","    ").trimEnd()
         val needsMask = (edit.id in fallbackMaskEditIds) || (edit.id !in strippedEditIds)
         if (needsMask) {
           val maskW = (edit.origRightPt - edit.origLeftPt).coerceAtLeast(8f)
@@ -551,13 +566,14 @@ object PdfDirectTextEditor {
         val origKey = edit.baseFontName.substringAfter('+', edit.baseFontName).lowercase()
         val resolvedFont = PdfFontResolver.resolveFont(
           doc = doc,
-          originalFont = originalFontsByName[origKey],
+          originalFont = if(overlayOnly)null else originalFontsByName[origKey],
           baseFontName = edit.baseFontName,
           text = text,
           context = context,
           userFontDir = userFontDir,
           cacheMap = fontCache,
-        ) ?: continue
+        ) ?: if(context==null) com.tom_roush.pdfbox.pdmodel.font.PDType1Font.HELVETICA else error("文字を表示できるフォントがありません")
+        require(PdfFontResolver.canEncodeAll(resolvedFont,text)){"未対応の文字が含まれます"}
 
         val r = ((edit.colorRgbInt shr 16) and 0xFF) / 255f
         val g = ((edit.colorRgbInt shr 8) and 0xFF) / 255f
@@ -588,12 +604,12 @@ object PdfDirectTextEditor {
         var cursorY = cropBox.upperRightY - edit.boxTopPt - effectiveFontSize * 0.85f
 
         for (line in linesToDraw) {
-          if (cursorY < cropBox.lowerLeftY + 4f) break
+          require(cursorY >= cropBox.lowerLeftY){"文字がページを超えています"}
           if (line.isNotEmpty()) {
             cs.beginText()
             cs.setFont(resolvedFont, effectiveFontSize)
             cs.newLineAtOffset(startX, cursorY)
-            runCatching { cs.showText(line) }
+            cs.showText(line)
             cs.endText()
           }
           cursorY -= lineHeight
@@ -635,42 +651,40 @@ object PdfDirectTextEditor {
     context: Context,
     userFontDir: File,
   ): Boolean = withContext(Dispatchers.IO) {
-    if (!sourcePdf.exists() || pdfPageIndex < 0) return@withContext false
+    if (!sourcePdf.exists() || pdfPageIndex < 0 || sourcePdf.canonicalFile==targetPreviewFile.canonicalFile) return@withContext false
     if (edits.isEmpty()) {
       if (targetPreviewFile.exists()) targetPreviewFile.delete()
       return@withContext true
     }
-    var tempFile: File? = null
-    try {
-      targetPreviewFile.parentFile?.mkdirs()
-      tempFile = File(targetPreviewFile.parentFile, "${targetPreviewFile.name}.tmp")
-      PDDocument.load(sourcePdf).use { srcDoc ->
-        if (pdfPageIndex >= srcDoc.numberOfPages) return@withContext false
-        PDDocument().use { singleDoc ->
-          val imported = singleDoc.importPage(srcDoc.getPage(pdfPageIndex))
-          rewritePageContentStream(
-            doc = singleDoc,
-            page = imported,
-            edits = edits,
-            context = context,
-            userFontDir = userFontDir,
-          )
-          singleDoc.save(tempFile)
+    val dir=targetPreviewFile.parentFile?:return@withContext false
+    dir.mkdirs()
+
+    for(fallback in listOf(false,true)){
+      coroutineContext.ensureActive()
+      var temp:File?=null
+      try {
+        val candidate=File.createTempFile("revision_",".part",dir)
+        temp=candidate
+        PDDocument.load(sourcePdf).use { src ->
+          if(pdfPageIndex>=src.numberOfPages || !src.currentAccessPermission.canModify())return@withContext false
+          PDDocument().use { doc ->
+            val leaf=doc.copyLeaf(src.getPage(pdfPageIndex))
+            rewritePageContentStream(doc,leaf,edits,context,userFontDir,overlayOnly=fallback)
+            doc.save(candidate)
+          }
         }
-      }
-      if (targetPreviewFile.exists()) targetPreviewFile.delete()
-      val renamed = tempFile.renameTo(targetPreviewFile)
-      if (!renamed) {
-        tempFile.copyTo(targetPreviewFile, overwrite = true)
-        tempFile.delete()
-      }
-      targetPreviewFile.setLastModified(System.currentTimeMillis())
-      PdfEditPreviewCache.enforceLimits(PdfEditPreviewCache.cacheRoot(context))
-      true
-    } catch (_: Exception) {
-      tempFile?.delete()
-      false
+        coroutineContext.ensureActive()
+        PDDocument.load(candidate).use { check(it.numberOfPages==1 && it.getPage(0).hasContents()) }
+        java.nio.file.Files.move(candidate.toPath(),targetPreviewFile.toPath(),
+          java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        PdfEditPreviewCache.enforceLimits(PdfEditPreviewCache.cacheRoot(context),protectedFile=targetPreviewFile)
+        return@withContext targetPreviewFile.length()>0
+      }catch(c:kotlinx.coroutines.CancellationException){throw c}
+      catch(e:Exception){android.util.Log.w("PdfPreview","Cannot prepare page $pdfPageIndex, overlay=$fallback",e)}
+      catch(_:OutOfMemoryError){return@withContext false}
+      finally{temp?.delete()}
     }
+    false
   }
 
   /**
@@ -689,7 +703,7 @@ object PdfDirectTextEditor {
       PDDocument.load(sourcePdf).use { srcDoc ->
         if (pdfPageIndex >= srcDoc.numberOfPages) return@runCatching null
         PDDocument().use { singleDoc ->
-          val imported = singleDoc.importPage(srcDoc.getPage(pdfPageIndex))
+          val imported = singleDoc.copyLeaf(srcDoc.getPage(pdfPageIndex))
           rewritePageContentStream(
             doc = singleDoc,
             page = imported,

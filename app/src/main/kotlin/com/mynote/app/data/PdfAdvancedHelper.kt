@@ -479,7 +479,7 @@ object PdfAdvancedHelper {
         val src = PDDocument.load(file)
         openedDocs += src
         for (i in 0 until src.numberOfPages) {
-          outDoc.importPage(src.getPage(i))
+          outDoc.copyLeaf(src.getPage(i))
           totalPages++
         }
       }

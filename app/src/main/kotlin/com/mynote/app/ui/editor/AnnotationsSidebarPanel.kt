@@ -50,7 +50,7 @@ import com.mynote.app.data.PageObjects
  * Aggregates highlights, sticky notes, memorization tapes, and reference links by page order.
  */
 enum class AnnotationSidebarFilter(val label: String) {
-  ALL("すべて"),
+  ALL("すべて"), INK("手書き"), COMMENTS("コメント"),
   HIGHLIGHTS("ハイライト"),
   STICKIES("付箋"),
   TAPES("暗記テープ"),
@@ -79,12 +79,13 @@ fun AnnotationsSidebarPanel(
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
   listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
+  inkSummary: suspend (PageMeta)->List<Pair<String,Float>> = { emptyList() },
   locate: ((Int, Float) -> Unit)? = null,
 ) {
-  var filter by remember { mutableStateOf(AnnotationSidebarFilter.ALL) }
+  var filter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(AnnotationSidebarFilter.ALL) }
 
   val focus = androidx.compose.ui.platform.LocalFocusManager.current
-  var search by remember { mutableStateOf("") }
+  var search by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
   var retry by remember { mutableStateOf(0) }
   var busy by remember { mutableStateOf(true) }
   var incomplete by remember { mutableStateOf(false) }
@@ -105,6 +106,21 @@ fun AnnotationsSidebarPanel(
           failed = true
           return@forEachIndexed
         }
+        objs.comments.forEach { thread ->
+          list += AnnotationRowEntry(idx,"コメント",thread.body.take(512),Color(0xff486652),AnnotationSidebarFilter.COMMENTS,thread.y)
+          thread.replies.forEach { reply ->
+            list += AnnotationRowEntry(idx,"返信",reply.text.take(512),Color(0xff486652),AnnotationSidebarFilter.COMMENTS,thread.y)
+          }
+        }
+        objs.textBoxes.forEach { t ->
+          list += AnnotationRowEntry(idx,"文章",t.text.take(512),Color(t.textColorHex),AnnotationSidebarFilter.COMMENTS,t.y)
+        }
+        try {
+          inkSummary(p).forEach { (summary,y) ->
+            list += AnnotationRowEntry(idx,"手書き",summary,Color(0xff4672ac),AnnotationSidebarFilter.INK,y)
+          }
+        } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+          catch (_: Exception) { failed = true }
         objs.pdfHighlights.forEach { hl ->
           list += AnnotationRowEntry(
             pageIndex = idx,

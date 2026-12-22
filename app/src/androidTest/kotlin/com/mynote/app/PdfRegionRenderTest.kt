@@ -1,6 +1,12 @@
 package com.mynote.app
 
 import android.content.Context
+import android.net.Uri
+import com.mynote.app.ui.home.*
+import com.mynote.app.data.*
+import com.tom_roush.pdfbox.pdmodel.*
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.text.PDFTextStripper
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
@@ -16,6 +22,95 @@ import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class PdfRegionRenderTest {
+  @Test fun cancelledPhotoRemovesOnlyCaptureAndReadsRotation() {
+    val ctx=ApplicationProvider.getApplicationContext<Context>()
+    val folder=File(ctx.cacheDir,"exports").apply{mkdirs()}
+    val file=File(folder,"cam_${System.currentTimeMillis()}.jpg")
+    try{
+      val bmp=android.graphics.Bitmap.createBitmap(80,40,android.graphics.Bitmap.Config.ARGB_8888)
+      file.outputStream().use{bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG,90,it)}
+      bmp.recycle()
+      android.media.ExifInterface(file.path).apply{
+        setAttribute(android.media.ExifInterface.TAG_ORIENTATION,"6")
+        saveAttributes()
+      }
+      val uri=androidx.core.content.FileProvider.getUriForFile(ctx,ctx.packageName+".fileprovider",file)
+      assertEquals(90,photoAngle(ctx,uri))
+      discardCapture(ctx,Uri.fromFile(file))
+      assertEquals(true,file.exists())
+      discardCapture(ctx,uri)
+      assertEquals(false,file.exists())
+    }finally{file.delete()}
+  }
+  @Test fun tenScansAndRetake()=runBlocking {
+    val ctx=ApplicationProvider.getApplicationContext<Context>()
+    val files=mutableListOf<File>()
+    fun sample(n:Int,width:Int):Uri {
+      val f=File.createTempFile("scanTest",".pdf",ctx.cacheDir)
+      files.add(f)
+      PDDocument().use { pdf ->
+        repeat(n){pdf.addPage(PDPage(PDRectangle((width+it).toFloat(),300f)))}
+        pdf.save(f)
+      }
+      return Uri.fromFile(f)
+    }
+    try{
+      val original=sample(10,100)
+      val arranged=arrangeScan(ctx,original,IntArray(10){9-it},IntArray(10){if(it==9)90 else 0})
+      files.add(File(arranged.path!!))
+      val replaced=replaceScan(ctx,arranged,sample(1,200),4)
+      files.add(File(replaced.path!!))
+      PDDocument.load(files.last()).use{ pdf->
+        assertEquals(10,pdf.numberOfPages)
+        assertEquals(90,pdf.getPage(0).rotation)
+        repeat(10){assertEquals(if(it==4)200 else 109-it,pdf.getPage(it).mediaBox.width.toInt())}
+      }
+      assertEquals(10,PDDocument.load(files.first()).use{it.numberOfPages})
+    }finally{files.forEach{it.delete()}}
+  }
+
+  @Test fun handoutHasNoSourceTextOrAnnotations()=runBlocking {
+    val ctx=ApplicationProvider.getApplicationContext<Context>()
+    com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(ctx)
+    val dir=File(ctx.cacheDir,"testHandout"+System.nanoTime()).apply{mkdirs()}
+    val repo=FileNotebookRepository(dir)
+    val meta=NotebookMeta(title="test",hasPdf=true)
+    val file=repo.getPdfFile(meta.id)
+    file.parentFile!!.mkdirs()
+    try{
+      PDDocument().use{doc->
+        val page=PDPage(PDRectangle(300f,400f))
+        doc.addPage(page)
+        PDPageContentStream(doc,page).use { cs->
+          cs.beginText()
+          cs.setFont(com.tom_roush.pdfbox.pdmodel.font.PDType1Font.HELVETICA,14f)
+          cs.newLineAtOffset(40f,320f)
+          cs.showText("TestAnswer")
+          cs.endText()
+        }
+        doc.save(file)
+      }
+      val page=PageMeta(pdfPageIndex=0,widthDp=400f,heightDp=533f)
+      val edit=PdfDirectEditRecord(blockId="sample",originalText="TestAnswer",newText="数学の授業",
+        origLeftPt=38f,origTopPt=62f,origRightPt=160f,origBottomPt=88f,boxLeftPt=40f,boxTopPt=63f,
+        boxWidthPt=200f,fontSizePt=14f,baseFontName="Helvetica",pageWidthPt=300f,pageHeightPt=400f)
+      repo.savePageObjects(meta.id,page.id,PageObjects(pdfTextEdits=listOf(edit)))
+      val revision=checkNotNull(PdfRevision.build(ctx,repo,meta.id,page,file,listOf(edit)))
+      checkNotNull(PdfHelper.renderPdfPageBitmap(revision,0,720,0))
+      for(mode in listOf("safe","text","visual")){
+        val out=java.io.ByteArrayOutputStream()
+        PdfHelper.exportNotebookToPdf(repo,NotebookDocument(meta,listOf(page)),out,
+          PdfExportOptions(pdfPurpose=mode,coverRevealedTapes=true),ctx)
+        PDDocument.load(out.toByteArray()).use{
+          assertEquals(1,it.numberOfPages)
+          assertEquals(mode=="text",PDFTextStripper().getText(it).contains("数学の授業"))
+          if(mode=="safe")assertEquals(0,it.getPage(0).annotations.size)
+        }
+      }
+      assertEquals(true,PDDocument.load(file).use{PDFTextStripper().getText(it).contains("TestAnswer")})
+    }finally{PdfHelper.clearCacheForFile(file);dir.deleteRecursively()}
+  }
+
   @Test fun fiveHundredPageImport() = runBlocking {
     val context=ApplicationProvider.getApplicationContext<Context>()
     val file=File.createTempFile("sample",".pdf",context.cacheDir)

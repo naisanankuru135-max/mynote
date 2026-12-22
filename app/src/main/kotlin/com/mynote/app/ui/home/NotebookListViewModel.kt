@@ -1662,12 +1662,12 @@ class NotebookListViewModel(
   val preparingOffice=androidx.compose.runtime.mutableStateOf(false)
   fun cancelOffice(){officeJob?.cancel()}
 
-  fun importOfficeOrEpub(context: Context, uri: Uri, onOpenNotebook: (String) -> Unit,firstSection:Int=1) {
+  fun importOfficeOrEpub(context: Context, uri: Uri, onOpenNotebook: (String) -> Unit,firstSection:Int=1,prepared:java.io.File?=null) {
     val fileName = resolveFileName(context, uri)
     val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
     val baseTitle = fileName.substringBeforeLast('.').ifBlank { "変換インポート" }
     val folderId = uiState.value.selectedFolderId
-    if(officeJob?.isActive==true)return
+    if(officeJob?.isActive==true){prepared?.delete();return}
     officeJob=viewModelScope.launch {
       preparingOffice.value=true
       remoteState.update { it.copy(isV35Busy = true) }
@@ -1677,7 +1677,7 @@ class NotebookListViewModel(
         uri = uri,
         title = baseTitle,
           extensionLower = ext,
-          firstSection=firstSection,
+          firstSection=firstSection,preparedSections=prepared,
           folderId = folderId,
         )
       } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
@@ -1686,7 +1686,7 @@ class NotebookListViewModel(
       catch (_: Exception) {
         reportStatus("ファイルを読み込めません。接続と保存先を確認してください")
         return@launch
-      } finally { preparingOffice.value=false;remoteState.update { it.copy(isV35Busy = false) } }
+      } finally { prepared?.delete();preparingOffice.value=false;remoteState.update { it.copy(isV35Busy = false) } }
       if (meta != null) {
         runCatching {
           context.contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)

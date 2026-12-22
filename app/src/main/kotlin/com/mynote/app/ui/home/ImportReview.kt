@@ -26,7 +26,7 @@ internal enum class ImportKind(val title: String) {
   OFFICE("変換後のレイアウト"), MARKDOWN("文書を確認")
 }
 
-private data class Sample(val image: Bitmap? = null, val detail: String = "", val failed: Boolean = false, val pages: Int = 1,val sections:Int=1)
+private data class Sample(val image: Bitmap? = null, val detail: String = "", val failed: Boolean = false, val pages: Int = 1,val sections:Int=1,val staged:File?=null,val access:PdfAccess?=null)
 
 private fun firstPage(descriptor: ParcelFileDescriptor, index: Int = 0): Sample = PdfRenderer(descriptor).use { pdf ->
   pdf.openPage(index).use { page ->
@@ -91,10 +91,22 @@ private suspend fun sample(context: Context, uri: Uri, kind: ImportKind, index: 
           OfficeAndEpubConverter.extractSectionsFromArchive(stream, ext) { skipped = it }
         }.orEmpty()
         require(sections.isNotEmpty())
-        OfficeAndEpubConverter.convertSectionsToPdf(sections = sections, outPdfFile = file, landscapeSlides = ext == "pptx")
+        OfficeAndEpubConverter.convertSectionsToPdf(sections = sections.take(1), outPdfFile = file, landscapeSlides = ext == "pptx")
         val preview = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use(::firstPage)
-        return preview.copy(sections=sections.size,detail = if(skipped==0) preview.detail else
+        return preview.copy(staged=stageSections(context.cacheDir,sections),sections=sections.size,detail = if(skipped==0) "先頭の見本 · 全${sections.size}章・スライド" else
           "このファイルの図・メディア等 $skipped 件は変換されません。図が必要な場合は元のアプリでPDFにして取り込んでください。")
+      } finally { file.delete() }
+    }
+    ImportKind.PDF -> {
+      val file=File.createTempFile("review_",".pdf",context.cacheDir)
+      try {
+        checkNotNull(resolver.openInputStream(uri)).use { input ->
+          file.outputStream().use { input.transferLimited(it,256L*1024*1024) }
+        }
+        val status=probePdf(file,PageMeta(pdfPageIndex=0)).status
+        val preview=try { ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY).use(::firstPage) }
+          catch(ex:Exception){if(status==PdfAccess.LOCKED)return Sample(failed=true,detail="パスワードを解除したコピーを選んでください",access=status) else throw ex}
+        return preview.copy(detail=preview.detail+" · 先頭ページ　"+status.message,access=status)
       } finally { file.delete() }
     }
     else -> return checkNotNull(resolver.openFileDescriptor(uri, "r")).use { firstPage(it, index) }
@@ -102,13 +114,14 @@ private suspend fun sample(context: Context, uri: Uri, kind: ImportKind, index: 
 }
 
 @Composable
-internal fun ImportReview(uri: Uri, kind: ImportKind, folder: String, dismiss: () -> Unit, repeat: () -> Unit, rescan: (Int) -> Unit = {}, scanner: (() -> Unit)? = null, busy: Boolean = false, notice: String? = null, accept: (Boolean,Uri,Int,Float,Int) -> Unit) {
+internal fun ImportReview(uri: Uri, kind: ImportKind, folder: String, dismiss: () -> Unit, repeat: () -> Unit, rescan: (Int) -> Unit = {}, scanner: (() -> Unit)? = null, busy: Boolean = false, notice: String? = null, accept: (Boolean,Uri,Int,Float,Int,String,File?) -> Unit) {
+  var purpose by androidx.compose.runtime.saveable.rememberSaveable(uri){mutableStateOf("注釈")}
   val ctx = LocalContext.current
   var index by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
   var order by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(intArrayOf()) }
   var turns by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(intArrayOf(0)) }
-  var first by remember(uri){mutableStateOf("1")}
-  var margin by remember { mutableFloatStateOf(24f) }
+  var first by androidx.compose.runtime.saveable.rememberSaveable(uri){mutableStateOf("1")}
+  var margin by androidx.compose.runtime.saveable.rememberSaveable(uri) { mutableFloatStateOf(24f) }
   val source=order.getOrNull(index)?:index
   val natural by produceState(0,uri){
     if(kind==ImportKind.PHOTO)value=withContext(Dispatchers.IO){photoAngle(ctx,uri)}
@@ -117,7 +130,7 @@ internal fun ImportReview(uri: Uri, kind: ImportKind, folder: String, dismiss: (
   var preparing by remember {mutableStateOf(false)}
   var failure by remember {mutableStateOf(false)}
   val scope=rememberCoroutineScope()
-  var highContrast by remember(uri) { mutableStateOf(false) }
+  var highContrast by androidx.compose.runtime.saveable.rememberSaveable(uri) { mutableStateOf(false) }
   var allAgain by remember { mutableStateOf(false) }
   if (allAgain) AlertDialog(onDismissRequest = { allAgain = false },title = { Text("すべてのページを撮り直しますか？") },
     confirmButton = { TextButton({ allAgain = false; repeat() }) { Text("全ページを撮り直す") } },
@@ -130,6 +143,9 @@ internal fun ImportReview(uri: Uri, kind: ImportKind, folder: String, dismiss: (
       catch (_: Exception) { Sample(failed = true) }
       catch (_: OutOfMemoryError) { Sample(detail = "メモリ不足です。ほかのアプリを閉じてから再読み込みしてください。", failed = true) }
   }
+  val staged=result?.staged
+  val handedOff=remember(staged){java.util.concurrent.atomic.AtomicBoolean()}
+  DisposableEffect(staged){onDispose{if(!handedOff.get())staged?.delete()}}
   LaunchedEffect(result) {
     val count=result?.pages?:0
     if(kind==ImportKind.SCAN && count>0 && order.size!=count){
@@ -145,6 +161,7 @@ internal fun ImportReview(uri: Uri, kind: ImportKind, folder: String, dismiss: (
       Text("新しいノートの保存先　$folder")
       if (kind == ImportKind.OFFICE) Text("本文をPDFに変換します。元のレイアウトや図は変わる場合があります。展開上限は全体256 MiB、本文合計24 MiB、各ファイル8 MiBです。")
       if(kind==ImportKind.OFFICE && (result?.sections?:1)>1) {
+        Text("本文の展開上限は24MB、図を含む全体で256MBです。指定位置から新しいノートに保存します。")
         OutlinedTextField(first,{first=it.filter(Char::isDigit).take(5)},label={Text("取り込み開始位置 · 全${result?.sections}章・スライド")},singleLine=true)
         Text("中断した場合は続きの番号を指定できます。見本は先頭のページです。")
       }
@@ -174,6 +191,13 @@ internal fun ImportReview(uri: Uri, kind: ImportKind, folder: String, dismiss: (
       } else Text(result?.detail.orEmpty())
       if (busy) Text("ページを入れ替えています…")
       notice?.let { Text(it) }
+      if(kind==ImportKind.PDF) {
+        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+          listOf("注釈","教材＋メモ","本文編集").forEach { item ->
+            FilterChip(purpose==item,{purpose=item},{Text(item)},enabled=item!="本文編集" || result?.access==PdfAccess.READY)
+          }
+        }
+      }
       if (kind == ImportKind.SCAN && !busy && result != null) {
         Row {
           TextButton({ index-- }, enabled = index > 0) { Text("前へ") }
@@ -198,17 +222,17 @@ internal fun ImportReview(uri: Uri, kind: ImportKind, folder: String, dismiss: (
         TextButton({ if (kind == ImportKind.PHOTO) repeat() else allAgain = true }) { Text(if (kind == ImportKind.PHOTO) "撮り直す" else "全ページを撮り直す") }
       }
     }
-  }, confirmButton = { Button({ if(kind!=ImportKind.SCAN || (turns.all{it==0} && order.indices.all{order[it]==it})) accept(highContrast,uri,angle,margin,first.toIntOrNull()?:1)
+  }, confirmButton = { Button({ if(kind!=ImportKind.SCAN || (turns.all{it==0} && order.indices.all{order[it]==it})) {handedOff.set(true);accept(highContrast,uri,angle,margin,first.toIntOrNull()?:1,purpose,staged)}
     else if(!preparing) {
       preparing=true
       scope.launch {
-        try { accept(false,arrangeScan(ctx,uri,order,turns),0,margin,1) }
+        try { accept(false,arrangeScan(ctx,uri,order,turns),0,margin,1,purpose,null) }
         catch(c:CancellationException){throw c}
         catch(_:Exception){failure=true}
         catch(_:OutOfMemoryError){failure=true}
         finally { preparing=false }
       }
-    } }, enabled = (first.toIntOrNull()?:0) in 1..(result?.sections?:1) && result != null && !busy && (!highContrast || result?.image != null)) { Text("この場所に新規作成") } },
+    } }, enabled = !(result?.failed==true && result?.access==PdfAccess.LOCKED) && (first.toIntOrNull()?:0) in 1..(result?.sections?:1) && result != null && !busy && (!highContrast || result?.image != null)) { Text("この場所に新規作成") } },
     dismissButton = { TextButton(dismiss, enabled = !busy) { Text("キャンセル") } })
 }
 
