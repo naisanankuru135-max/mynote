@@ -182,6 +182,8 @@ internal val featureIds = mapOf(
 )
 private val allIds = mapOf(
   "精密作図・角度・半径・頂点" to "draw.precision",
+  "Anki 暗記カード" to "study.anki",
+  "A4分割印刷" to "study.tile",
   "プロ書出し" to "tool72.1",
   "ページ表示" to "tool72.2",
   "消しゴム" to "tool72.3",
@@ -202,7 +204,7 @@ private val allIds = mapOf(
 ) + featureIds
 private val labelsById=allIds.entries.associate { it.value to it.key }
 internal fun storeFeature(key:String)=allIds[key] ?: key
-internal fun readFeature(id:String)=labelsById[id] ?: id
+internal fun readFeature(id:String)=(labelsById[id] ?: id).let { if(it=="A4タイルPDF・Anki(.apkg)") "A4分割印刷" else it }
 
 internal fun featureKey(label: String): String = when (label) {
   "連動送りを解除" -> "ページ送りを連動"
@@ -212,6 +214,8 @@ internal fun featureKey(label: String): String = when (label) {
   "E-Inkモード解除" -> "E-Ink高コントラスト"
   "録音を停止" -> "録音を開始"
   "スマート反転を解除" -> "スマート反転"
+  "AI作図スタジオ" -> "AIスタジオ・プロ書出し"
+  "A4タイルPDF・Anki(.apkg)" -> "A4分割印刷"
   else -> label.substringBefore("（")
 }
 
@@ -249,9 +253,9 @@ private fun EditorUiState.actionHint(key: String): String? = when (key) {
   "ジャンプ先へ進む" -> jumpForwardStack.lastOrNull()?.let { "${it.pageIndex + 1}ページへ進む" } ?: "戻ったあとに使えます"
   "PDFページ抽出" -> currentPage?.pdfPageIndex?.let { "元PDFの${it + 1}ページ目です。範囲を指定して保存" } ?: "PDFのページで開くと元の資料を切り出せます"
   "テープ一括開閉" -> when {
-    pageObjects.tapes.isEmpty() -> "このページには暗記テープがありません"
-    pageObjects.tapes.any { !it.isRevealed } -> "このページのテープをすべて開く（${pageObjects.tapes.size}件）"
-    else -> "このページのテープをすべて隠す（${pageObjects.tapes.size}件）"
+    pageObjects.tapes.isEmpty() -> if(pages.size>1) "別のページのテープもまとめて変更できます" else "このページには暗記テープがありません"
+    pageObjects.tapes.any { !it.isRevealed } -> "対象を選んで開閉（このページ ${pageObjects.tapes.size}件）"
+    else -> "対象を選んで開閉（このページ ${pageObjects.tapes.size}件）"
   }
   "図解清書・PPTX図形" -> "図形${pageObjects.shapes.size}件 · 例　□ → ◇　PowerPointで図形を編集"
   "筆順インク再生" -> if (inkReplayActive) "再生を停止" else if (layerStrokes.values.all { it.isEmpty() }) "手書きのあるページで使えます" else "${currentPageIndex + 1}ページ目の全レイヤー · 約5秒"
@@ -390,7 +394,7 @@ internal fun EditorDirectory(
     "整列・均等配置" -> !alignable
     "PDFページ抽出" -> state.currentPage?.pdfPageIndex == null
     "タイムラプス", "筆順インク再生" -> !state.inkReplayActive && state.layerStrokes.values.all { it.isEmpty() }
-    "テープ一括開閉" -> state.pageObjects.tapes.isEmpty()
+    "テープ一括開閉" -> state.pages.size==1 && state.pageObjects.tapes.isEmpty()
     "ジャンプ元へ戻る" -> state.jumpBackStack.isEmpty()
     "ジャンプ先へ進む" -> state.jumpForwardStack.isEmpty()
     else -> false

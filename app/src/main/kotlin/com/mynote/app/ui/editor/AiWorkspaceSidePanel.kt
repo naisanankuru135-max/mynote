@@ -86,6 +86,7 @@ import com.mynote.app.data.HermesMode
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun AiWorkspaceSidePanel(
+  editingPage:Int,
   activeTab: AiWorkspaceTab,
   hermesMode: HermesMode,
   hermesCustomUrl: String,
@@ -108,7 +109,8 @@ fun AiWorkspaceSidePanel(
   modifier: Modifier = Modifier,
 ) {
 
-  var apiPrompt by remember {
+  var reference by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Int?>(null) }
+  var apiPrompt by androidx.compose.runtime.saveable.rememberSaveable {
     mutableStateOf(if (isSpeechListening && liveSpeechTranscript.isNotBlank()) liveSpeechTranscript else "")
   }
   androidx.compose.runtime.LaunchedEffect(liveSpeechTranscript) {
@@ -142,6 +144,7 @@ fun AiWorkspaceSidePanel(
   ) {
     Row(modifier = Modifier.fillMaxSize()) {
       Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+        Text("編集中 P.$editingPage　直近の依頼元 ${reference?.let { "P.$it" } ?: "なし"}",style=MaterialTheme.typography.labelSmall)
         // Header + 4-tab bar
         Row(
           verticalAlignment = Alignment.CenterVertically,
@@ -187,18 +190,18 @@ fun AiWorkspaceSidePanel(
                 ) {
                   FilterChip(
                     selected = false,
-                    onClick = { onSendLassoToAi("この選択範囲のノート内容を分かりやすく解説してください。") },
+                    onClick = { reference=editingPage; onSendLassoToAi("この選択範囲のノート内容を分かりやすく解説してください。") },
                     leadingIcon = { Icon(Icons.Filled.CropFree, contentDescription = null, modifier = Modifier.size(14.dp)) },
                     label = { Text("なげなわ解説", style = MaterialTheme.typography.labelSmall) },
                   )
                   FilterChip(
                     selected = false,
-                    onClick = { onSendApiPrompt("現在開いているページの内容を3行で要約してください") },
+                    onClick = { reference=editingPage; onSendApiPrompt("現在開いているページの内容を3行で要約してください") },
                     label = { Text("ページ要約", style = MaterialTheme.typography.labelSmall) },
                   )
                   FilterChip(
                     selected = false,
-                    onClick = { onSendApiPrompt("次のページを追加して暗記モードに備えて") },
+                    onClick = { reference=editingPage; onSendApiPrompt("次のページを追加して暗記モードに備えて") },
                     label = { Text("キャンバス操作", style = MaterialTheme.typography.labelSmall) },
                   )
                 }
@@ -273,6 +276,7 @@ fun AiWorkspaceSidePanel(
                     onClick = {
                       val clean = apiPrompt.trim()
                       if (clean.isNotEmpty()) {
+                        reference=editingPage
                         onSendApiPrompt(clean)
                         apiPrompt = ""
                       }

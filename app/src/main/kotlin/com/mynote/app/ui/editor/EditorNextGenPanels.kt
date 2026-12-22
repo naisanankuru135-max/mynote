@@ -188,6 +188,7 @@ fun PdfMindMapSidePanel(
   currentPageIndex: Int,
   onJumpToSource: (Int, Float) -> Unit,
   onAddNode: (title: String, excerpt: String, pageIndex: Int, parentId: String?) -> Unit,
+  reconnect:(String)->Unit,
   onDeleteNode: (String) -> Unit,
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
@@ -295,6 +296,8 @@ fun PdfMindMapSidePanel(
                 }
               }
               Spacer(modifier = Modifier.height(4.dp))
+              if(node.sourcePageIndex<0 || selectedNode==node.id)
+                TextButton({reconnect(node.id)}){Text("現在のページ P.${currentPageIndex+1} に再接続")}
               Text(
                 node.title,
                 fontWeight = FontWeight.Bold,

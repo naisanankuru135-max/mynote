@@ -200,6 +200,7 @@ interface NotebookRepository {
 
   suspend fun loadPageObjects(notebookId: String, pageId: String): PageObjects
   suspend fun savePageObjects(notebookId: String, pageId: String, objects: PageObjects)
+  suspend fun flushPageObjects(notebookId:String,pageId:String,objects:PageObjects) = savePageObjects(notebookId,pageId,objects)
   suspend fun pruneOrphanMediaFiles(notebookId: String, minAgeMs: Long = 60_000L): Int
 
   fun getPdfFile(notebookId: String): File
@@ -223,6 +224,8 @@ interface NotebookRepository {
   suspend fun saveCsvTableStamps(stamps: List<CsvTableStamp>)
   suspend fun loadPaperStylePresets(): List<PaperStylePreset>
   suspend fun savePaperStylePresets(presets: List<PaperStylePreset>)
+  suspend fun reviewQueue():List<DueTapeItem> = loadDueFsrsTapes()
+  suspend fun changeReview(item:DueTapeItem,next:TapeItem):Boolean = false
   suspend fun loadDueFsrsTapes(nowMs: Long = System.currentTimeMillis()): List<DueTapeItem>
   suspend fun gradeTapeReview(notebookId: String, pageId: String, tapeId: String, remembered: Boolean)
   suspend fun collectCrossNotebookSnippets(query: String, maxSnippets: Int = 24): List<CrossNotebookSnippet>
@@ -1047,19 +1050,31 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     publishIndex(updated)
   }
 
+  private var previousSnapshot = java.lang.ref.WeakReference<NotebookDocument>(null)
+  private fun markContentEdit(id: String) {
+    val clock = File(File(notebooksDir,id),"edit-clock.tmp")
+    if (!clock.exists()) clock.createNewFile()
+    clock.setLastModified(System.currentTimeMillis())
+  }
+
   override suspend fun saveNotebookDocument(document: NotebookDocument) {
-    val updatedMeta = document.meta.copy(
-      updatedAtMs = System.currentTimeMillis(),
-      pageIds = document.pages.map { it.id },
-    )
-    val updatedDoc = document.copy(meta = updatedMeta)
     val updatedList = withContext(Dispatchers.IO) {
       ioMutex.withLock {
         ensureRoot()
         val current = readIndexLocked()
+        val id = document.meta.id
+        val prior = previousSnapshot.get()?.takeIf { it.meta.id == id && it.meta == current.find { m -> m.id == id } }
+          ?: readDocumentLocked(id)
+        val next = document.copy(meta = document.meta.copy(pageIds = document.pages.map { it.id }))
+        val edited = if (prior != null && prior.editContent() == next.editContent())
+          maxOf(prior.meta.updatedAtMs, File(File(notebooksDir,id),"edit-clock.tmp").lastModified())
+          else System.currentTimeMillis()
+        val updatedMeta = next.meta.copy(updatedAtMs = edited)
+        val updatedDoc = next.copy(meta = updatedMeta)
         inkTail.flush()
         writable(updatedDoc.meta.id)
         writeDocumentLocked(updatedDoc)
+        previousSnapshot = java.lang.ref.WeakReference(updatedDoc)
         val replaced = if (current.any { it.id == updatedMeta.id }) {
           current.map { if (it.id == updatedMeta.id) updatedMeta else it }
         } else {
@@ -1129,7 +1144,9 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
 
   private suspend fun writeInk(file: File, strokes: List<TimedStroke>, incremental: Boolean) = withContext(Dispatchers.IO) {
     ioMutex.withLock {
-      writable(requireNotNull(file.parentFile?.parentFile?.parentFile?.parentFile).name)
+      val id = requireNotNull(file.parentFile?.parentFile?.parentFile?.parentFile).name
+      writable(id)
+      markContentEdit(id)
       file.parentFile?.mkdirs()
       vaultDirty()
       if (incremental) {
@@ -1159,6 +1176,27 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       }
     }
 
+  override suspend fun flushPageObjects(notebookId:String,pageId:String,objects:PageObjects) {
+    // Lifecycle barriers can run on a read-only visit, including an offline book.
+    // Do not create an empty page file or advance the conflict clock on a no-op.
+    withContext(Dispatchers.IO) {
+      ioMutex.withLock {
+        writable(notebookId)
+        val file=objectsFile(notebookId,pageId)
+        recoverPageWrite<PageObjects>(file)
+        val previous=if(file.exists()) readJson<PageObjects>(file) else PageObjects()
+        if(previous!=objects) writeObjectsLocked(notebookId,file,objects)
+      }
+    }
+  }
+
+  private fun writeObjectsLocked(notebookId:String,file:File,objects:PageObjects) {
+    atomicWrite(file,json.encodeToString(objects),stagePage=true)
+    markContentEdit(notebookId)
+    vaultDirty()
+    pageTextIndex.invalidate(file)
+  }
+
   override suspend fun savePageObjects(
     notebookId: String,
     pageId: String,
@@ -1167,9 +1205,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     ioMutex.withLock {
       writable(notebookId)
       val file = objectsFile(notebookId, pageId)
-      atomicWrite(file, json.encodeToString(objects), stagePage = true)
-      vaultDirty()
-      pageTextIndex.invalidate(file)
+      writeObjectsLocked(notebookId,file,objects)
     }
   }
 
@@ -1494,7 +1530,23 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     return readIndexLocked().filter { it.canPreview(parents) }
   }
 
-  override suspend fun loadDueFsrsTapes(nowMs: Long): List<DueTapeItem> = withContext(Dispatchers.IO) {
+  override suspend fun changeReview(item:DueTapeItem,next:TapeItem):Boolean = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      writable(item.notebookId)
+      val f = objectsFile(item.notebookId,item.pageId)
+      if(!f.exists()) return@withLock false
+      val objects=readJson<PageObjects>(f)
+      if(item.tape !in objects.tapes || item.tape.id!=next.id) return@withLock false
+      atomicWrite(f,json.encodeToString(objects.copy(tapes=objects.tapes.map { if(it==item.tape) next else it })),stagePage=true)
+      markContentEdit(item.notebookId)
+      vaultDirty()
+      true
+    }
+  }
+
+  override suspend fun loadDueFsrsTapes(nowMs: Long) = reviewItems(nowMs,40)
+  override suspend fun reviewQueue() = reviewItems(System.currentTimeMillis(),null)
+  private suspend fun reviewItems(nowMs:Long, limit:Int?): List<DueTapeItem> = withContext(Dispatchers.IO) {
     val activeNotebooks = ioMutex.withLock {
       ensureRoot()
       previewableNotebooksLocked()
@@ -1514,6 +1566,10 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         }
         for (tape in tapes) {
           if (!FsrsScheduler.isDue(tape, nowMs)) continue
+          if(limit==null) {
+            due.add(DueTapeItem(meta.id,meta.title,pageIdx,pageId,tape))
+            continue
+          }
           // Insert after existing ties, preserving the earlier stable sort.
           val position = due.indexOfFirst { it.tape.nextReviewAtMs > tape.nextReviewAtMs }
             .let { if (it < 0) due.size else it }
@@ -1524,7 +1580,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         }
       }
     }
-    due.toList()
+    if(limit==null) due.sortedBy { it.tape.nextReviewAtMs } else due.toList()
   }
 
   override suspend fun gradeTapeReview(

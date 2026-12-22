@@ -454,6 +454,7 @@ data class ImageItem(
   val rotationDegrees: Float = 0f,
   val opacity: Float = 1f,
   val caption: String = "",
+  val graphRecipe: String? = null,
   val groupId: String? = null,
   val cropPolygon: List<NormalizedPoint> = emptyList(),
   val linkedVideoUri: String? = null,
@@ -481,6 +482,7 @@ data class TapeItem(
   val fsrsDifficulty: Float = 5f,
   val nextReviewAtMs: Long = 0L,
   val lastReviewedAtMs: Long = 0L,
+  val createdAtMs:Long?=null,
   val groupId: String? = null,
 )
 
@@ -886,7 +888,12 @@ data class AudioClipMeta(
   val transcript: String = "",
   val aiSummary: String = "",
   val bookmarks: List<AudioBookmark> = emptyList(),
+  val pauses:List<AudioGap> = emptyList(),
+  val peaks:List<Int> = emptyList(),
 )
+
+@Serializable
+data class AudioGap(val start:Long,val end:Long)
 
 @Serializable
 enum class DocumentBlockType(val displayName: String) {

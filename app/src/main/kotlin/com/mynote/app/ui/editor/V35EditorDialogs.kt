@@ -79,10 +79,15 @@ import java.util.Locale
 @Composable
 fun FunctionGraphPlotterDialog(
   initialEquation: String = "sin(x)",
-  onInsertGraphBitmap: (Bitmap, String) -> Unit,
+  graphs:List<com.mynote.app.data.ImageItem>,
+  onInsertGraphBitmap: (Bitmap, String,String,String?) -> Unit,
   onDismiss: () -> Unit,
 ) {
   var exprInput by remember(initialEquation) { mutableStateOf(initialEquation) }
+  var graphId by remember { mutableStateOf<String?>(null) }
+  var yRangeText by remember { mutableStateOf("-6..6") }
+  val yr=yRangeText.split("..").mapNotNull { it.trim().toDoubleOrNull() }
+  val yOk=yr.size==2 && yr[0]<yr[1] && (yr[1]-yr[0]).isFinite()
   var xRangeText by remember { mutableStateOf("-6..6") }
   var previewError by remember { mutableStateOf<String?>(null) }
 
@@ -91,6 +96,15 @@ fun FunctionGraphPlotterDialog(
     title = { Text("📈 2D 関数グラフ作図 (y = f(x))", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+        if(graphs.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())) {
+          FilterChip(graphId==null,{graphId=null},{Text("新規")})
+          graphs.forEachIndexed { i,image ->
+            FilterChip(graphId==image.id,{
+              val parts=image.graphRecipe.orEmpty().split('|',limit=3)
+              if(parts.size==3) {graphId=image.id;xRangeText=parts[0];yRangeText=parts[1];exprInput=parts[2]}
+            },{Text("${i+1}　${image.caption.take(20)}")})
+          }
+        }
         Text("1行に1つ、最大5つの式を描けます。セミコロン区切りにも対応します。")
         TextButton(enabled = exprInput.isNotBlank() && exprInput.count { it == ';' || it == '\n' } < 4,
           onClick = { exprInput += "\n" }) { Text("＋ 式の行を追加") }
@@ -112,18 +126,20 @@ fun FunctionGraphPlotterDialog(
           singleLine = true,
           modifier = Modifier.fillMaxWidth(),
         )
-        val preview by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null, exprInput, xRangeText) {
+        OutlinedTextField(yRangeText,{yRangeText=it},label={Text("Y範囲 (最小..最大)")},isError=!yOk)
+        val preview by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null, exprInput, xRangeText,yRangeText) {
           value = null
           kotlinx.coroutines.delay(320)
           val range = xRangeText.split("..").mapNotNull { it.trim().toDoubleOrNull() }
           val expressions = exprInput.split(';', '\n').map { it.trim() }.filter { it.isNotBlank() }
-          if (exprInput.length <= 200 && expressions.size in 1..5 && range.size == 2 &&
+          if (yOk && exprInput.length <= 200 && expressions.size in 1..5 && range.size == 2 &&
             range[0] < range[1] && (range[1] - range[0]).isFinite()) {
             value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-              runCatching { MathGraphHelper.renderGraphBitmap(expressions, range[0], range[1], -6.0, 6.0, 420, 260) }.getOrNull()
+              runCatching { MathGraphHelper.renderGraphBitmap(expressions, range[0], range[1], yr[0], yr[1], 420, 260) }.getOrNull()
             }
           }
         }
+        Text("実数にならない部分や急な不連続区間は線が途切れます。複数の式では交点の近似位置を点で表示します。",style=MaterialTheme.typography.bodySmall)
         preview?.let { androidx.compose.foundation.Image(it.asImageBitmap(), "グラフの見本", Modifier.fillMaxWidth().height(142.dp)) }
         Text("x　$xRangeText　　y　−6 〜 6", style = MaterialTheme.typography.labelSmall)
         previewError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -143,10 +159,15 @@ fun FunctionGraphPlotterDialog(
           previewError = "小さい値から順に入力してください（例 -6..6）"
           return@Button
         }
-        val bmp = MathGraphHelper.renderGraphBitmap(eqs, xMin = xMin, xMax = xMax, yMin = -6.0, yMax = 6.0)
-        onInsertGraphBitmap(bmp, eqs.joinToString("; "))
+        if(!yOk || eqs.size>5 || exprInput.length>200 || eqs.any { eq ->
+            MathGraphHelper.sampleFunction(eq,xMin,xMax,64).none { it.second.isFinite() } }) {
+          previewError="軸と定義域を確認してください。実数値を取れない式や5行を超える式は描画できません"
+          return@Button
+        }
+        val bmp = MathGraphHelper.renderGraphBitmap(eqs, xMin = xMin, xMax = xMax, yMin = yr[0], yMax = yr[1])
+        onInsertGraphBitmap(bmp, eqs.joinToString("; "), "$xRangeText|$yRangeText|$exprInput",graphId)
         onDismiss()
-      }) { Text("キャンバスへ挿入") }
+      }) { Text(if(graphId==null) "キャンバスへ挿入" else "同じ位置で更新") }
     },
     dismissButton = { TextButton(onClick = onDismiss) { Text("閉じる") } },
   )
@@ -377,6 +398,7 @@ fun AskNotesAndLatexDialog(
   isBusy: Boolean,
   citationResult: AskNotesCitationResult?,
   onAskCrossNotebooks: (question: String) -> Unit,
+  resolveSource:suspend (String,String)->Int,
   onJumpToCitation: (notebookId: String, pageIndex: Int) -> Unit,
   onDismiss: () -> Unit,
 ) {
@@ -447,15 +469,21 @@ fun AskNotesAndLatexDialog(
         citationResult?.let { res ->
           Surface(shape = RoundedCornerShape(8.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(10.dp)) {
+              Text("生成された説明",fontWeight=FontWeight.Bold)
               Text(res.answer, style = MaterialTheme.typography.bodySmall)
               if (res.citations.isNotEmpty()) {
-                Text("引用元ジャンプ:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                Text("出典と抜粋", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                 res.citations.forEach { cite ->
-                  OutlinedButton(
-                    onClick = { onJumpToCitation(cite.notebookId, cite.pageIndex); onDismiss() },
+                  val index by androidx.compose.runtime.produceState(-2,cite) {
+                    value = runCatching { cite.sourceId?.let { resolveSource(cite.notebookId,it) } ?: -1 }.getOrDefault(-1)
+                  }
+                  Text("「${cite.snippet}」", style=MaterialTheme.typography.bodySmall)
+                  if(index == -1) Text("元ページが見つかりません。再検索してください")
+                  OutlinedButton(enabled=index>=0,
+                    onClick = { onJumpToCitation(cite.notebookId, index); onDismiss() },
                     modifier = Modifier.fillMaxWidth(),
                   ) {
-                    Text("↗ ${cite.notebookTitle} (P.${cite.pageIndex + 1})", style = MaterialTheme.typography.labelSmall)
+                    Text("↗ ${cite.notebookTitle} ${if(index>=0) "P.${index+1}" else ""}", style = MaterialTheme.typography.labelSmall)
                   }
                 }
               }
@@ -649,6 +677,16 @@ fun CalendarSyncDialog(
           HorizontalDivider()
           Text("ノートのタスクをカレンダー予定へ登録", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
           OutlinedTextField(value = taskTitle, onValueChange = { taskTitle = it }, label = { Text("予定/締切タイトル") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+          val ctx=androidx.compose.ui.platform.LocalContext.current
+          val stamp=start?.toInstant()?.toEpochMilli()
+          val matches by androidx.compose.runtime.produceState<List<CalendarAgendaEvent>?>(null,stamp,selectedCalId,taskTitle,todayEvents) {
+            value=null
+            if(stamp!=null && taskTitle.isNotBlank()) {
+              kotlinx.coroutines.delay(300)
+              value=com.mynote.app.data.DeviceCalendarSyncManager.queryEventsForRange(ctx,stamp,stamp+60000L)
+                .filter {it.calendarId==selectedCalId && it.startMillis==stamp && it.title.trim()==taskTitle.trim()}
+            }
+          }
           calendars.firstOrNull { it.id == selectedCalId }?.let { calendar ->
             OutlinedTextField(date, { date = it }, label = { Text("開始　年/月/日 時:分") }, singleLine = true, isError = start == null)
             SettingSwitch("終了日時を直接入力",exactEnd) {
@@ -659,10 +697,11 @@ fun CalendarSyncDialog(
             if (exactEnd) OutlinedTextField(ending,{ ending = it }, label = { Text("終了　年/月/日 時:分") }, singleLine = true,
               isError = minutes == null, supportingText = { if (minutes == null) Text("開始後24時間以内を指定してください") })
             else OutlinedTextField(duration, { duration = it }, label = { Text("長さ（1〜1440分）") }, singleLine = true, isError = minutes == null)
+            matches?.firstOrNull()?.let { Text("登録済み　${(it.endMillis-it.startMillis)/60000}分 → 入力 ${minutes ?: "未定"}分。同じ開始日時とタイトルでは追加できません。") }
             if (start != null && minutes != null) Text("${calendar.displayName}　終了 ${start.plusMinutes(minutes.toLong()).format(format)}")
           }
           FilledTonalButton(
-            enabled = selectedCalId > 0L && taskTitle.isNotBlank() && minutes != null && start != null,
+            enabled = matches?.isEmpty()==true && selectedCalId > 0L && taskTitle.isNotBlank() && minutes != null && start != null,
             onClick = { onPushTaskToCalendar(selectedCalId, taskTitle, start!!.toInstant().toEpochMilli(), minutes!!); taskTitle = "" },
             modifier = Modifier.fillMaxWidth(),
           ) { Text("この時間で登録") }
@@ -700,6 +739,8 @@ fun ProExportAndAiStudioDialog(
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
         var formats by remember { mutableStateOf(formatsFirst) }
+        if(!formats) Text("生成時に通信します。画像化は表示ページと指示、作図は入力したテーマが対象です。")
+        else Text("文書はWord、スライドはPowerPoint、作図はDXF・SVG、レイヤー付き画像はPSDを選んでください。")
         Row {
           TextButton({ formats = false }) { Text("AI作図") }
           TextButton({ formats = true }) { Text("ファイル形式") }

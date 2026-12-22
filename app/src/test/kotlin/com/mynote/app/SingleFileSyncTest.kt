@@ -214,6 +214,7 @@ class SingleFileSyncTest {
     sync(a,true)
     val old = sync(b)
     a.put(doc,0,"remote")
+    kotlinx.coroutines.delay(32)
     b.put(doc,0,"local")
     sync(a)
     RandomAccessFile(vault,"rw").use {
@@ -224,16 +225,17 @@ class SingleFileSyncTest {
     }
     sync(b)
     val notes = b.notebooks.first()
-    assertEquals(2,notes.size)
-    assertEquals(setOf("remote","local"),notes.map { b.read(requireNotNull(b.loadNotebookDocument(it.id)),0) }.toSet())
+    assertEquals(1,notes.size)
+      assertEquals(setOf("local"),notes.map { b.read(requireNotNull(b.loadNotebookDocument(it.id)),0) }.toSet())
   }
 
-  @Test fun lateOfflineWritersWithSeparateProviderSnapshotsKeepBothBranches() = runBlocking {
+  @Test fun lateOfflineWritersWithSeparateProviderSnapshotsKeepNewerEdit() = runBlocking {
     val doc = book()
     sync(a,true)
     sync(b)
     val base = vault.readBytes()
     a.put(doc,0,"alpha")
+    kotlinx.coroutines.delay(32)
     b.put(doc,0,"bravo")
     sync(a)
     vault.writeBytes(base)
@@ -241,8 +243,8 @@ class SingleFileSyncTest {
     assertEquals(1,sync(a).conflicts)
     sync(b)
     val all = b.notebooks.first()
-    assertEquals(2,all.size)
-    assertEquals(setOf("alpha","bravo"),all.map { b.read(requireNotNull(b.loadNotebookDocument(it.id)),0) }.toSet())
+    assertEquals(1,all.size)
+      assertEquals(setOf("bravo"),all.map { b.read(requireNotNull(b.loadNotebookDocument(it.id)),0) }.toSet())
   }
 
   @Test fun changedPageOnlyAndNoOpDoNotReuploadPdf() = runBlocking {
@@ -281,19 +283,20 @@ class SingleFileSyncTest {
     }
   }
 
-  @Test fun samePageEditsPreserveBothAndDoNotDuplicateOnRetry() = runBlocking {
+  @Test fun samePageEditsKeepNewestAndDoNotDuplicateOnRetry() = runBlocking {
     val doc = book()
     sync(a,true)
     sync(b)
     a.put(doc,0,"a")
+    kotlinx.coroutines.delay(32)
     b.put(doc,0,"b")
     sync(a)
     assertEquals(1,sync(b).conflicts)
     sync(a)
     for (repo in listOf(a,b)) {
       val books = repo.notebooks.first()
-      assertEquals(2,books.size)
-      assertEquals(setOf("a","b"), books.map { repo.read(requireNotNull(repo.loadNotebookDocument(it.id)),0) }.toSet())
+      assertEquals(1,books.size)
+      assertEquals(setOf("b"), books.map { repo.read(requireNotNull(repo.loadNotebookDocument(it.id)),0) }.toSet())
       assertEquals(0L,sync(repo).sent)
     }
   }
@@ -310,6 +313,45 @@ class SingleFileSyncTest {
     val copy = a.notebooks.first().single()
     assertNotEquals(doc.meta.id,copy.id)
     assertEquals("edited",a.read(requireNotNull(a.loadNotebookDocument(copy.id)),0))
+  }
+
+  @Test fun oldOfflineEditAndLaterViewingCannotDefeatNewerEdit() = runBlocking {
+    val doc = book()
+    sync(a,true)
+    sync(b)
+    b.put(doc,0,"older")
+    kotlinx.coroutines.delay(32)
+    a.put(doc,0,"newer")
+    sync(a)
+    kotlinx.coroutines.delay(32)
+    b.flushPageObjects(doc.meta.id,doc.pages.first().id,b.loadPageObjects(doc.meta.id,doc.pages.first().id))
+    b.flushPageObjects(doc.meta.id,doc.pages.last().id,PageObjects())
+    b.saveNotebookDocument(b.loadNotebookDocument(doc.meta.id)!!.let { it.copy(meta=it.meta.copy(lastZoom=3f)) })
+    sync(b)
+    sync(a)
+    for (device in listOf(a,b)) {
+      assertEquals(doc.meta.id, device.notebooks.first().single().id)
+      assertEquals("newer",device.read(doc,0))
+    }
+  }
+
+  @Test fun samePageResolutionKeepsIndependentPageFromOlderBook() = runBlocking {
+    val doc=book()
+    sync(a,true)
+    sync(b)
+    b.put(doc,0,"old")
+    b.put(doc,1,"independent")
+    kotlinx.coroutines.delay(32)
+    a.put(doc,0,"new")
+    sync(a)
+    assertEquals(1,sync(b).conflicts)
+    sync(a)
+    for(repo in listOf(a,b)) {
+      assertEquals(doc.meta.id,repo.notebooks.first().single().id)
+      assertEquals("new",repo.read(doc,0))
+      assertEquals("independent",repo.read(doc,1))
+      assertEquals(0L,sync(repo).sent)
+    }
   }
 
   @Test fun trashAndRestoreRoundTrip() = runBlocking {

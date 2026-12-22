@@ -200,6 +200,7 @@ fun CanvasObjectsOverlay(
   onRestyleLasso: () -> Unit = {},
   onSpellCheckLasso: () -> Unit = {},
   onTranslateLasso: () -> Unit = {},
+  onMakeReviewCard:()->Unit={},
   onExtractLassoToMindMap: () -> Unit = {},
   selectedObjectId: String? = null,
   onSelectObject: (String?) -> Unit = {},
@@ -1217,6 +1218,10 @@ fun CanvasObjectsOverlay(
                   )
                   onApplyLassoPerspectiveWarp(src, dst)
                 },
+              )
+              DropdownMenuItem(
+                text={Text("選択範囲を暗記カードにする")},
+                onClick={showAiMenu=false;onMakeReviewCard()},
               )
               DropdownMenuItem(
                 text = { Text("マップへ抜粋") },

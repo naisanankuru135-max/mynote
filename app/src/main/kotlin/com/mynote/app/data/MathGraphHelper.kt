@@ -101,6 +101,36 @@ object MathGraphHelper {
     return out
   }
 
+  // Refine crossings on the sampled intervals and reject poles by their residual.
+  internal fun intersections(equations:List<String>,left:Double,right:Double):List<Pair<Double,Double>> {
+    if(equations.size !in 2..5 || left>=right) return emptyList()
+    val result=mutableListOf<Pair<Double,Double>>()
+    val grids=equations.map { sampleFunction(it,left,right,160) }
+    for(i in grids.indices) for(j in 0 until i) {
+      val first=grids[i]
+      val second=grids[j]
+      if(first.isEmpty() || first.size!=second.size) continue
+      for(k in 1 until first.size) {
+        val a=first[k-1].second-second[k-1].second
+        val b=first[k].second-second[k].second
+        if(!a.isFinite() || !b.isFinite() || a*b>0 || a==b) continue
+        var lo=first[k-1].first
+        var hi=first[k].first
+        for(step in 1..24) {
+          val mid=(lo+hi)*.5
+          val diff=(evaluateAtX(equations[i],mid) ?: break)-(evaluateAtX(equations[j],mid) ?: break)
+          if(a*diff<=0) hi=mid else lo=mid
+        }
+        val x=(lo+hi)*.5
+        val y=evaluateAtX(equations[i],x) ?: continue
+        if(abs(y-(evaluateAtX(equations[j],x) ?: continue))>1e-5 || !y.isFinite()) continue
+        if(result.none {abs(it.first-x)<1e-5 && abs(it.second-y)<1e-5}) result+=x to y
+        if(result.size>=16) return result
+      }
+    }
+    return result
+  }
+
   fun renderGraphBitmap(
     equations: List<String>,
     xMin: Double = -8.0,
@@ -135,13 +165,13 @@ object MathGraphHelper {
 
     val xStart = kotlin.math.ceil(xMin).toInt()
     val xEnd = kotlin.math.floor(xMax).toInt()
-    for (gx in xStart..xEnd) {
+    for (gx in xStart..xEnd step ((xEnd.toLong()-xStart)/40).coerceAtLeast(1).toInt()) {
       val sx = mapX(gx.toDouble())
       canvas.drawLine(sx, pad, sx, pad + plotH, gridPaint)
     }
     val yStart = kotlin.math.ceil(yMin).toInt()
     val yEnd = kotlin.math.floor(yMax).toInt()
-    for (gy in yStart..yEnd) {
+    for (gy in yStart..yEnd step ((yEnd.toLong()-yStart)/40).coerceAtLeast(1).toInt()) {
       val sy = mapY(gy.toDouble())
       canvas.drawLine(pad, sy, pad + plotW, sy, gridPaint)
     }
@@ -186,6 +216,10 @@ object MathGraphHelper {
       }
       canvas.drawPath(path, curvePaint)
       canvas.drawText("y = ${normalizeEquation(eq)}", pad + 8f, pad + 26f + idx * 24f, labelPaint.apply { color = curvePaint.color })
+    }
+
+    for((x,y) in intersections(equations,xMin,xMax)) {
+      if(y in yMin..yMax) canvas.drawCircle(mapX(x),mapY(y),5f,labelPaint.apply {color=0xff343841.toInt()})
     }
 
     val borderPaint = Paint().apply {

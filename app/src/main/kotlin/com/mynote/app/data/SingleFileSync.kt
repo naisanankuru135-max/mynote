@@ -584,7 +584,7 @@ internal object SingleFileSync {
           lastEpoch = -1
           status.value = VaultStatus(name = name,kind = "folder",automatic = auto,wifi = wifi,last = now,
             retained = retained(c),message = when {
-              exchange.receipt.conflicts + migratedConflicts > 0 -> "競合を別冊に保持しました。ノート一覧をご確認ください"
+              exchange.receipt.conflicts + migratedConflicts > 0 -> "競合を解決しました。編集同士は新版を採用し、削除と重なった編集は別冊に保護しました"
               migrate -> "フォルダに移行しました。元のファイルは残っています"
               else -> "初回同期完了。ほかの端末でも同じフォルダを選んでください"
             })
@@ -933,7 +933,7 @@ internal object SingleFileSync {
           if (kind == "file" && drive(uri)) status.update { it.copy(diagnosis =
             "Google Drive・再読み込み成功。サーバーへの転送完了は未確認") }
           val notice = when {
-            receipt.conflicts > 0 -> "競合 ${receipt.conflicts} 冊を別のノートとして保持しました"
+            receipt.conflicts > 0 -> "競合 ${receipt.conflicts} 件を解決しました。編集同士は新版を採用しました"
             kind == "folder" && !status.value.storage?.message.isNullOrEmpty() -> status.value.storage!!.message
             kind == "folder" -> if (receipt.sent == 0L && receipt.received == 0) "フォルダに変更はありません"
               else "フォルダを照合しました　取込 ${receipt.received} 冊・追加 " + android.text.format.Formatter.formatShortFileSize(c,receipt.sent)

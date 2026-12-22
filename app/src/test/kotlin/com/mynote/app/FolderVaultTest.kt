@@ -98,6 +98,7 @@ internal class FolderVaultTest {
     b.sync()
     tree.view = tree.names()
     a.edit(0,"left")
+    kotlinx.coroutines.delay(32)
     b.edit(0,"right")
     a.sync()
     b.sync()
@@ -105,7 +106,7 @@ internal class FolderVaultTest {
     a.sync()
     b.sync()
     a.sync()
-    for (client in listOf(a,b)) assertEquals(listOf("left","right"),client.texts(0))
+    for (client in listOf(a,b)) assertEquals(listOf("right"),client.texts(0))
     assertEquals(8,tree.disk.size)
   }
   @Test fun partialWriteCorruptionAndStaleListing() = runBlocking {
@@ -183,15 +184,15 @@ internal class FolderVaultTest {
     assertTrue(b.repo.notebooks.first().isEmpty())
     assertEquals(4,tree.disk.size)
   }
-  @Test fun severalStaleReadersKeepTheirOwnWork() = runBlocking {
+  @Test fun severalStaleReadersConvergeOnNewest() = runBlocking {
     setup()
     val c = Client("C")
     val clients = listOf(a,b,c)
     clients.forEach { it.sync() }
     tree.view = tree.names()
-    clients.forEach { it.edit(0,it.name); it.sync() }
+    clients.forEach { kotlinx.coroutines.delay(32); it.edit(0,it.name); it.sync() }
     tree.view = null
     clients.forEach { it.sync() }
-    clients.forEach { assertEquals(listOf("A","B","C"),it.texts(0)) }
+    clients.forEach { assertEquals(listOf("C"),it.texts(0)) }
   }
 }

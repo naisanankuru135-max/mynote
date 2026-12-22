@@ -133,6 +133,11 @@ fun AudioOverviewDialog(
         }
         if (choices.size > limit) TextButton({ limit += 12 }) { Text("さらに表示") }
         Text("要約するノート　${selectedIds.size}冊")
+        Text("生成時に通信します。先頭8ページまでの認識済み文字・テキスト・付箋と文書本文を使用。画像・録音・PDF原本は送りません。",style=MaterialTheme.typography.bodySmall)
+        notebooks.filter { it.id in selectedIds }.forEach { book ->
+          val n=book.pageIds.size
+          Text(book.title + if(n==0) "　本文のみ" else "　P1〜${minOf(n,8)}" + if(n>8) "（P9〜$n は除外）" else "")
+        }
         Button(
           enabled = selectedIds.isNotEmpty() && !isBusy,
           onClick = { onGenerateOverview(selectedIds.toSet()) },

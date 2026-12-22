@@ -82,10 +82,12 @@ class RemoteVaultTest {
     assertEquals("remote",b.read(doc,0))
   }
 
-  @Test fun simultaneousSamePageAndLostReplyKeepsBothOnce() = runBlocking {
+  @Test fun simultaneousSamePageAndLostReplyKeepsLatestOnce() = runBlocking {
     val doc = book()
     a.sync(); b.sync()
-    a.put(doc,0,"A"); b.put(doc,0,"B"); a.sync()
+    a.put(doc,0,"A")
+    kotlinx.coroutines.delay(32)
+    b.put(doc,0,"B"); a.sync()
     val lost = object : VaultStore by server {
       override fun replace(expected: String?,source: File): String {
         server.replace(expected,source)
@@ -97,8 +99,8 @@ class RemoteVaultTest {
     repeat(3) { b.sync(); a.sync() }
     for (client in listOf(a,b)) {
       val books = client.repo.notebooks.first()
-      assertEquals(2,books.size)
-      assertEquals(setOf("A","B"), books.map { client.read(client.repo.loadNotebookDocument(it.id)!!,0) }.toSet())
+      assertEquals(1,books.size)
+      assertEquals(setOf("B"), books.map { client.read(client.repo.loadNotebookDocument(it.id)!!,0) }.toSet())
     }
   }
 

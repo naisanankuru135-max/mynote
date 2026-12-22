@@ -499,6 +499,7 @@ fun NotebookListScreen(
   val folderMap = remember(uiState.folders) {
     uiState.folders.associateBy { it.id }
   }
+  var confirmAudio by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
   val activeFolder = uiState.selectedFolderId?.let { folderMap[it] }
   val firstVisit = uiState.selectedFolderId == null && uiState.allActiveNotebooks.singleOrNull()?.let {
     !it.isLocked && it.title.startsWith("Quick Start Guide") && "サンプル" in it.tags
@@ -1081,6 +1082,10 @@ fun NotebookListScreen(
   val destination = remember(uiState.selectedFolderId, uiState.folders) {
     (listOf("マイノート") + buildFolderBreadcrumb(uiState.selectedFolderId, uiState.folders).map { it.name }).joinToString(" › ")
   }
+  if(confirmAudio) AudioStartConfirm(destination,{confirmAudio=false}) {
+    confirmAudio=false
+    viewModel.createAudioNoteAndOpen(onOpenNotebook)
+  }
   if(batchSources.isNotEmpty()) PdfBatchReview(batchSources,destination,uiState.selectedFolderId,repository,
     {batchSources=emptyList()},{ viewModel.importMultiplePdfNotebooks(context,it) },onOpenNotebook)
   reviewUri?.let { uri ->
@@ -1131,7 +1136,7 @@ fun NotebookListScreen(
         )
       },
       onQuickText = { showCreateDialog = true },
-      onQuickAudio = { viewModel.createAudioNoteAndOpen(onOpenNotebook) },
+      onQuickAudio = { confirmAudio = true },
       onImportPdf = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
       onDocumentScan = { launchDocumentScanner() },
       onTakePhoto = { launchCameraCapture() },
@@ -1179,9 +1184,9 @@ fun NotebookListScreen(
 
   if (showCreateDiaryDialog) {
     CreateDigitalDiaryDialog(
-      onCreate = { y, m, cnt, weekly, coverHex ->
+      onCreate = { y, m, cnt, weekly, coverHex, monday, holidays ->
         showCreateDiaryDialog = false
-        viewModel.createDigitalDiary(y, m, cnt, weekly, coverHex, onOpenNotebook)
+        viewModel.createDigitalDiary(y, m, cnt, weekly, coverHex, monday, holidays, onOpenNotebook)
       },
       onDismiss = { showCreateDiaryDialog = false },
     )
@@ -1261,13 +1266,16 @@ fun NotebookListScreen(
   }
 
   if (showFsrsDialog) {
+    LaunchedEffect(Unit) { viewModel.fullReview() }
     FsrsReviewDialog(
+      busy=viewModel.grading.value,
+      undo=if(viewModel.canUndoReview.value) viewModel::restoreReview else null,
       dueTapes = uiState.dueFsrsTapes,
       onGrade = { item, remembered -> viewModel.gradeFsrsTape(item, remembered) },
       onJumpToPage = { notebookId, pageIndex -> onOpenNotebookAtPage(notebookId, pageIndex) },
       onDismiss = { showFsrsDialog = false },
       preview = viewModel::reviewImage,
-      onGradeRating = { item, rating -> viewModel.gradeFsrsTapeWithRating(item, rating) },
+      onGradeRating = { item, rating -> viewModel.rateReview(item, rating) },
     )
   }
 
@@ -1352,6 +1360,7 @@ fun NotebookListScreen(
       isBusy = uiState.isAskingCrossAi,
       citationResult = uiState.citationAnswer,
       onAskCrossNotebooks = viewModel::askCrossNotebooksWithCitations,
+      resolveSource = { book,id -> repository.loadDocument(book)?.pages?.indexOfFirst { it.id==id } ?: -1 },
       onJumpToCitation = { targetNbId, pageIdx ->
         showCitationAskDialog = false
         onOpenNotebookAtPage(targetNbId, pageIdx)

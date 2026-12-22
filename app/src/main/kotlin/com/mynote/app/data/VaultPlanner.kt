@@ -18,14 +18,19 @@ internal data class VaultPlan(
   val removed: Set<String>, val conflicts: Int, val upload: Boolean,
 )
 
+internal fun NotebookDocument.editContent() = copy(meta = meta.copy(updatedAtMs = 0, driveSyncedAtMs = 0,
+  lastViewedPageIndex = 0, lastCenterX = null, lastCenterY = null, lastZoom = null, lastScrollYDp = 0f,
+  lastPageLayout = PageLayoutMode.VERTICAL_CONTINUOUS))
+
 private data class Book(val doc: NotebookDocument, val files: Map<String,String>) {
   // Viewing a book or syncing the legacy PDF does not constitute a second edit.
-  fun core() = doc.copy(pages = emptyList(), meta = doc.meta.copy(updatedAtMs = 0, driveSyncedAtMs = 0,
-    lastViewedPageIndex = 0, lastCenterX = null, lastCenterY = null, lastZoom = null, lastScrollYDp = 0f))
+  fun core() = doc.editContent().copy(pages = emptyList())
+  fun tieKey() = digest((vaultJson.encodeToString(doc.editContent()) +
+    vaultJson.encodeToString(files.toSortedMap().toMap())).toByteArray()).vaultHex()
   fun same(other: Book?) = other != null && files == other.files && doc.pages == other.doc.pages && core() == other.core()
 }
 
-private fun Book.combine(base: Book?, remote: Book): Book? {
+private fun Book.combine(base: Book?, remote: Book, onConflict:()->Unit): Book? {
   if (base == null) return null
   fun Book.ids() = doc.pages.map { it.id }
   if (ids() != base.ids() || ids() != remote.ids()) return null
@@ -34,6 +39,7 @@ private fun Book.combine(base: Book?, remote: Book): Book? {
     remote.core() == base.core() || core() == remote.core() -> this
     else -> return null
   }
+  val winner by lazy { maxOf(this,remote,compareBy<Book> { it.doc.meta.updatedAtMs }.thenBy { it.tieKey() }) }
   val merged = mutableMapOf<String,String>()
   val pages = doc.pages.toMutableList()
   fun Book.parts() = files.entries.groupBy({ if (it.key.startsWith("pages/")) it.key.split('/')[1] else "" },
@@ -49,7 +55,7 @@ private fun Book.combine(base: Book?, remote: Book): Book? {
     val pick = when {
       a == original -> other
       other == original || a == other -> a
-      else -> return null
+      else -> {onConflict(); if(winner===this) a else other}
     }
     pages[i] = pick.first
     merged.putAll(pick.second.orEmpty())
@@ -155,7 +161,8 @@ internal class VaultPlanner(
       vaultCheck(name.split('/').all(::safeVaultName) && file.canonicalFile.toPath().startsWith(dir.canonicalFile.toPath()))
       paths[name] = disk(file)
     }
-    return Book(doc.copy(meta = meta),paths)
+    val edited = maxOf(meta.updatedAtMs, File(dir,"edit-clock.tmp").lastModified())
+    return Book(doc.copy(meta = meta.copy(updatedAtMs = edited)),paths)
   }
 
   private fun encoded(book: Book): Map<String,VaultBlock> {
@@ -216,8 +223,16 @@ internal class VaultPlanner(
         mine.same(theirs) || theirs.same(original) -> store(mine)
         mine.same(original) -> store(theirs)
         else -> {
-          val combined = mine.combine(original,theirs)
-          if (combined == null) { store(theirs); preserve(mine) } else store(combined)
+          var collided=false
+          val combined = mine.combine(original,theirs){collided=true}
+          if (combined != null) {
+            store(combined)
+            if(collided) conflicts++
+          } else {
+            // Never use delivery order. Equal clocks must converge even with reversed roles.
+            store(maxOf(mine, theirs, compareBy<Book> { it.doc.meta.updatedAtMs }.thenBy { it.tieKey() }))
+            conflicts++
+          }
         }
       }
     }

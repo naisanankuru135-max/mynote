@@ -81,6 +81,7 @@ class FileMailboxTest {
     val doc = ready()
     val page = if (samePage) 0 else 1
     a.write(doc,0,"A")
+    kotlinx.coroutines.delay(32)
     b.write(doc,page,"B")
     a.sync(); b.sync()
     val winner = if (phoneLast) a else b
@@ -95,8 +96,8 @@ class FileMailboxTest {
     assertEquals(listOf("phone"),b.readers())
     for (d in listOf(a,b)) {
       val books = d.repo.notebooks.first().map { requireNotNull(d.repo.loadNotebookDocument(it.id)) }
-      assertEquals(if (samePage) 2 else 1,books.size)
-      assertTrue(books.any { d.read(it,0) == "A" })
+      assertEquals(1,books.size)
+      if (!samePage) assertTrue(books.any { d.read(it,0) == "A" })
       assertTrue(books.any { d.read(it,page) == "B" })
     }
   }

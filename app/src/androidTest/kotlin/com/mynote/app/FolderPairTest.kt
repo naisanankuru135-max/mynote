@@ -86,7 +86,7 @@ class FolderPairTest {
           check(repo.getPdfFile(it.id).readBytes().contentEquals(pdf))
           repo.loadPageObjects(it.id,it.pageIds.first()).textBoxes.single().text
         }
-        check(values.sorted() == listOf("offline","phone-10"))
+        check(values == listOf("phone-10"))
       }
       else -> error("Unrecognized phase")
     }

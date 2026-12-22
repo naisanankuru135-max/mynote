@@ -57,6 +57,9 @@ jobs:
       - name: Capture sample notebook screens
         if: always()
         run: |
+          for stage in before after copy; do
+            adb exec-out run-as com.mynote.app cat "cache/sample_$stage.apkg" > "sample_$stage.apkg" || true
+          done
           for mode in safe text visual; do
             adb exec-out run-as com.mynote.app cat "cache/probe_$mode.pdf" > "probe_$mode.pdf" || true
           done
@@ -70,6 +73,7 @@ jobs:
           path: |
             *.png
             probe_*.pdf
+            sample_*.apkg
           retention-days: 3
       - if: failure()
         run: adb logcat -b crash -d

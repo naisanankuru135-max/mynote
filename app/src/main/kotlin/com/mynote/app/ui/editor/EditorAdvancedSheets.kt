@@ -292,6 +292,7 @@ fun GeminiStudioSheet(
         .padding(horizontal = 20.dp, vertical = 10.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+      Text("生成には通信が必要です。入力した指示と、機能に応じてページ画像や暗記テープを送信します。生成前に閉じると送信しません。")
       Text("Gemini AI スタジオ（画像・SVG・暗記クイズ）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
       if (!hasApiKey) {
         Text(
@@ -391,12 +392,17 @@ fun TimelapseSheet(
   pageWidthDp: Float,
   pageHeightDp: Float,
   strokes: List<TimedStroke>,
-  onExportGif: () -> Unit,
-  onExportMp4: () -> Unit,
+  number:Int, total:Int, move:(Int)->Unit,
+  onExportGif: (Int,Int,Int) -> Unit,
+  onExportMp4: (Int,Int,Int) -> Unit,
   onDismiss: () -> Unit,
 ) {
-  val ordered = remember(strokes) { strokes.sortedBy { it.timestampMs } }
-  var progressCount by remember { mutableIntStateOf(ordered.size) }
+  val full = remember(strokes) { strokes.sortedBy { it.timestampMs } }
+  var span by remember(number,full){ mutableStateOf(0f..full.size.toFloat()) }
+  val first=span.start.toInt()
+  val last=span.endInclusive.toInt()
+  val ordered=full.subList(first,last)
+  var progressCount by remember(number,first,last) { mutableIntStateOf(ordered.size) }
   var isPlaying by remember { mutableStateOf(false) }
   var speedMultiplier by remember { mutableFloatStateOf(2f) }
   val renderer = remember { CanvasStrokeRenderer.create() }
@@ -416,11 +422,22 @@ fun TimelapseSheet(
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 20.dp, vertical = 10.dp),
+        .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 10.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+      Row {
+        TextButton({isPlaying=false;move(number-1)},enabled=number>0){Text("前へ")}
+        Text("P.${number+1}/$total",Modifier.padding(12.dp))
+        TextButton({isPlaying=false;move(number+1)},enabled=number+1<total){Text("次へ")}
+      }
+      Text("表示レイヤーの線のみ。暗記テープの下も映ります。公開する範囲を選んでください。")
+      if(full.isNotEmpty()) {
+        androidx.compose.material3.RangeSlider(span,{span=it;isPlaying=false},valueRange=0f..full.size.toFloat())
+        val fmt=java.text.SimpleDateFormat("HH:mm:ss",java.util.Locale.JAPAN)
+        if(ordered.isNotEmpty()) Text("${fmt.format(java.util.Date(ordered.first().timestampMs))}〜${fmt.format(java.util.Date(ordered.last().timestampMs))}　${first+1}〜$last 画")
+      } else Text("このページに表示中の手書きはありません")
       if (ordered.isNotEmpty()) {
-        val seconds = (minOf(45, ordered.size) + 10) / 12f
+        val seconds = (minOf(45, ordered.size) + 10) / 12f / speedMultiplier
         Text("GIFは動く画像、MP4は動画として保存します。")
         Text("MP4の目安　約%.1f秒 · %.1f MB".format(seconds, seconds * .1875f))
       }
@@ -471,12 +488,12 @@ fun TimelapseSheet(
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
         Button(
           enabled = ordered.isNotEmpty(),
-          onClick = { onDismiss(); onExportGif() },
+          onClick = { onDismiss(); onExportGif(first,last,speedMultiplier.toInt()) },
           modifier = Modifier.weight(1f),
         ) { Text("GIF書き出し") }
         FilledTonalButton(
           enabled = ordered.isNotEmpty(),
-          onClick = { onDismiss(); onExportMp4() },
+          onClick = { onDismiss(); onExportMp4(first,last,speedMultiplier.toInt()) },
           modifier = Modifier.weight(1f),
         ) { Text("MP4動画書き出し") }
       }
@@ -874,14 +891,15 @@ internal fun EditorMoreMenuSheet(
 
   var tag by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
   var savedSection by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
-  val section = readFeature(savedSection)
+  val sectionId = storeFeature(savedSection)
+  val section = editorSettings.firstOrNull { it.id==sectionId }?.title.orEmpty()
   var group by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
   var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
   var discard by remember { mutableStateOf(false) }
   val listState = androidx.compose.foundation.lazy.rememberLazyListState()
   fun leave(close: Boolean) {
     when {
-      section == "タイトル・タグ" && (titleEdit != title || tagsEdit != tags || tag.isNotBlank()) -> discard = true
+      sectionId == "menu.003" && (titleEdit != title || tagsEdit != tags || tag.isNotBlank()) -> discard = true
       close -> onDismiss()
       section.isNotEmpty() -> savedSection = ""
       query.isNotEmpty() -> query = ""
@@ -940,13 +958,14 @@ internal fun EditorMoreMenuSheet(
         hub("学習・録音", "動画講義学習", "video")
         hub("学習・録音", if (uiState.inkReplayActive) "インク再生停止" else "筆順インク再生", "ink_replay")
         hub("共有・連携", "カレンダー連携", "calendar")
-        hub("AI", "AIスタジオ・プロ書出し", "pro_studio")
+        tool("AI","AI作図スタジオ",keywords="画像 図解 生成 AIスタジオ") {onOpenV35ProHub("pro_studio")}
         tool("共有・連携", "プロ書出し", keywords = "Word PPTX DXF PSD SVG") { onOpenV35ProHub("pro_formats") }
         hub("編集・挿入", "カスタムブラシ", "brush_studio")
         hub("編集・挿入", "CAD実寸縮尺", "cad_scale")
         hub("学習・録音", "STEM数式・化学・単位", "stem_solver")
         hub("編集・挿入", "図解清書・PPTX図形", "diagram_pptx")
-        hub("共有・連携", "A4タイルPDF・Anki(.apkg)", "tile_anki")
+        tool("共有・連携","A4分割印刷",keywords="タイル PDF 印刷") { onOpenV35ProHub("tile_anki") }
+        tool("共有・連携","Anki 暗記カード",keywords="apkg 単語帳 出力") { onOpenV35ProHub("anki_cards") }
         hub("共有・連携", "共同編集・ミラー・PC連携", "collab_mirror")
         hub("学習・録音", "Wikipedia事典", "wikipedia")
         hub("表示・移動", if (uiState.settings.einkModeEnabled) "E-Inkモード解除" else "E-Ink高コントラスト", "eink_toggle")
@@ -962,8 +981,8 @@ internal fun EditorMoreMenuSheet(
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
       IconButton(onClick = { leave(false) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "機能一覧へ") }
-      Text(if (section == "ペン・指・ページ表示") "ペンと指" else section, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-      if (section == "タイトル・タグ") {
+      Text(if (sectionId == "menu.004") "ペンと指" else section, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+      if (sectionId == "menu.003") {
         TextButton({ leave(false) }) { Text("取消") }
         androidx.compose.material3.Button(enabled = titleEdit.isNotBlank() && (titleEdit != title || tagsEdit != tags || tag.isNotBlank()), onClick = {
           addTag()
@@ -992,9 +1011,9 @@ internal fun EditorMoreMenuSheet(
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       val defaults = remember { com.mynote.app.data.AppSettings() }
-      if (section != "タイトル・タグ") Text("変更はその場で反映されます", style = MaterialTheme.typography.labelSmall)
-      if (section in listOf("ペン・指・ページ表示","消しゴム","ページ表示")) {
-        if (section == "ペン・指・ページ表示") {
+      if (sectionId != "menu.003") Text("変更はその場で反映されます", style = MaterialTheme.typography.labelSmall)
+      if (sectionId in listOf("menu.004","tool72.3","tool72.2")) {
+        if (sectionId == "menu.004") {
 
         // Stylus / Finger Touch Mode & Dedicated Text-Conversion Pen & Eraser Mode
 
@@ -1012,13 +1031,13 @@ internal fun EditorMoreMenuSheet(
 
         ResetSetting("指の動作", uiState.settings.effectiveFingerMode != defaults.effectiveFingerMode) { onSetFingerMode(defaults.effectiveFingerMode) }
         }
-        if (section == "ペン・指・ページ表示") {
+        if (sectionId == "menu.004") {
           Row {
-            TextButton({ savedSection = storeFeature("消しゴム") }) { Text("消しゴムの設定 ›") }
-            TextButton({ savedSection = storeFeature("ページ表示") }) { Text("ページ表示の設定 ›") }
+            TextButton({ savedSection = "tool72.3" }) { Text("消しゴムの設定 ›") }
+            TextButton({ savedSection = "tool72.2" }) { Text("ページ表示の設定 ›") }
           }
         }
-        if (section == "消しゴム") {
+        if (sectionId == "tool72.3") {
         Text("消す対象", Modifier.anchor("消す対象 フィルタ"))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           com.mynote.app.data.EraserFilter.entries.forEach { f ->
@@ -1073,7 +1092,7 @@ internal fun EditorMoreMenuSheet(
         DefaultSwitch("こすって消す（線を往復）", uiState.settings.scratchOutToErase, defaults.scratchOutToErase) { onWritingOptions { it.copy(scratchOutToErase = !it.scratchOutToErase) } }
         SettingLevel("こすって消す感度（線を往復して塗りつぶす）", uiState.settings.scribbleEraseSensitivity, 0.1f..1f, defaults.scribbleEraseSensitivity, onSetScribbleSensitivity)
         }
-        if (section == "ページ表示") {
+        if (sectionId == "tool72.2") {
         Text("ページ表示", Modifier.anchor("横向き 横送り スクロール 1ページ 単ページ レイアウト"), style = MaterialTheme.typography.labelLarge)
         Text(uiState.pageLayoutMode.hint(), style = MaterialTheme.typography.bodySmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1113,7 +1132,7 @@ internal fun EditorMoreMenuSheet(
         }
         HorizontalDivider()
 
-      } else if (section == "ツールバー・操作設定") {
+      } else if (sectionId == "menu.005") {
         ToolbarPreview(uiState)
         DefaultSwitch("上下2本にまとめる", uiState.settings.simpleToolbar, defaults.simpleToolbar, onToggleSimpleToolbar)
         DefaultSwitch("書き始めたら道具を隠す", uiState.settings.hideToolsWhileWriting, defaults.hideToolsWhileWriting, onToggleWritingFocus)
@@ -1184,7 +1203,7 @@ internal fun EditorMoreMenuSheet(
         HorizontalDivider()
 
         // Stylus / Scribble / Canvas Accessibility & Display (C-11, C-12, C-16, C-17, C-21, C-22, R2-06, N-05)
-      } else if (section == "利き手・画面表示") {
+      } else if (sectionId == "menu.008") {
         Text(if (uiState.settings.oneHandedFloatingBar) "片手バー　" + (if (uiState.settings.oneHandedBarOnRight) "右側" else "左側") else "片手バー　オフ")
         HandPreview(uiState.settings.leftHandedMode, uiState.settings.oneHandedFloatingBar, uiState.settings.oneHandedBarOnRight)
         Text(if (uiState.settings.leftHandedMode) "ズーム　　｜　用紙　｜　　ペン色" else "ペン色　　｜　用紙　｜　　ズーム",
@@ -1200,7 +1219,7 @@ internal fun EditorMoreMenuSheet(
         if (!uiState.settings.simpleToolbar) DefaultSwitch("ズームとロックのボタンを表示", uiState.settings.showQuickHud, defaults.showQuickHud, onToggleShowQuickHud)
         DefaultSwitch("画面端「前へ/次へ」ページ送りボタンを表示", uiState.settings.showPersistentPageNavButtons, defaults.showPersistentPageNavButtons, onTogglePersistentPageNavButtons)
 
-      } else if (section == "感度・温色・音量") {
+      } else if (sectionId == "menu.009") {
         SettingLevel("こすって消す感度（線を往復して塗りつぶす）", uiState.settings.scribbleEraseSensitivity, 0.1f..1f, defaults.scribbleEraseSensitivity, onSetScribbleSensitivity)
         SettingLevel("目に優しい温色フィルタの強さ", uiState.settings.eyeCareStrength, 0.05f..0.55f, defaults.eyeCareStrength, onSetEyeCareStrength)
         DefaultSwitch("温色フィルタを適用", uiState.settings.eyeCareFilterEnabled, defaults.eyeCareFilterEnabled) {
@@ -1209,7 +1228,7 @@ internal fun EditorMoreMenuSheet(
         HorizontalDivider()
         Text("環境音",Modifier.anchor("環境音 音量 ボリューム"))
         SettingLevel("環境音の音量", uiState.settings.ambientSoundVolume, 0.05f..1f, defaults.ambientSoundVolume, onSetAmbientVolume)
-      } else if (section == "ペンのボタン割り当て") {
+      } else if (sectionId == "menu.010") {
         Text("下の枠にペン先を近づけてボタンを押すと番号を確認できます。")
         var pressed by remember { mutableStateOf(0) }
         StylusCheck { pressed = it }
@@ -1258,7 +1277,7 @@ internal fun EditorMoreMenuSheet(
 
         HorizontalDivider()
 
-      } else if (section == "タイトル・タグ") {
+      } else if (sectionId == "menu.003") {
         OutlinedTextField(titleEdit, { titleEdit = it }, label = { Text("ノートタイトル") },
           singleLine = true, isError = titleEdit.isBlank(), modifier = Modifier.fillMaxWidth())
         ResetSetting("タイトル", titleEdit != title) { titleEdit = title }
@@ -1280,7 +1299,7 @@ internal fun EditorMoreMenuSheet(
         OutlinedTextField(tagsEdit, { tagsEdit = it }, label = { Text("タグ（カンマ区切り）") },
           singleLine = true, modifier = Modifier.fillMaxWidth())
         ResetSetting("タグ", tagsEdit != tags) { tagsEdit = tags }
-      } else if (section == "用紙・質感") {
+      } else if (sectionId == "menu.006") {
         Text("罫線を変更する範囲", Modifier.anchor("横罫 方眼 無地"),style = MaterialTheme.typography.labelLarge)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           listOf("このページ","次から","ノートの標準","全ページ").forEachIndexed { i,t ->
@@ -1361,7 +1380,7 @@ internal fun EditorMoreMenuSheet(
           }
         }
 
-      } else if (section == "スタンプ・貼り付け") {
+      } else if (sectionId == "menu.007") {
         val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
         var snippet by remember { mutableStateOf<String?>(null) }
         TextButton(onClick = {

@@ -163,7 +163,7 @@ internal fun FileSyncDialog(close: () -> Unit) {
           }
         }
       }
-      Text("同じページの競合は「競合・」の別冊に残します。",style = MaterialTheme.typography.bodySmall)
+      Text("同じページが競合すると、最終編集時刻が新しいノートで古い方を置き換えます。端末の日時は自動設定にしてください。削除と編集が重なった場合は別冊に保護します。",style = MaterialTheme.typography.bodySmall)
       if (state.kind == "file" && !state.stream) Text("通常モードの保存先には位置指定の読み書きとロックが必要です。失敗時は端末のノートを残して再試行します。",style = MaterialTheme.typography.bodySmall)
     }
   },confirmButton = { TextButton(close) { Text("閉じる") } })

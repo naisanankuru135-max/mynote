@@ -1594,6 +1594,7 @@ class NotebookListViewModel(
     monthCount: Int,
     includeWeekly: Boolean,
     coverColorHex: Long,
+    monday:Boolean?, holidays:Set<java.time.LocalDate>,
     onCreated: (String) -> Unit,
   ) {
     viewModelScope.launch {
@@ -1601,7 +1602,7 @@ class NotebookListViewModel(
         startYear = startYear,
         startMonth = startMonth,
         monthCount = monthCount,
-        includeWeeklyPages = includeWeekly,
+        includeWeeklyPages = includeWeekly, monday = monday, holidays = holidays,
         coverColorHex = coverColorHex,
       )
       val meta = repository.createDigitalDiaryNotebook(plan, coverColorHex, uiState.value.selectedFolderId)
@@ -1634,6 +1635,38 @@ class NotebookListViewModel(
   }
 
   // --- v3.5 Home Actions ---
+
+  suspend fun fullReview() {
+    val items=try {repository.reviewQueue()} catch (_:java.io.IOException){reportStatus("復習の一覧を読み込めませんでした");return}
+    if(!grading.value) remoteState.update { it.copy(dueFsrsTapes=items) }
+  }
+  private var undoReview:Pair<DueTapeItem,DueTapeItem>?=null
+  var canUndoReview = androidx.compose.runtime.mutableStateOf(false)
+    private set
+  val grading = androidx.compose.runtime.mutableStateOf(false)
+  fun restoreReview() {
+    val (after,before)=undoReview ?: return
+    applyGrade(after,before,true)
+  }
+  fun rateReview(item:DueTapeItem,rating:FsrsRating) {
+    applyGrade(item,item.copy(tape=com.mynote.app.data.FsrsScheduler.scheduleReview(item.tape,rating)),false)
+  }
+  private fun applyGrade(from:DueTapeItem,to:DueTapeItem,undo:Boolean) {
+    if(grading.value) return
+    grading.value=true
+    viewModelScope.launch {
+      try {
+        if(repository.changeReview(from,to.tape)) {
+          undoReview=if(undo) null else to to from
+          canUndoReview.value=!undo
+        } else reportStatus("カードが変更されたため、一覧を更新しました")
+        val queue=repository.reviewQueue()
+        remoteState.update { it.copy(dueFsrsTapes=queue) }
+      } catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+      catch (error:Exception) { reportStatus("採点を確認できません。ノートと空き容量を確認してください") }
+      finally { grading.value=false }
+    }
+  }
 
   fun gradeFsrsTapeWithRating(item: DueTapeItem, rating: FsrsRating) {
     viewModelScope.launch {

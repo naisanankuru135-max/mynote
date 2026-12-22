@@ -29,6 +29,7 @@ object TimelapseExporter {
     strokes: List<TimedStroke>,
     outputStream: OutputStream,
     maxFrames: Int = 28,
+    speed:Int=1,
     backgroundColorInt: Int = Color.rgb(255, 254, 251),
   ): Result<Unit> = withContext(Dispatchers.IO) {
     val ordered = strokes.sortedBy { it.timestampMs }
@@ -43,7 +44,7 @@ object TimelapseExporter {
       val renderer = CanvasStrokeRenderer.create()
       val strokeMatrix = Matrix().apply { setScale(scale, scale) }
 
-      val encoder = SimpleGifEncoder(width, height, delayMs = 90)
+      val encoder = SimpleGifEncoder(width, height, delayMs = 90/speed.coerceIn(1,4))
       val frameIndices = buildFrameCutoffs(ordered.size, maxFrames)
       val bmp = createBitmap(width, height)
       val canvas = Canvas(bmp)
@@ -79,6 +80,7 @@ object TimelapseExporter {
     strokes: List<TimedStroke>,
     outputFilePath: String,
     maxFrames: Int = 45,
+    speed:Int=1,
     backgroundColorInt: Int = Color.rgb(255, 254, 251),
   ): Result<Unit> = withContext(Dispatchers.IO) {
     val ordered = strokes.sortedBy { it.timestampMs }
@@ -110,6 +112,8 @@ object TimelapseExporter {
       codec.start()
 
       muxer = MediaMuxer(outputFilePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+      var frame=0L
+      val time={ frame++ * 1_000_000L / (12 * speed.coerceIn(1,4)) }
       var trackIndex = -1
       val bufferInfo = MediaCodec.BufferInfo()
       val frameCutoffs = buildFrameCutoffs(ordered.size, maxFrames) + List(10) { ordered.size }
@@ -136,7 +140,7 @@ object TimelapseExporter {
             inputSurface.unlockCanvasAndPost(surfaceCanvas)
           }
 
-          val nextTrack = drainEncoder(codec, muxer, bufferInfo, trackIndex, muxerStarted, endOfStream = false)
+          val nextTrack = drainEncoder(codec, muxer, bufferInfo, trackIndex, muxerStarted,time, endOfStream = false)
           if (nextTrack >= 0) {
             trackIndex = nextTrack
             muxerStarted = true
@@ -144,7 +148,7 @@ object TimelapseExporter {
         }
 
         codec.signalEndOfInputStream()
-        val finalTrack = drainEncoder(codec, muxer, bufferInfo, trackIndex, muxerStarted, endOfStream = true)
+        val finalTrack = drainEncoder(codec, muxer, bufferInfo, trackIndex, muxerStarted,time, endOfStream = true)
         if (finalTrack >= 0) muxerStarted = true
       } finally {
         bmp.recycle()
@@ -176,6 +180,7 @@ object TimelapseExporter {
     info: MediaCodec.BufferInfo,
     trackIdx: Int,
     muxerStarted: Boolean,
+    time:()->Long,
     endOfStream: Boolean,
   ): Int {
     var currentTrack = trackIdx
@@ -200,6 +205,7 @@ object TimelapseExporter {
           if (encoded != null && info.size > 0 && started && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
             encoded.position(info.offset)
             encoded.limit(info.offset + info.size)
+            info.presentationTimeUs=time()
             muxer.writeSampleData(currentTrack, encoded, info)
           }
           codec.releaseOutputBuffer(outIdx, false)

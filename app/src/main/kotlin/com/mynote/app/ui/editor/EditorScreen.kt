@@ -1,4 +1,6 @@
 package com.mynote.app.ui.editor
+
+import com.mynote.app.data.inkTime
 import kotlinx.coroutines.launch
 import com.mynote.app.data.effectiveFingerMode
 
@@ -392,7 +394,10 @@ private fun SingleEditorPane(
 
   var documentHeaderHeight by remember(notebookId){mutableStateOf(0)}
   var documentInk by androidx.compose.runtime.saveable.rememberSaveable(notebookId){mutableStateOf(false)}
-  val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val savedState by viewModel.uiState.collectAsStateWithLifecycle()
+  var tapeControls by remember(savedState.currentPage?.id){mutableStateOf(false)}
+  var peeking by remember(tapeControls){mutableStateOf(false)}
+  val uiState=if(peeking) savedState.copy(pageObjects=savedState.pageObjects.tapeState(null,true)) else savedState
   TrackPanes(panes,notebookId,viewModel)
   val density = LocalDensity.current.density
   val snackbarHostState = remember { SnackbarHostState() }
@@ -449,6 +454,7 @@ private fun SingleEditorPane(
   LaunchedEffect(activeV35Dialog,activeV40Dialog) {
     if (activeV35Dialog == null && activeV40Dialog == null) returnToDirectory = null
   }
+  var ankiCopy by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
   var pendingExportTileSize by remember { mutableStateOf(com.mynote.app.data.InfiniteTileSize.A4_PORTRAIT) }
   var activeVideoUri by remember { mutableStateOf("") }
   var activeVideoSeekMs by remember { mutableStateOf(0L) }
@@ -507,7 +513,7 @@ private fun SingleEditorPane(
       page = uiState.currentPage,
       layers = uiState.currentPage?.layers.orEmpty(),
       strokesByLayer = uiState.layerStrokes,
-      objects = uiState.pageObjects,
+      objects = uiState.pageObjects.copy(tapes=uiState.pageObjects.tapes.map { it.copy(isRevealed=false) }),
       laserPoints = uiState.laserPoints,
       laserNowMs = uiState.laserNowMs,
       laserDurationMs = uiState.settings.laserDurationMs,
@@ -858,7 +864,7 @@ private fun SingleEditorPane(
   ) { uri ->
     if(uri==null) showExportSheet=true
     if (uri != null) {
-      output(uri,"ファイル")?.let { viewModel.exportNotebookAnkiApkg(context, it) }
+      output(uri,"ファイル")?.let { viewModel.exportNotebookAnkiApkg(context, it,ankiCopy) }
     }
   }
   val editableDiagramPptxLauncher = rememberLauncherForActivityResult(
@@ -1227,10 +1233,10 @@ private fun SingleEditorPane(
   // Cross-page Audio-to-Ink Sync (Spec Item 22: no single-page restriction!)
   val syncClip = uiState.audioClips.firstOrNull { it.id == uiState.audioState.activeClipId }
   val audioSyncClipRange = syncClip?.let {
-    it.startedAtMs..(it.startedAtMs + it.durationMs + 5_000L)
+    it.startedAtMs..it.inkTime(it.durationMs + 5_000L)
   }
   val audioSyncCutoffMs = syncClip?.let {
-    it.startedAtMs + uiState.audioState.playbackPositionMs
+    it.inkTime(uiState.audioState.playbackPositionMs)
   }
   val hasAnySyncedAudio = uiState.audioClips.isNotEmpty()
   val isLandscapeWindow = viewportSize.width >= viewportSize.height
@@ -1319,6 +1325,7 @@ private fun SingleEditorPane(
             onAddNode = { title, excerpt, pageIdx, parentId ->
               viewModel.addMindMapNode(title, excerpt, pageIdx, parentId)
             },
+            reconnect=viewModel::relinkBranch,
             onDeleteNode = viewModel::deleteMindMapNode,
             onClose = viewModel::closeDock,
             modifier = Modifier.fillMaxSize(),
@@ -1355,6 +1362,7 @@ private fun SingleEditorPane(
         // 8b. C-35 + G-32: Non-modal 4-tab Docking AI Workspace Side Panel
         if (uiState.showAiWorkspacePanel) {
           AiWorkspaceSidePanel(
+            editingPage=uiState.currentPageIndex+1,
             activeTab = uiState.aiWorkspaceTab,
             hermesMode = uiState.settings.hermesMode,
             hermesCustomUrl = uiState.settings.hermesCustomUrl,
@@ -1653,6 +1661,7 @@ private fun SingleEditorPane(
             onRestyleLasso = viewModel::restyleSelectedStrokesToActivePen,
             onSpellCheckLasso = viewModel::spellCheckSelectedStrokes,
             onTranslateLasso = viewModel::translateSelectedToJapaneseOverlay,
+            onMakeReviewCard = viewModel::makeReviewCard,
             onExtractLassoToMindMap = viewModel::extractSelectionToMindMap,
             selectedObjectId = if (isActivePage) uiState.selectedObjectId else null,
             onSelectObject = viewModel::selectObject,
@@ -3398,7 +3407,7 @@ private fun SingleEditorPane(
       if (uiState.showCalculatorOverlay) {
         FloatingCalculatorOverlay(
           onInsertResult = { expression, result, shift ->
-            viewModel.addTextBox(if (expression.isEmpty()) result else "$expression = $result", viewportCenterWorld + Offset(0f, shift))
+            viewModel.addTextBox(if (expression.isEmpty()) result else "$expression = $result", (uiState.selectedStrokeBoundsWorld?.center ?: viewportCenterWorld) + Offset(0f, shift))
           },
           onDismiss = viewModel::toggleCalculatorOverlay,
         )
@@ -3444,6 +3453,8 @@ private fun SingleEditorPane(
         }
       }
 
+      if(uiState.audioState.isRecording) RecordingStrip(uiState.audioState,viewModel,
+        Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=54.dp))
       mirrorPresentation?.let { display ->
         Surface(shape = RoundedCornerShape(16.dp), modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 72.dp)) {
           Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3452,26 +3463,16 @@ private fun SingleEditorPane(
             Column(Modifier.weight(1f)) {
               Text("発表中　${display.display.name}　P.${uiState.currentPageIndex+1}",maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+              PresenterMemo(page.id)
               TextButton({ sample = !sample }) { Text(if (sample) "見本を閉じる" else "保存済みの見本") }
             }
             TextButton({ display.dismiss(); mirrorPresentation = null }) { Text("停止") }
           }
         }
       }
-      if (uiState.inkReplayActive) {
-        Surface(
-          onClick = viewModel::toggleInkReplay,
-          shape = RoundedCornerShape(16.dp),
-          color = MaterialTheme.colorScheme.primaryContainer,
-          tonalElevation = 6.dp,
-          modifier = Modifier
-            .align(Alignment.TopCenter)
-            .statusBarsPadding()
-            .padding(top = 64.dp),
-        ) {
-          Text("${uiState.currentPageIndex + 1}ページ　全レイヤー ${uiState.replayProgress}%　停止", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
-        }
-      }
+      if(tapeControls) TapeControls(viewModel,uiState,Modifier.align(Alignment.BottomCenter).navigationBarsPadding(),
+        {peeking=it},{tapeControls=false})
+      if(uiState.inkReplayActive) ReplayControls(uiState,viewModel,Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top=64.dp))
     }
     }
   }
@@ -3662,6 +3663,7 @@ private fun SingleEditorPane(
 
   if (showAudioAiSheet) {
     AudioAndAiSheet(
+      summarizing=uiState.summarizing,
       importSound = { showAudioAiSheet = false; audioImportLauncher.launch(arrayOf("audio/*")) },
       audioState = uiState.audioState,
       clips = uiState.audioClips,
@@ -3838,9 +3840,9 @@ private fun SingleEditorPane(
     TimelapseSheet(
       pageWidthDp = page.totalWidthDp,
       pageHeightDp = page.totalHeightDp,
-      strokes = uiState.layerStrokes.values.flatten(),
-      onExportGif = { gifCreateLauncher.launch("${meta.title}_P${uiState.currentPageIndex + 1}.gif") },
-      onExportMp4 = { mp4CreateLauncher.launch("${meta.title}_P${uiState.currentPageIndex + 1}.mp4") },
+      strokes = uiState.movieInk(),number=uiState.currentPageIndex,total=uiState.pages.size,move={viewModel.selectPage(it)},
+      onExportGif = { from,to,speed -> viewModel.prepareMovie(page.id,from,to,speed); gifCreateLauncher.launch("${meta.title}_P${uiState.currentPageIndex + 1}.gif") },
+      onExportMp4 = { from,to,speed -> viewModel.prepareMovie(page.id,from,to,speed); mp4CreateLauncher.launch("${meta.title}_P${uiState.currentPageIndex + 1}.mp4") },
       onDismiss = { showTimelapseSheet = false },
     )
   }
@@ -3977,7 +3979,7 @@ private fun SingleEditorPane(
       onSetPageLayout = viewModel::setPageLayoutMode,
       onToggleZoomBox = viewModel::toggleZoomBox,
       onToggleRuler = viewModel::toggleRulerVisible,
-      onToggleAllTapes = viewModel::toggleAllTapesReveal,
+      onToggleAllTapes = {tapeControls=true},
       onEditTitle = viewModel::updateNotebookTitle,
       onEditTags = viewModel::updateNotebookTags,
       onNextPaper = viewModel::setNextPaper,
@@ -4086,7 +4088,7 @@ private fun SingleEditorPane(
           "cad_scale" -> activeV40Dialog = "cad_scale"
           "stem_solver" -> viewModel.openStemSolverWithSelection { activeV40Dialog = "stem_solver" }
           "diagram_pptx" -> activeV40Dialog = "diagram_pptx"
-          "tile_anki" -> activeV40Dialog = "tile_anki"
+          "tile_anki","anki_cards" -> activeV40Dialog = key
           "collab_mirror" -> activeV40Dialog = "collab_mirror"
           "wikipedia" -> viewModel.openWikipediaSidebar()
           "eink_toggle" -> viewModel.toggleEinkMode(!uiState.settings.einkModeEnabled)
@@ -4408,9 +4410,10 @@ private fun SingleEditorPane(
 
   when (activeV35Dialog) {
     "graph" -> FunctionGraphPlotterDialog(
-      onInsertGraphBitmap = { bmp, expr ->
+      graphs = uiState.pageObjects.images.filter { it.graphRecipe!=null },
+      onInsertGraphBitmap = { bmp, expr, recipe, id ->
         activeV35Dialog = null
-        viewModel.insertFunctionGraphBitmap(bmp, expr)
+        viewModel.insertCapturedBitmap(bmp,viewportCenterWorld,"y = $expr",recipe,id)
       },
       onDismiss = {
         if (returnToDirectory != null && returnToDirectory == activeV35Dialog) showMoreMenuSheet = true
@@ -4472,6 +4475,7 @@ private fun SingleEditorPane(
       isBusy = uiState.aiBusy,
       citationResult = uiState.citationAnswer,
       onAskCrossNotebooks = viewModel::askCrossNotebooks,
+      resolveSource = { book,id -> repository.loadDocument(book)?.pages?.indexOfFirst { it.id==id } ?: -1 },
       onJumpToCitation = { targetNbId, pageIdx ->
         activeV35Dialog = null
         if (targetNbId == notebookId) viewModel.selectPage(pageIdx)
@@ -4703,7 +4707,16 @@ private fun SingleEditorPane(
         activeV40Dialog = null
       },
     )
-    "tile_anki" -> InfiniteTilingAndAnkiDialog(
+    "tile_anki","anki_cards" -> InfiniteTilingAndAnkiDialog(
+      startCards=activeV40Dialog=="anki_cards",
+      previewCards={
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+          uiState.pages.flatMap { p ->
+            val objs=if(p.id==page.id) uiState.pageObjects else repository.loadPageObjects(notebookId,p.id)
+            com.mynote.app.data.AnkiApkgExporter.buildCardSpecsFromNotebook(meta.title,listOf(p),mapOf(p.id to objs))
+          }
+        }
+      },
       countItems = { cards, size ->
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
           var count = 0
@@ -4723,7 +4736,8 @@ private fun SingleEditorPane(
         activeV40Dialog = null
         tiledPdfExportLauncher.launch("${meta.title}_tiled.pdf")
       },
-      onExportAnkiApkg = {
+      onExportAnkiApkg = { copy ->
+        ankiCopy=copy
         activeV40Dialog = null
         ankiApkgExportLauncher.launch("${meta.title}.apkg")
       },

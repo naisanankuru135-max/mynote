@@ -735,6 +735,7 @@ fun EditTagsDialog(
  */
 @Composable
 fun FsrsReviewDialog(
+  busy:Boolean=false,undo:(()->Unit)?=null,
   dueTapes: List<DueTapeItem>,
   onGrade: (DueTapeItem, remembered: Boolean) -> Unit,
   onJumpToPage: (notebookId: String, pageIndex: Int) -> Unit,
@@ -742,17 +743,55 @@ fun FsrsReviewDialog(
   onGradeRating: ((DueTapeItem, FsrsRating) -> Unit)? = null,
   preview: (suspend (DueTapeItem, Boolean) -> android.graphics.Bitmap?)? = null,
 ) {
-  val current = dueTapes.firstOrNull()
+  val pref=androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("review74",0)
+  var held by remember { mutableStateOf(pref.getStringSet("held",emptySet()).orEmpty().toSet()) }
+  var filter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(pref.getInt("filter",0)) }
+  var until by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(pref.getLong("until",-1L)) }
+  var now by remember { mutableStateOf(System.currentTimeMillis()) }
+  androidx.compose.runtime.LaunchedEffect(until) {
+    if(until>now) { kotlinx.coroutines.delay(until-now); now=System.currentTimeMillis() }
+  }
+  val queues=remember(dueTapes,held) { listOf(dueTapes.filterNot {it.tape.id in held},
+    dueTapes.filter {it.tape.wrongCount>0 && it.tape.id !in held}, dueTapes.filter {it.tape.id in held}) }
+  val queue=queues[filter]
+  val current = queue.firstOrNull()?.takeIf { until==0L || until>now }
   var answerRevealed by remember(current?.tape?.id) { mutableStateOf(false) }
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("今日の復習 (FSRS・残り${dueTapes.size}件)") },
+    title = {
+      Column {
+        Text("復習　残り${queue.size}件")
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+          listOf("今日","苦手","保留").forEachIndexed { i,name ->
+            FilterChip(filter==i,{filter=i;pref.edit().putInt("filter",i).apply()},{Text("$name ${queues[i].size}")})
+          }
+        }
+        if(undo!=null) TextButton(undo,enabled=!busy){ Text("直前の採点を取り消す") }
+      }
+    },
     text = {
       if (current == null) {
-        Text("本日の復習予定テープはすべて完了しました！")
+        if(queue.isEmpty()) Text(if(filter==0) "今日の未採点カードはありません" else "この分類にカードはありません")
+        else Column {
+          val fresh=queue.count { it.tape.lastReviewedAtMs==0L }
+          Text("期限到来 ${queue.size-fresh}件・未学習 $fresh 件")
+          if(until>0) Text("時間です。続きから再開できます")
+          Row(Modifier.horizontalScroll(rememberScrollState())) {
+            listOf(5,10,0).forEach { min -> TextButton({
+              now=System.currentTimeMillis()
+              until=if(min==0) 0L else now+min*60000L
+              pref.edit().putLong("until",until).apply()
+            }) { Text(if(min==0) "全件" else "$min 分") } }
+          }
+        }
       } else {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          TextButton({
+            held=if(current.tape.id in held) held-current.tape.id else held+current.tape.id
+            pref.edit().putStringSet("held",held).apply()
+          }) { Text(if(current.tape.id in held) "今日に戻す" else "採点せず保留") }
+          current.tape.createdAtMs?.let { Text("作成　"+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it))) }
           if (preview != null) androidx.compose.runtime.key(current.pageId, current.tape.id, answerRevealed) {
             val image by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null) {
               try { value = preview(current, answerRevealed) }
@@ -803,7 +842,7 @@ fun FsrsReviewDialog(
               Text("ノートで開く")
             }
           }
-          if (answerRevealed && onGradeRating != null) {
+          if (!busy && answerRevealed && onGradeRating != null) {
             FsrsFourRatingRow(
               retrievabilityFraction = FsrsScheduler.retrievability(current.tape),
               onRate = { rating -> onGradeRating(current, rating) },
@@ -855,13 +894,16 @@ fun SmartAccessSheet(
  */
 @Composable
 fun CreateDigitalDiaryDialog(
-  onCreate: (year: Int, month: Int, monthCount: Int, includeWeekly: Boolean, coverColorHex: Long) -> Unit,
+  onCreate: (year: Int, month: Int, monthCount: Int, includeWeekly: Boolean, coverColorHex: Long, monday:Boolean?, holidays:Set<java.time.LocalDate>) -> Unit,
   onDismiss: () -> Unit,
 ) {
   val nowCal = remember { Calendar.getInstance() }
   var year by remember { mutableIntStateOf(nowCal.get(Calendar.YEAR)) }
   var month by remember { mutableIntStateOf(nowCal.get(Calendar.MONTH) + 1) }
   var monthCount by remember { mutableIntStateOf(12) }
+  var monday by remember { mutableStateOf<Boolean?>(false) }
+  var dates by remember { mutableStateOf("") }
+  val parsed = dates.split(',', '、',' ', '\n').filter { it.isNotBlank() }.map { runCatching { java.time.LocalDate.parse(it.trim()) }.getOrNull() }
   var includeWeekly by remember { mutableStateOf(true) }
   var coverColor by remember { mutableStateOf(COVER_COLOR_PRESETS.first()) }
 
@@ -874,7 +916,7 @@ fun CreateDigitalDiaryDialog(
         modifier = Modifier.verticalScroll(rememberScrollState()),
       ) {
         val start = java.time.YearMonth.of(year, month)
-        val weekly = if (includeWeekly) (0 until monthCount).sumOf { (start.plusMonths(it.toLong()).lengthOfMonth() + 6) / 7 } else 0
+        val weekly = if (includeWeekly) (0 until monthCount).sumOf { start.plusMonths(it.toLong()).let { ym -> (ym.lengthOfMonth() + 6 + (if(monday==null) 0 else (ym.atDay(1).dayOfWeek.value + if(monday==true) 6 else 0) % 7)) / 7 } } else 0
         Text("$start 〜 ${start.plusMonths(monthCount - 1L)}　合計${1 + monthCount + weekly}ページ")
         Text("開始年（2024〜2035）・月・期間を選ぶと年間・月間・週間ページが相互リンク付きで生成されます。", style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -883,7 +925,7 @@ fun CreateDigitalDiaryDialog(
           FilterChip(selected = false, enabled = year < 2035, onClick = { year = (year + 1).coerceAtMost(2035) }, label = { Text("${year + 1}年") })
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-          listOf(1, 4, 9, 10).forEach { m ->
+          (1..12).forEach { m ->
             FilterChip(selected = month == m, onClick = { month = m }, label = { Text("${m}月始まり") })
           }
         }
@@ -893,6 +935,14 @@ fun CreateDigitalDiaryDialog(
           }
         }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+          Text("週間の区切り",Modifier.weight(1f))
+          TextButton({monday=when(monday){null->false;false->true;true->null}}){
+            Text(when(monday){null->"月初から7日ずつ";true->"月曜始まり";false->"日曜始まり"})
+          }
+        }
+        OutlinedTextField(dates,{dates=it},label={Text("休講日（2028-02-29、2028-04-01）")}, isError=null in parsed)
+        if(null in parsed) Text("日付を年-月-日の形式で確認してください")
+        Row(verticalAlignment = Alignment.CenterVertically) {
           Text("週間計画ページを含める", modifier = Modifier.weight(1f))
           Switch(checked = includeWeekly, onCheckedChange = { includeWeekly = it })
         }
@@ -911,7 +961,7 @@ fun CreateDigitalDiaryDialog(
       }
     },
     confirmButton = {
-      Button(onClick = { onCreate(year, month, monthCount, includeWeekly, coverColor) }) { Text("生成して開く") }
+      Button(enabled=null !in parsed, onClick = { onCreate(year, month, monthCount, includeWeekly, coverColor, monday, parsed.filterNotNull().toSet()) }) { Text("生成して開く") }
     },
     dismissButton = {
       TextButton(onClick = onDismiss) { Text("キャンセル") }

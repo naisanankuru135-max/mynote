@@ -535,7 +535,9 @@ fun InfiniteTilingAndAnkiDialog(
   currentTileGuide: InfiniteTileSize,
   onSelectTileGuide: (InfiniteTileSize) -> Unit,
   onExportTiledPdf: (InfiniteTileSize) -> Unit,
-  onExportAnkiApkg: () -> Unit,
+  startCards:Boolean,
+  previewCards:suspend ()->List<com.mynote.app.data.AnkiApkgExporter.AnkiCardSpec>,
+  onExportAnkiApkg: (Boolean) -> Unit,
   onDismiss: () -> Unit,
 ) {
   AlertDialog(
@@ -543,7 +545,7 @@ fun InfiniteTilingAndAnkiDialog(
     title = { Text("分割印刷・暗記カード") },
     text = {
       Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        var cards by remember { mutableStateOf(false) }
+        var cards by remember { mutableStateOf(startCards) }
         Row {
           FilterChip(!cards, { cards = false }, { Text("分割印刷") })
           FilterChip(cards, { cards = true }, { Text("暗記カード") })
@@ -582,7 +584,21 @@ fun InfiniteTilingAndAnkiDialog(
         HorizontalDivider()
         } else {
         Text("このノートの暗記テープ・付箋（FSRS間隔反映）を Anki パッケージ（.apkg）として直接書き出します。", style = MaterialTheme.typography.bodySmall)
-        FilledTonalButton(onClick = onExportAnkiApkg, modifier = Modifier.fillMaxWidth()) {
+        val list by androidx.compose.runtime.produceState<List<com.mynote.app.data.AnkiApkgExporter.AnkiCardSpec>?>(null) {
+          value=try {previewCards()} catch (_:java.io.IOException) { emptyList() }
+        }
+        var copy by remember { mutableStateOf(false) }
+        list?.let { specs ->
+          Text("同じ表面 ${specs.size-specs.distinctBy{it.front}.size}件・画像なし（文字のみ）")
+          if(specs.isEmpty()) Text("暗記テープか表裏のある付箋を追加してください")
+          else {
+            var pos by remember { mutableStateOf(0) }
+            Text("表　${specs[pos].front}\n裏　${specs[pos].back}")
+            TextButton({pos=(pos+1)%specs.size}) {Text("次のカード　${pos+1}/${specs.size}")}
+          }
+        }
+        FilterChip(copy,{copy=!copy},{Text(if(copy) "新規コピーとして追加" else "同じカードを更新")})
+        FilledTonalButton(enabled=!list.isNullOrEmpty(),onClick = {onExportAnkiApkg(copy)}, modifier = Modifier.fillMaxWidth()) {
           Text("Anki デッキ (.apkg) を書き出す")
         }
         }

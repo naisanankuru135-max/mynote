@@ -164,6 +164,7 @@ object DeviceCalendarSyncManager {
     }.trimEnd()
   }
 
+  private val registration=kotlinx.coroutines.sync.Mutex()
   suspend fun insertEventToCalendar(
     context: Context,
     calendarId: Long,
@@ -176,10 +177,19 @@ object DeviceCalendarSyncManager {
       return@withContext Result.failure(SecurityException("カレンダー書込み権限がありません"))
     }
     runCatching {
+      registration.lock()
+      try {
+      check(hasCalendarPermission(context)) { "カレンダーの読み書きを許可してください" }
+      val duplicate=context.contentResolver.query(CalendarContract.Events.CONTENT_URI,
+        arrayOf(CalendarContract.Events._ID),
+        "calendar_id=? AND dtstart=? AND title=? AND deleted=0",
+        arrayOf(calendarId.toString(),startMillis.toString(),title.trim()),null)
+        ?.use { it.moveToFirst() } ?: error("既存の予定を確認できません")
+      check(!duplicate) { "同じ開始日時・タイトルの予定が登録済みです" }
       val values = ContentValues().apply {
         put(CalendarContract.Events.DTSTART, startMillis)
         put(CalendarContract.Events.DTEND, startMillis + durationMinutes * 60_000L)
-        put(CalendarContract.Events.TITLE, title.ifBlank { "MyNote タスク" })
+        put(CalendarContract.Events.TITLE, title.trim().ifBlank { "MyNote タスク" })
         put(CalendarContract.Events.DESCRIPTION, description)
         put(CalendarContract.Events.CALENDAR_ID, calendarId)
         put(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().id)
@@ -187,6 +197,7 @@ object DeviceCalendarSyncManager {
       val inserted = context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, values)
         ?: error("予定の登録に失敗しました")
       inserted.lastPathSegment?.toLongOrNull() ?: 0L
+      } finally { registration.unlock() }
     }
   }
 }

@@ -70,13 +70,13 @@ internal suspend fun maintenanceLab(root: File, tree: StorageTree, log: (String)
   waitFor(4)
   log("180 days offline, checkpoint retained 8 revisions, 4 files after peer verification")
   b.run()
-  waitFor(6)
+  check(tree.names().size in 4..6)
   val fresh=Device("new-install")
   fresh.run()
   val values=fresh.repo.notebooks.first().map {
     check(fresh.repo.getPdfFile(it.id).readBytes().contentEquals(attachment))
     fresh.repo.loadPageObjects(it.id,page).textBoxes.single().text
   }
-  check(values.sorted()==listOf("edit-11","offline")) { values.toString() }
+  check(values==listOf("edit-11")) { values.toString() }
   log("offline conflict and attachments verified on fresh import")
 }

@@ -27,6 +27,7 @@ object AnkiApkgExporter {
     val intervalDays: Int = 1,
     val reps: Int = 0,
     val lapses: Int = 0,
+    val sourceId:String="",
   )
 
   /**
@@ -60,6 +61,7 @@ object AnkiApkgExporter {
           ?: tape.label.ifBlank { "ページ P.${idx + 1} の該当箇所を確認" }
         val ivl = tape.fsrsStabilityDays.roundToInt().coerceAtLeast(1)
         out += AnkiCardSpec(
+          sourceId = "${page.id}/tape/${tape.id}",
           front = front,
           back = "$contextAnswer (正解 ${tape.correctCount}回 / 復習 ${tape.wrongCount}回)",
           tags = "$cleanTag P${idx + 1}",
@@ -70,6 +72,7 @@ object AnkiApkgExporter {
       }
       objs.stickyNotes.filter { it.title.isNotBlank() && it.body.isNotBlank() }.forEach { sn ->
         out += AnkiCardSpec(
+          sourceId = "${page.id}/sticky/${sn.id}",
           front = sn.title,
           back = sn.body,
           tags = "$cleanTag sticky",
@@ -93,11 +96,16 @@ object AnkiApkgExporter {
     return baos.toByteArray()
   }
 
+  internal fun stableGuid(deck:String,source:String):String =
+    MessageDigest.getInstance("SHA-256").digest("MyNote/$deck/$source".toByteArray())
+      .take(10).joinToString("") { "%02x".format(it) }
+
   suspend fun exportNotebookToAnkiApkg(
     context: Context,
     deckTitle: String,
     cards: List<AnkiCardSpec>,
     outputStream: OutputStream,
+    notebookId:String=deckTitle, newCopy:Boolean=false,
   ): Int = withContext(Dispatchers.IO) {
     val tempDb = File(context.cacheDir, "anki_export_${UUID.randomUUID()}.sqlite")
     val safeCards = if (cards.isNotEmpty()) cards else listOf(
@@ -105,8 +113,9 @@ object AnkiApkgExporter {
     )
     val nowSec = System.currentTimeMillis() / 1000L
     val nowMs = System.currentTimeMillis()
-    val deckId = nowMs
-    val modelId = nowMs - 1000L
+    val namespace=if(newCopy) UUID.randomUUID().toString() else notebookId
+    val deckId = stableGuid(namespace,"deck").take(12).toLong(16)
+    val modelId = 1740200000001L
 
     try {
       val db = SQLiteDatabase.openOrCreateDatabase(tempDb, null)
@@ -151,7 +160,7 @@ object AnkiApkgExporter {
         safeCards.forEachIndexed { idx, spec ->
           val noteId = nowMs + idx * 2L + 1L
           val cardId = noteId + 1L
-          val guid = UUID.randomUUID().toString().replace("-", "").take(10)
+          val guid = stableGuid(namespace,spec.sourceId.ifBlank { "manual/$idx" })
           val flds = "${spec.front}\u001f${spec.back}"
           val csum = computeAnkiFieldChecksum(spec.front)
           db.execSQL(

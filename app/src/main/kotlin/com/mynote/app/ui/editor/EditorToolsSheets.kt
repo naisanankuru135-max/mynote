@@ -857,6 +857,7 @@ private fun MarginSliderRow(label: String, value: Float, onValueChange: (Float) 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AudioAndAiSheet(
+  summarizing:Boolean=false,
   importSound: (() -> Unit)? = null,
   audioState: AudioPlaybackState,
   clips: List<AudioClipMeta>,
@@ -1007,7 +1008,12 @@ fun AudioAndAiSheet(
       }
 
       // Active playback sync bar
+      if(isTranscribingAudio) Text("端末で音声認識中　${(transcribeProgress*100).toInt()}%")
+      else if(aiBusy) ProcessingNotice(summarizing)
       if (audioState.activeClipId != null) {
+        clips.firstOrNull { it.id==audioState.activeClipId }?.let { clip ->
+          SoundRange(clip,audioState,onSeek)
+        }
         Surface(
           shape = RoundedCornerShape(14.dp),
           color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
@@ -1670,6 +1676,7 @@ fun PomodoroTimerPill(
   var showPresetPicker by remember { mutableStateOf(false) }
   var customMinutesInput by remember(state.presetMinutes) { mutableStateOf(state.presetMinutes.toString()) }
   val label = when {
+    state.onBreak -> "休憩 "+formatSeconds(state.remainingSeconds)
     state.isStopwatchMode -> formatSeconds(state.elapsedStopwatchSeconds)
     state.overtimeSeconds > 0 -> "+${formatSeconds(state.overtimeSeconds)}"
     else -> formatSeconds(state.remainingSeconds)
@@ -1705,9 +1712,10 @@ fun PomodoroTimerPill(
           expanded = showPresetPicker,
           onDismissRequest = { showPresetPicker = false },
         ) {
-          listOf(15, 25, 50).forEach { mins ->
+          StudyTimerSettings()
+          listOf(5, 15, 25, 50).forEach { mins ->
             DropdownMenuItem(
-              text = { Text("${mins}分プリセット") },
+              text = { Text(if(mins==5)"5分休憩" else "${mins}分プリセット") },
               onClick = {
                 showPresetPicker = false
                 onSetDurationMinutes(mins)

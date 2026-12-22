@@ -16,6 +16,37 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class VaultProviderTest {
+  @Test fun repeatedApkgExportKeepsIdentityAndScheduling() = runBlocking {
+    val context=ApplicationProvider.getApplicationContext<Context>()
+    suspend fun read(front:String,copy:Boolean=false):Map<String,Pair<String,Int>> {
+      val out=java.io.ByteArrayOutputStream()
+      val specs=listOf(AnkiApkgExporter.AnkiCardSpec(front,"answer",sourceId="page/one",reps=4),
+        AnkiApkgExporter.AnkiCardSpec("unchanged","back",sourceId="page/two",reps=11))
+      assertEquals(2,AnkiApkgExporter.exportNotebookToAnkiApkg(context,"講義",specs,out,"book",copy))
+      File(context.cacheDir,"sample_"+(if(copy)"copy" else front)+".apkg").writeBytes(out.toByteArray())
+      val file=File.createTempFile("deck",".anki2",context.cacheDir)
+      try {
+        java.util.zip.ZipInputStream(out.toByteArray().inputStream()).use { zip ->
+          assertEquals("collection.anki2",zip.nextEntry.name)
+          file.outputStream().use {zip.copyTo(it)}
+        }
+        return android.database.sqlite.SQLiteDatabase.openDatabase(file.path,null,android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { db ->
+          db.rawQuery("select n.guid,n.sfld,c.reps from notes n join cards c on c.nid=n.id",null).use { c ->
+            buildMap {while(c.moveToNext()) put(c.getString(0),c.getString(1) to c.getInt(2))}
+          }
+        }
+      } finally { file.delete() }
+    }
+    val before=read("before")
+    kotlinx.coroutines.delay(1100) // Anki note modification timestamps use whole seconds.
+    val after=read("after")
+    assertEquals(2,before.size)
+    assertEquals(before.keys,after.keys)
+    assertEquals(1,before.count { after[it.key]!=it.value })
+    assertTrue(after.containsValue("unchanged" to 11))
+    assertTrue(after.keys.intersect(read("after",true).keys).isEmpty())
+  }
+
   @Test fun officeStreaming() = runBlocking {
     for(slides in listOf(true,false)) {
       val out=java.io.ByteArrayOutputStream()
@@ -93,7 +124,7 @@ class VaultProviderTest {
       withVaultUri(context,uri,true) { VaultEngine(a,it).sync(initial.anchor) }
       val result = withVaultUri(context,uri,true) { VaultEngine(b,it).sync(second.anchor,backup = File(root,"localB")) }
       assertEquals(1,result.conflicts)
-      assertEquals(2,b.notebooks.first().size)
+      assertEquals(1,b.notebooks.first().size)
       assertArrayEquals(before,resolver.openInputStream(uri)!!.use { it.readBytes().copyOf(before.size) })
       withVaultUri(context,uri,false) { assertEquals(result.anchor,it.revision().anchor()) }
     } finally {

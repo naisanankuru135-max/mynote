@@ -29,6 +29,8 @@ import kotlin.math.sqrt
 
 data class AudioPlaybackState(
   val isRecording: Boolean = false,
+  val pausedRecording:Boolean=false,
+  val stopReason:String?=null,
   val recordingElapsedMs: Long = 0L,
   val recordingNotebookId: String? = null,
   val recordingPageIndex: Int = 0,
@@ -72,6 +74,22 @@ class AudioSyncManager(
   private var player: MediaPlayer? = null
   private var tickerJob: Job? = null
   private var playPrepareJob: Job? = null
+  private var pausedAt=0L
+  private val gaps=mutableListOf<AudioGap>()
+  private val peaks=mutableListOf<Int>()
+  private var stride=1
+  private var ticks=0
+  private var peak=0
+  private fun elapsed():Long = ((pausedAt.takeIf { it!=0L } ?: System.currentTimeMillis()) -
+    recordingStartEpochMs - gaps.sumOf { it.end-it.start }).coerceAtLeast(0L)
+  fun pauseRecording():Boolean {
+    val r=recorder ?: return false
+    return runCatching {
+      if(pausedAt==0L) { r.pause(); pausedAt=System.currentTimeMillis() }
+      else { r.resume(); gaps+=AudioGap(pausedAt,System.currentTimeMillis());pausedAt=0L }
+      _state.update { it.copy(pausedRecording=pausedAt!=0L,recordingElapsedMs=elapsed()) }
+    }.isSuccess
+  }
   private var recordingStartEpochMs: Long = 0L
   private var recordingFile: File? = null
   private var recordingNotebookId: String? = null
@@ -144,7 +162,7 @@ class AudioSyncManager(
 
   fun addRecordingBookmark(label: String = ""): AudioBookmark? {
     if (!_state.value.isRecording) return null
-    val offset = (System.currentTimeMillis() - recordingStartEpochMs).coerceAtLeast(0L)
+    val offset = elapsed()
     val cleanLabel = label.trim().ifBlank {
       val sec = offset / 1000L
       "重要箇所 (%02d:%02d)".format(sec / 60L, sec % 60L)
@@ -162,6 +180,7 @@ class AudioSyncManager(
     stopPlayback()
     stopRecorderInternal()
     outputFile.parentFile?.mkdirs()
+    check((outputFile.parentFile?.usableSpace ?: Long.MAX_VALUE)>8L*1024*1024) {"録音には空き容量が必要です"}
 
     val suppressNoise = _state.value.noiseSuppressionEnabled && NoiseSuppressor.isAvailable()
     val mediaRecorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -180,6 +199,9 @@ class AudioSyncManager(
         setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
         setAudioSamplingRate(44100)
         setAudioEncodingBitRate(96000)
+        setOnErrorListener { source,_,_ ->
+          if(recorder===source) _state.update {it.copy(stopReason="端末が録音を中断しました")}
+        }
         setOutputFile(outputFile.absolutePath)
         prepare()
         start()
@@ -198,10 +220,16 @@ class AudioSyncManager(
     recordingFile = outputFile
     recordingNotebookId = notebookId
     recordingPageIndex = pageIndex
+    pausedAt=0L
+    gaps.clear()
+    peaks.clear()
+    stride=1
+    ticks=0
+    peak=0
     recordingStartEpochMs = System.currentTimeMillis()
     _state.update {
       it.copy(
-        isRecording = true,
+        isRecording = true, pausedRecording=false,stopReason=null,
         recordingElapsedMs = 0L,
         recordingNotebookId = notebookId,
         recordingPageIndex = pageIndex,
@@ -212,8 +240,24 @@ class AudioSyncManager(
     tickerJob?.cancel()
     tickerJob = scope.launch(Dispatchers.Main) {
       while (isActive && _state.value.isRecording) {
+        if((outputFile.parentFile?.usableSpace ?: Long.MAX_VALUE)<4L*1024*1024) {
+          _state.update {it.copy(stopReason="空き容量が少ないため録音を終了しました")}
+          break
+        }
+        if(pausedAt==0L) {
+          peak=maxOf(peak,runCatching {mediaRecorder.maxAmplitude}.getOrDefault(0))
+          if(++ticks>=stride) {
+            peaks+=peak
+            ticks=0
+            peak=0
+            if(peaks.size>=512) {
+              val smaller=peaks.chunked(2).map { it.max() }
+              peaks.clear(); peaks.addAll(smaller); stride*=2
+            }
+          }
+        }
         _state.update {
-          it.copy(recordingElapsedMs = System.currentTimeMillis() - recordingStartEpochMs)
+          it.copy(recordingElapsedMs = elapsed())
         }
         // The recording clock displays whole seconds. Align updates without accumulating drift.
         delay(1000L - (System.currentTimeMillis() - recordingStartEpochMs).coerceAtLeast(0L) % 1000L)
@@ -229,6 +273,7 @@ class AudioSyncManager(
     val notebookId: String? = null,
     val pageIndex: Int = 0,
     val bookmarks: List<AudioBookmark> = emptyList(),
+    val pauses:List<AudioGap>, val peaks:List<Int>,
   )
 
   fun stopRecording(): FinishedRecording? {
@@ -236,12 +281,12 @@ class AudioSyncManager(
     val nbId = recordingNotebookId
     val pIdx = recordingPageIndex
     val bms = _state.value.recordingBookmarks
-    val duration = (System.currentTimeMillis() - recordingStartEpochMs).coerceAtLeast(500L)
+    val duration = elapsed().coerceAtLeast(500L)
     val stoppedCleanly = stopRecorderInternal()
     tickerJob?.cancel()
     _state.update {
       it.copy(
-        isRecording = false,
+        isRecording = false, pausedRecording=false, stopReason=null,
         recordingElapsedMs = 0L,
         recordingNotebookId = null,
         recordingPageIndex = 0,
@@ -252,10 +297,10 @@ class AudioSyncManager(
     recordingNotebookId = null
     RecordingForegroundService.stop(context)
     if (!stoppedCleanly || !file.exists() || file.length() <= 0L) {
-      if (file.exists()) file.delete()
+      if (file.exists() && file.length()==0L) file.delete()
       return null
     }
-    return FinishedRecording(file, recordingStartEpochMs, duration, nbId, pIdx, bms)
+    return FinishedRecording(file, recordingStartEpochMs, duration, nbId, pIdx, bms,gaps.toList(),peaks.toList())
   }
 
   private fun stopRecorderInternal(): Boolean {

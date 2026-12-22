@@ -1,4 +1,6 @@
 package com.mynote.app.ui.editor
+
+import com.mynote.app.data.soundPosition
 import com.mynote.app.data.withFingerMode
 import com.mynote.app.data.forExport
 
@@ -203,6 +205,7 @@ data class InNoteSearchHit(
 )
 
 data class PomodoroState(
+  val onBreak:Boolean=false,
   val isVisible: Boolean = false,
   val isRunning: Boolean = false,
   val isStopwatchMode: Boolean = false,
@@ -324,6 +327,7 @@ data class EditorUiState(
   val isSummarizingSpeech: Boolean = false,
   val kanariaModelState: KanariaModelState = KanariaModelState(),
   val isTranscribingAudio: Boolean = false,
+  val summarizing:Boolean=false,
   val transcribingClipId: String? = null,
   val transcribeProgress: Float = 0f,
   val showAiAgentSheet: Boolean = false,
@@ -525,6 +529,7 @@ class EditorViewModel(
     viewModelScope.launch {
       audioSyncManager.state.collect { audioState ->
         _uiState.update { it.copy(audioState = audioState) }
+        if(audioState.isRecording && audioState.stopReason!=null && audioState.recordingNotebookId==notebookId && _uiState.value.meta!=null) toggleAudioRecording()
       }
     }
   }
@@ -3585,6 +3590,29 @@ class EditorViewModel(
   /**
    * Batch reveal/hide all memorization tapes on the current page ("Red Sheet Mode", Spec Item 24).
    */
+  fun setBookTapes(open:Boolean) {
+    val ids=_uiState.value.pages.map {it.id}
+    persistenceQueue.trySend {
+      var count=0
+      for(id in ids) {
+        val disk=repository.loadPageObjects(notebookId,id)
+        var next:PageObjects?=null
+        _uiState.update { st ->
+          val source=if(st.currentPage?.id==id) st.pageObjects else st.stripPageObjects[id] ?: disk
+          if(source.tapes.isEmpty() || st.pages.none {it.id==id}) {next=null;st}
+          else {
+            val changed=source.tapeState(null,open)
+            next=changed
+            st.copy(pageObjects=if(st.currentPage?.id==id) changed else st.pageObjects,
+              stripPageObjects=if(id in st.stripPageObjects) st.stripPageObjects+(id to changed) else st.stripPageObjects)
+          }
+        }
+        next?.let { repository.savePageObjects(notebookId,id,it);count+=it.tapes.size }
+      }
+      reportStatus("暗記テープ $count 件を変更しました")
+    }
+  }
+
   fun toggleAllTapesReveal() {
     val state = _uiState.value
     val pageId = state.currentPage?.id ?: return
@@ -5066,10 +5094,12 @@ class EditorViewModel(
 
   fun toggleTimerStopwatchMode() {
     timerJob?.cancel()
+    ambientSoundEngine.stop()
     _uiState.update {
       it.copy(
         pomodoro = it.pomodoro.copy(
           isRunning = false,
+          onBreak=false,
           isStopwatchMode = !it.pomodoro.isStopwatchMode,
         ),
       )
@@ -5079,13 +5109,36 @@ class EditorViewModel(
   fun toggleTimerRunning() {
     val running = !_uiState.value.pomodoro.isRunning
     _uiState.update { it.copy(pomodoro = it.pomodoro.copy(isRunning = running)) }
-    ambientSoundEngine.setMode(_uiState.value.settings.ambientSoundMode, active = running)
+    ambientSoundEngine.setMode(_uiState.value.settings.ambientSoundMode, active = running && !_uiState.value.pomodoro.onBreak)
     if (running) {
       timerJob?.cancel()
       var secondsTicked = 0
       timerJob = viewModelScope.launch {
         while (isActive && _uiState.value.pomodoro.isRunning) {
           delay(1000L)
+          if(!_uiState.value.pomodoro.isStopwatchMode && _uiState.value.pomodoro.remainingSeconds==1) {
+            ambientSoundEngine.stop()
+            val app=getApplication<Application>()
+            val timer=_uiState.value.pomodoro
+            if(timer.onBreak) {
+              app.notifyStudyEnd("休憩が終わりました")
+              reportStatus("休憩が終わりました")
+              resetTimer(timer.presetMinutes)
+              return@launch
+            }
+            val rest=app.timerPrefs().getBoolean("rest",false) && timer.presetMinutes>5
+            val message=if(rest) "集中終了。5分休憩します" else "タイマーが終了しました"
+            app.notifyStudyEnd(message)
+            reportStatus(message)
+            if(rest) {
+              _uiState.update {it.copy(pomodoro=it.pomodoro.copy(remainingSeconds=300,onBreak=true))}
+              continue
+            }
+          }
+          if(_uiState.value.pomodoro.onBreak) {
+            _uiState.update {it.copy(pomodoro=it.pomodoro.copy(remainingSeconds=it.pomodoro.remainingSeconds-1))}
+            continue
+          }
           secondsTicked++
           if (secondsTicked % 60 == 0) {
             persistenceQueue.trySend { repository.recordStudyActivity(focusMinutesDelta = 1) }
@@ -5110,12 +5163,13 @@ class EditorViewModel(
 
   fun resetTimer(minutes: Int = _uiState.value.pomodoro.presetMinutes) {
     timerJob?.cancel()
+    ambientSoundEngine.stop()
     val safeMin = minutes.coerceIn(1, 120)
     _uiState.update {
       it.copy(
         pomodoro = it.pomodoro.copy(
           isRunning = false,
-          presetMinutes = safeMin,
+          presetMinutes = safeMin,onBreak=false,
           remainingSeconds = safeMin * 60,
           overtimeSeconds = 0,
           elapsedStopwatchSeconds = 0,
@@ -5126,12 +5180,15 @@ class EditorViewModel(
 
   // --- Audio Recording & Audio-to-Ink Sync ---
 
+  fun pauseRecording() {
+    if(!audioSyncManager.pauseRecording()) reportStatus("録音を一時停止・再開できません。録音状態を確認してください")
+  }
   fun toggleAudioRecording() {
     val state = _uiState.value
     if (state.audioState.isRecording) {
       val finished = audioSyncManager.stopRecording()
       if (finished == null) {
-        _uiState.update { it.copy(statusMessage = "録音が短すぎるか保存できませんでした") }
+        _uiState.update { it.copy(statusMessage = state.audioState.stopReason.orEmpty()+"　録音が短すぎるか保存を確認できませんでした") }
         return
       }
       val ownerNbId = finished.notebookId ?: notebookId
@@ -5145,7 +5202,7 @@ class EditorViewModel(
               pageIndex = finished.pageIndex,
               startedAtMs = finished.startedAtMs,
               durationMs = finished.durationMs,
-              bookmarks = finished.bookmarks,
+              bookmarks = finished.bookmarks, pauses=finished.pauses, peaks=finished.peaks,
             )
             repository.saveNotebookDocument(
               targetDoc.copy(audioClips = targetDoc.audioClips + clip),
@@ -5160,17 +5217,17 @@ class EditorViewModel(
         return
       }
       val clip = AudioClipMeta(
-        title = "録音 ${state.audioClips.size + 1} (P.${state.currentPageIndex + 1})",
+        title = "録音 ${state.audioClips.size + 1} (P.${finished.pageIndex + 1})",
         fileName = finished.file.name,
-        pageIndex = state.currentPageIndex,
+        pageIndex = finished.pageIndex,
         startedAtMs = finished.startedAtMs,
         durationMs = finished.durationMs,
-        bookmarks = finished.bookmarks,
+        bookmarks = finished.bookmarks, pauses=finished.pauses, peaks=finished.peaks,
       )
       _uiState.update {
         it.copy(
           audioClips = it.audioClips + clip,
-          statusMessage = "録音を「${state.meta?.title.orEmpty()}」の${clip.pageIndex + 1}ページに保存しました",
+          statusMessage = (state.audioState.stopReason?.plus("。") ?: "")+"録音を「${state.meta?.title.orEmpty()}」の${clip.pageIndex + 1}ページに保存しました",
         )
       }
       val recMins = (finished.durationMs / 60_000L).toInt().coerceAtLeast(1)
@@ -5274,12 +5331,12 @@ class EditorViewModel(
     val state = _uiState.value
     val activeClip = state.audioClips.firstOrNull { it.id == state.audioState.activeClipId }
     val matchingClip = activeClip?.takeIf {
-      strokeTimestampMs in it.startedAtMs..(it.startedAtMs + it.durationMs + 5_000L)
+      it.soundPosition(strokeTimestampMs)!=null
     } ?: state.audioClips.firstOrNull {
-      strokeTimestampMs in it.startedAtMs..(it.startedAtMs + it.durationMs + 5_000L)
+      it.soundPosition(strokeTimestampMs)!=null
     } ?: return
 
-    val offsetMs = (strokeTimestampMs - matchingClip.startedAtMs).coerceIn(0L, matchingClip.durationMs)
+    val offsetMs = ((matchingClip.soundPosition(strokeTimestampMs) ?: return)-2000L).coerceAtLeast(0L)
     if (matchingClip.id == state.audioState.activeClipId) {
       audioSyncManager.seekTo(offsetMs)
     } else {
@@ -5410,7 +5467,7 @@ class EditorViewModel(
     }
     val settings = _uiState.value.settings
     viewModelScope.launch {
-      _uiState.update { it.copy(aiBusy = true, aiResponseText = null) }
+      _uiState.update { it.copy(summarizing=true, aiBusy = true, aiResponseText = null) }
       GeminiApiClient.generateText(
         apiKey = settings.geminiApiKey,
         model = settings.geminiModel,
@@ -5421,7 +5478,7 @@ class EditorViewModel(
             if (it.id == clip.id) it.copy(aiSummary = summary) else it
           }
           st.copy(
-            aiBusy = false,
+            summarizing=false, aiBusy = false,
             audioClips = updatedClips,
             aiResponseText = "【AI要約】\n$summary\n\n【文字起こし】\n$transcript",
             statusMessage = "文字起こしから AI 要約を生成しました",
@@ -5429,7 +5486,7 @@ class EditorViewModel(
         }
         persistDocument()
       }.onFailure { err ->
-        _uiState.update { it.copy(aiBusy = false, aiResponseText = "エラー: ${err.message}") }
+        _uiState.update { it.copy(summarizing=false, aiBusy = false, aiResponseText = "エラー: ${err.message}") }
       }
     }
   }
@@ -5828,7 +5885,7 @@ class EditorViewModel(
     }
   }
 
-  fun insertCapturedBitmap(bitmap: Bitmap, centerWorld: Offset,source:String="Webクリップ") {
+  fun insertCapturedBitmap(bitmap: Bitmap, centerWorld: Offset,source:String="Webクリップ",recipe:String?=null,replaceId:String?=null) {
     val pageId = _uiState.value.currentPage?.id ?: return
     val aspect = (bitmap.height.toFloat() / bitmap.width.coerceAtLeast(1)).coerceIn(0.3f, 2.5f)
     val copyBmp = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return reportStatus("画像をコピーできませんでした")
@@ -5855,15 +5912,16 @@ class EditorViewModel(
         y = (centerWorld.y - h * 0.5f).coerceAtLeast(24f),
         widthDp = w,
         heightDp = h,
-        caption = source,
+        caption = source, graphRecipe=recipe,
       )
       val latest = _uiState.value
       if (latest.currentPage?.id != pageId) {
         reportStatus("ページが変わったため貼り付けを中止しました")
         return@launch
       }
-      val next = latest.pageObjects.copy(images = latest.pageObjects.images + img)
-      updateAndPersistObjects(pageId, next, selectObjectId = img.id)
+      val next = latest.pageObjects.copy(images = if(replaceId==null) latest.pageObjects.images + img else
+        latest.pageObjects.images.map { if(it.id==replaceId) it.copy(fileName=fileName,caption=source,graphRecipe=recipe) else it })
+      updateAndPersistObjects(pageId, next, selectObjectId = replaceId ?: img.id)
       _uiState.update { it.copy(statusMessage = "画面キャプチャをページへ貼り付けました") }
     }
   }
@@ -5919,15 +5977,19 @@ class EditorViewModel(
     }
   }
 
+  private var movie:MovieRange?=null
+  fun prepareMovie(id:String,from:Int,to:Int,speed:Int) {movie=MovieRange(id,from,to,speed)}
+
   fun exportTimelapseGif(outputStream: OutputStream, onDone: (Boolean) -> Unit) {
     val st = _uiState.value
     val page = st.currentPage ?: run { onDone(false); return }
     val bgInt = (page.backgroundColorHex ?: st.meta?.paperBackgroundColorHex ?: 0xFFFFFEFBL).toInt()
-    val allStrokes = st.layerStrokes.values.flatten()
+    val choice=movie
+    val allStrokes=choice?.select(st) ?: run {outputStream.close();reportStatus("書き出す範囲を再選択してください");onDone(false);return}
     viewModelScope.launch {
-      val res = outputStream.use { out ->
-        TimelapseExporter.exportGif(page.totalWidthDp, page.totalHeightDp, allStrokes, out, backgroundColorInt = bgInt)
-      }
+      val res = runCatching { outputStream.use { out ->
+        TimelapseExporter.exportGif(page.totalWidthDp, page.totalHeightDp, allStrokes, out, backgroundColorInt = bgInt,speed=choice.speed).getOrThrow()
+      } }
       res.onSuccess {
         _uiState.update { it.copy(statusMessage = "手書きタイムラプスGIFを書き出しました") }
         onDone(true)
@@ -5942,18 +6004,23 @@ class EditorViewModel(
     val st = _uiState.value
     val page = st.currentPage ?: run { onDone(false); return }
     val bgInt = (page.backgroundColorHex ?: st.meta?.paperBackgroundColorHex ?: 0xFFFFFEFBL).toInt()
-    val allStrokes = st.layerStrokes.values.flatten()
+    val choice=movie
+    val allStrokes=choice?.select(st) ?: run {reportStatus("書き出す範囲を再選択してください");onDone(false);return}
     val appCtx = getApplication<Application>()
     viewModelScope.launch {
       val tmpFile = File(appCtx.cacheDir, "tl_${System.currentTimeMillis()}.mp4")
-      val res = TimelapseExporter.exportMp4(page.totalWidthDp, page.totalHeightDp, allStrokes, tmpFile.absolutePath, backgroundColorInt = bgInt)
-      res.onSuccess {
-        withContext(Dispatchers.IO) {
-          appCtx.contentResolver.openOutputStream(outputUri)?.use { out ->
-            tmpFile.inputStream().use { inp -> inp.copyTo(out) }
+      val res=runCatching {
+        try {
+          TimelapseExporter.exportMp4(page.totalWidthDp,page.totalHeightDp,allStrokes,tmpFile.absolutePath,backgroundColorInt=bgInt,speed=choice.speed).getOrThrow()
+          withContext(Dispatchers.IO) {
+            check(tmpFile.length()>0)
+            checkNotNull(appCtx.contentResolver.openOutputStream(outputUri)).use { out ->
+              tmpFile.inputStream().use { inp -> inp.copyTo(out) }
+            }
           }
-          tmpFile.delete()
-        }
+        } finally {tmpFile.delete()}
+      }
+      res.onSuccess {
         _uiState.update { it.copy(statusMessage = "手書きタイムラプスMP4を書き出しました") }
         onDone(true)
       }.onFailure { err ->
@@ -6147,7 +6214,7 @@ class EditorViewModel(
     pendingStudyStrokes = 0
     persistenceQueue.trySend {
       if (curPage != null) {
-        repository.savePageObjects(notebookId, curPage.id, curObjects)
+        repository.flushPageObjects(notebookId, curPage.id, curObjects)
       }
       if (docSnap != null) {
         repository.saveNotebookDocument(docSnap)
@@ -6518,7 +6585,7 @@ class EditorViewModel(
           isVisible = true,
           isRunning = false,
           isStopwatchMode = false,
-          presetMinutes = safeMin,
+          presetMinutes = safeMin,onBreak=false,
           remainingSeconds = safeMin * 60,
           overtimeSeconds = 0,
         ),
@@ -7091,6 +7158,16 @@ class EditorViewModel(
     }
   }
 
+  fun makeReviewCard() {
+    val st=_uiState.value
+    val rect=st.selectedStrokeBoundsWorld ?: return
+    val page=st.currentPage ?: return
+    val tape=TapeItem(x=rect.left-3f,y=rect.top-3f,widthDp=rect.width+6f,heightDp=rect.height+6f,
+      createdAtMs=System.currentTimeMillis(),label="P.${st.currentPageIndex+1} の選択箇所")
+    updateAndPersistObjects(page.id,st.pageObjects.copy(tapes=st.pageObjects.tapes+tape))
+    reportStatus("学習の「今日の復習」に追加しました。元の線はそのままです")
+  }
+
   fun extractSelectionToMindMap() {
     val st = _uiState.value
     val bounds = st.selectedStrokeBoundsWorld ?: return
@@ -7339,6 +7416,13 @@ class EditorViewModel(
       parentId = parentId,
     )
     _uiState.update { it.copy(mindMapNodes = it.mindMapNodes + node) }
+    persistDocument()
+  }
+
+  fun relinkBranch(id:String) {
+    _uiState.update { st -> st.copy(mindMapNodes=st.mindMapNodes.map {
+      if(it.id==id) it.copy(sourcePageIndex=st.currentPageIndex,sourceWorldY=0f) else it
+    }) }
     persistDocument()
   }
 
@@ -9229,31 +9313,41 @@ class EditorViewModel(
       _uiState.update { it.copy(inkReplayActive = false, inkReplayCutoffMs = null, statusMessage = "インク再生を終了しました") }
       return
     }
-    val allStrokes = st.layerStrokes.values.flatten().sortedBy { it.timestampMs }
-    if (allStrokes.isEmpty()) {
-      reportStatus("再生する手書きストロークがありません")
-      return
-    }
+    replayLast=st.currentPageIndex
+    replaySpeed=1f
+    replaySeek=null
+    replayPaused=false
     inkReplayJob?.cancel()
-    inkReplayJob = viewModelScope.launch {
-      val startMs = allStrokes.first().timestampMs
-      val endMs = allStrokes.last().timestampMs
-      val totalSteps = 36
-      _uiState.update { it.copy(inkReplayActive = true, replayProgress = 0, inkReplayCutoffMs = startMs) }
-      for (step in 0..totalSteps) {
-        val t = step.toFloat() / totalSteps
-        val cutoff = if (endMs > startMs) {
-          startMs + ((endMs - startMs) * t).toLong()
-        } else {
-          val idx = (allStrokes.lastIndex * t).toInt().coerceIn(0, allStrokes.lastIndex)
-          allStrokes[idx].timestampMs
+    inkReplayJob=viewModelScope.launch {
+      var index=st.currentPageIndex
+      try {
+        while(index<=replayLast && index in st.pages.indices) {
+          val page=st.pages[index]
+          val items=if(index==st.currentPageIndex) st.layerStrokes else loadPageStrokes(page)
+          val ordered=items.values.flatten().sortedBy {it.timestampMs}
+          if(ordered.isNotEmpty()) {
+            if(index!=st.currentPageIndex) selectPage(index)
+            var step=0
+            while(step<=100) {
+              replaySeek?.let {step=it;replaySeek=null}
+              val cut=ordered[(ordered.lastIndex*step.toLong()/100).toInt()].timestampMs
+              _uiState.update {it.copy(inkReplayActive=true,replayProgress=step,inkReplayCutoffMs=cut)}
+              delay((55/replaySpeed).toLong())
+              if(!replayPaused) step++
+            }
+          } else if(index==st.currentPageIndex) reportStatus("このページには手書きがありません")
+          index++
         }
-        _uiState.update { it.copy(inkReplayCutoffMs = cutoff, replayProgress = step * 100 / totalSteps) }
-        delay(140L)
-      }
-      _uiState.update { it.copy(inkReplayActive = false, inkReplayCutoffMs = null, statusMessage = "インク再生が完了しました") }
+      } finally { _uiState.update { it.copy(inkReplayActive=false,inkReplayCutoffMs=null) } }
     }
   }
+  internal var replaySpeed=1f
+  internal var replayLast=0
+  internal var replaySeek:Int?=null
+  internal val pauseState=androidx.compose.runtime.mutableStateOf(false)
+  internal var replayPaused:Boolean
+    get()=pauseState.value
+    set(value){pauseState.value=value}
 
   fun insertAiHandwritingSummary() {
     val st = _uiState.value
@@ -9691,7 +9785,7 @@ class EditorViewModel(
     }
   }
 
-  fun exportNotebookAnkiApkg(context: Context, outputStream: OutputStream) {
+  fun exportNotebookAnkiApkg(context: Context, outputStream: OutputStream, newCopy:Boolean=false) {
     val st = _uiState.value
     val doc = snapshotCurrentDocument() ?: return
     viewModelScope.launch {
@@ -9701,7 +9795,7 @@ class EditorViewModel(
         }
       }
       val specs = com.mynote.app.data.AnkiApkgExporter.buildCardSpecsFromNotebook(doc.meta.title, doc.pages, objectsMap)
-      val written = com.mynote.app.data.AnkiApkgExporter.exportNotebookToAnkiApkg(context, doc.meta.title, specs, outputStream)
+      val written = com.mynote.app.data.AnkiApkgExporter.exportNotebookToAnkiApkg(context, doc.meta.title, specs, outputStream, notebookId, newCopy)
       reportStatus("Anki デッキ (${written}カード .apkg) を書き出しました")
     }
   }
@@ -9958,7 +10052,7 @@ class EditorViewModel(
     pendingStudyStrokes = 0
     persistenceQueue.trySend {
       if (curPage != null) {
-        repository.savePageObjects(notebookId, curPage.id, curObjects)
+        repository.flushPageObjects(notebookId, curPage.id, curObjects)
       }
       if (docSnap != null) {
         repository.saveNotebookDocument(docSnap)

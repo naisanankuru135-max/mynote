@@ -18,6 +18,7 @@ data class NoteCitationJump(
   val notebookTitle: String,
   val pageIndex: Int,
   val snippet: String,
+  val sourceId:String?=null,
 )
 
 data class AskNotesCitationResult(
@@ -73,7 +74,7 @@ object V35AiWorkflows {
         val snippet = combined.replace('\n', ' ').take(110)
         scoredChunks += Triple(
           score,
-          NoteCitationJump(meta.id, meta.title, pageIdx, snippet),
+          NoteCitationJump(meta.id, meta.title, pageIdx, snippet, page.id),
           combined.take(700),
         )
       }

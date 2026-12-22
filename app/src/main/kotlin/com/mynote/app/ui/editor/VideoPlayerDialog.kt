@@ -111,6 +111,7 @@ fun VideoLectureStudyDialog(
           source != videoInput.trim() -> Button(onClick = { source = videoInput.trim() }) { Text("この動画を開く") }
         }
         if (!youtube && source.isNotEmpty() && source == videoInput.trim()) {
+          LectureMarkers(source,videoViewRef)
           problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
           Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
             Box(modifier = Modifier.fillMaxWidth().height(210.dp)) {

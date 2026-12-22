@@ -25,6 +25,8 @@ object DigitalDiaryGenerator {
     monthCount: Int,
     includeWeeklyPages: Boolean = true,
     coverColorHex: Long = COVER_COLOR_PRESETS.first(),
+    monday: Boolean? = null,
+    holidays: Set<LocalDate> = emptySet(),
   ): GeneratedDiaryPlan {
     val safeYear = startYear.coerceIn(2020, 2050)
     val safeMonth = startMonth.coerceIn(1, 12)
@@ -84,12 +86,12 @@ object DigitalDiaryGenerator {
       // Build 6-week calendar table
       val firstDay = ym.atDay(1)
       val daysInMonth = ym.lengthOfMonth()
-      val startDow = firstDay.dayOfWeek.value % 7 // Sun=0..Sat=6
-      val cells = mutableListOf("日", "月", "火", "水", "木", "金", "土")
+      val startDow = (firstDay.dayOfWeek.value + if (monday==true) 6 else 0) % 7 // Sun=0..Sat=6
+      val cells = if (monday==true) mutableListOf("月","火","水","木","金","土","日") else mutableListOf("日", "月", "火", "水", "木", "金", "土")
       for (slot in 0 until 42) {
         val dayNum = slot - startDow + 1
         if (dayNum in 1..daysInMonth) {
-          cells.add("$dayNum")
+          cells.add(if (ym.atDay(dayNum) in holidays) "${dayNum}休" else "$dayNum")
         } else {
           cells.add("")
         }
@@ -119,9 +121,9 @@ object DigitalDiaryGenerator {
       if (includeWeeklyPages) {
         var cursorDate = firstDay
         var weekNum = 1
-        while (cursorDate.month == ym.month && weekNum <= 5) {
+        while (cursorDate.month == ym.month && weekNum <= 6) {
           val weekPageIdx = pages.size
-          val weekEnd = cursorDate.plusDays(6).let { if (it.isAfter(ym.atEndOfMonth())) ym.atEndOfMonth() else it }
+          val weekEnd = cursorDate.plusDays(if (weekNum == 1 && monday!=null) 6L - startDow else 6L).let { if (it.isAfter(ym.atEndOfMonth())) ym.atEndOfMonth() else it }
           val weekLabel = "${ym.monthValue}/${cursorDate.dayOfMonth}〜${weekEnd.monthValue}/${weekEnd.dayOfMonth} (W$weekNum)"
           val weekPage = PageMeta(
             id = UUID.randomUUID().toString(),
@@ -144,7 +146,7 @@ object DigitalDiaryGenerator {
           while (!d.isAfter(weekEnd)) {
             val dow = d.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.JAPANESE)
             dayRows.add("${d.monthValue}/${d.dayOfMonth} ($dow)")
-            dayRows.add("")
+            dayRows.add(if (d in holidays) "休講" else "")
             d = d.plusDays(1)
           }
           val rowCount = dayRows.size / 2
@@ -171,7 +173,7 @@ object DigitalDiaryGenerator {
               ),
             ),
           )
-          cursorDate = cursorDate.plusDays(7)
+          cursorDate = weekEnd.plusDays(1)
           weekNum++
         }
       }

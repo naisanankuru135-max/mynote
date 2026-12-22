@@ -104,17 +104,17 @@ internal class FolderStorageTest {
     b.sync()
     val fresh = Device("fresh")
     fresh.sync()
-    assertEquals(listOf("next10","offline"),fresh.read())
+    assertEquals(listOf("next10"),fresh.read())
   }
 
-  @Test fun interruptedCheckpointCleanupPreservesBothVersions() = runBlocking {
+  @Test fun interruptedCheckpointCleanupKeepsLatestVersion() = runBlocking {
     rotate()
     stopAfter=5
     assertTrue(runCatching { a.sync() }.isFailure)
     stopAfter=Int.MAX_VALUE
     assertEquals(19,a.sync().removed)
     b.sync()
-    assertEquals(listOf("offline","v11"),b.read())
+    assertEquals(listOf("offline"),b.read())
   }
 
   @Test fun badCheckpointOrReceiptBlocksCollection() = runBlocking {
@@ -142,7 +142,7 @@ internal class FolderStorageTest {
     a.sync()
     b.archive.delete()
     b.sync()
-    assertEquals(listOf("old","v11"),b.read())
+    assertEquals(listOf("old"),b.read())
   }
 
   @Test fun retentionBoundariesAndIndexEviction() {
@@ -179,7 +179,7 @@ internal class FolderStorageTest {
     assertTrue("edited-offline" in fresh.read())
   }
 
-  @Test fun delayedBranchBlocksPruningAndPreservesBothEdits() = runBlocking {
+  @Test fun delayedBranchBlocksPruningAndKeepsLatestEdit() = runBlocking {
     seed()
     val older = disk.toMap()
     clock = System.currentTimeMillis()+180*DAY696
@@ -194,7 +194,7 @@ internal class FolderStorageTest {
     clock += HOLD_MS+1
     assertEquals(0,a.sync().removed)
     assertTrue("late" in a.read())
-    assertTrue("v11" in a.read())
+    assertEquals(listOf("late"),a.read())
     assertTrue(older.keys.all { it in disk })
   }
 
@@ -254,7 +254,7 @@ internal class FolderStorageTest {
     a.sync()
     val fresh = Device("D")
     fresh.sync()
-    for (d in listOf(a,b,fresh)) assertEquals(listOf("offline","v39"),d.read())
+    for (d in listOf(a,b,fresh)) assertEquals(listOf("offline"),d.read())
   }
   @Test fun interruptedRemovalCanResumeAndIndependentPagesMerge() = runBlocking {
     seed()

@@ -183,6 +183,10 @@ fun FloatingCalculatorOverlay(
   var expr by remember { mutableStateOf("") }
   var degMode by remember { mutableStateOf(true) }
 
+  var unit by remember { mutableStateOf("") }
+  var digits by remember { mutableStateOf(-1) }
+  var history by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+  var showHistory by remember { mutableStateOf(false) }
   var pasteChoice by remember { mutableStateOf(false) }
   val evalResult = remember(expr, degMode) {
     if (expr.isBlank()) null else FloatingCalculatorEvaluator.evaluate(expr, degMode)
@@ -292,19 +296,50 @@ fun FloatingCalculatorOverlay(
           }
         }
 
+        androidx.compose.material3.TextButton({showHistory=!showHistory}){Text("計算履歴・例（2×3）")}
+        if(showHistory) {
+          var input by remember { mutableStateOf("1m+25cm") }
+          androidx.compose.material3.OutlinedTextField(input,{input=it.take(96)},label={Text("単位計算　例 1m+25cm")})
+          val converted=remember(input){runCatching {measuredSum(input)}}
+          val value=converted.getOrNull()
+          if(value!=null) {
+            Text("${value.expression} = ${value.total} ${value.unit}")
+            androidx.compose.material3.TextButton({expr=value.expression;unit=value.unit;showHistory=false;pasteChoice=true}){Text("換算した式を使う")}
+          } else Text(converted.exceptionOrNull()?.message.orEmpty())
+          if(history.isEmpty()) Text("計算結果を開くと履歴に残ります")
+          history.forEach { entry ->
+            androidx.compose.material3.TextButton({
+              val fields=entry.split('|')
+              expr=fields[0];unit=fields[1];degMode=fields[2].toBoolean();digits=fields[3].toInt()
+              showHistory=false
+            }) { Text(entry.substringBefore('|')+" = "+entry.substringAfterLast('|')) }
+          }
+          androidx.compose.material3.TextButton({expr="2*3";showHistory=false}){Text("例を試す　2×3")}
+        }
         if (pasteChoice) {
-          val result = evalResult?.getOrNull()?.let { FloatingCalculatorEvaluator.formatResult(it) }.orEmpty()
+          val value=evalResult?.getOrNull() ?: 0.0
+          val result=if(digits<0 || !value.isFinite()) FloatingCalculatorEvaluator.formatResult(value)
+            else java.math.BigDecimal.valueOf(value).setScale(digits,java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+          val tagged=if(unit.isBlank()) result else "$result $unit"
+          androidx.compose.runtime.LaunchedEffect(expr,unit,digits) {
+            history=ArrayList((listOf("$expr|$unit|$degMode|$digits|$tagged")+history.filterNot{it.substringBefore('|')==expr}).take(12))
+          }
           var shift by remember { mutableStateOf(0f) }
           val clip = androidx.compose.ui.platform.LocalClipboardManager.current
-          androidx.compose.material3.AlertDialog(onDismissRequest = { pasteChoice = false }, title = { Text("$expr = $result") },
-            text = { Column {
+          androidx.compose.material3.AlertDialog(onDismissRequest = { pasteChoice = false }, title = { Text("$expr = $tagged") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+              androidx.compose.material3.OutlinedTextField(unit,{unit=it.replace("|","").take(16)},label={Text("結果の単位（例 cm²）")})
+              Text("単位は結果のラベルです。異なる単位は同じ単位に換算してから計算してください。")
+              androidx.compose.material3.TextButton({digits=when(digits){4->-1;-1->0;0->2;else->4}}){Text(if(digits<0)"自動" else "小数 $digits 桁")}
+              androidx.compose.material3.TextButton({onInsertResult("",expr,shift);pasteChoice=false}){Text("式だけ貼付")}
+              if(unit.isNotBlank()) androidx.compose.material3.TextButton({onInsertResult("",tagged,shift);pasteChoice=false}){Text("単位付きで貼付")}
               Row {
                 listOf("上", "中央", "下").forEachIndexed { i, name ->
                   val d = (i - 1) * 64f
                   androidx.compose.material3.TextButton({ shift = d }) { Text(if (shift == d) "✓ $name" else name) }
                 }
               }
-              androidx.compose.material3.TextButton({ onInsertResult(expr, result, shift); pasteChoice = false }) { Text("式と答えを貼付") }
+              androidx.compose.material3.TextButton({ onInsertResult(expr, tagged, shift); pasteChoice = false }) { Text("式と答えを貼付") }
               androidx.compose.material3.TextButton({ onInsertResult("", result, shift); pasteChoice = false }) { Text("答えだけ貼付") }
               androidx.compose.material3.TextButton({ clip.setText(androidx.compose.ui.text.AnnotatedString(result)); pasteChoice = false }) { Text("答えをコピー") }
             } }, confirmButton = { androidx.compose.material3.TextButton({ pasteChoice = false }) { Text("閉じる") } })
