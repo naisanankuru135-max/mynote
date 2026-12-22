@@ -320,7 +320,9 @@ private fun CurveMiniEditor(
 @Composable
 fun CadScaleCalibrationDialog(
   currentScale: PageScaleConfig,
-  lastDrawnSpanDp: Float?,
+  initialSpan: Float?,
+  sample:suspend ()->android.graphics.Bitmap,
+  paper:com.mynote.app.data.PageMeta,
   onApplyScale: (PageScaleConfig) -> Unit,
   onDismiss: () -> Unit,
 ) {
@@ -328,6 +330,7 @@ fun CadScaleCalibrationDialog(
   var enabled by remember { mutableStateOf(true) }
   var showDim by remember { mutableStateOf(currentScale.showDynamicDimensions) }
   var ratioLabel by remember { mutableStateOf(currentScale.scaleRatioLabel) }
+  var lastDrawnSpanDp by remember{mutableStateOf(initialSpan)}
   var knownInput by remember { mutableStateOf("5.0") }
 
   AlertDialog(
@@ -369,10 +372,11 @@ fun CadScaleCalibrationDialog(
         }
 
         HorizontalDivider()
+        CalibrationSample(paper,sample){lastDrawnSpanDp=it?:initialSpan}
         Text("写真図面からの2点逆算較正", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         Text(
           text = if (lastDrawnSpanDp != null) {
-            "最後に描いた線分長 (${String.format("%.1f", lastDrawnSpanDp)} dp) を以下の実寸として逆算します:"
+            "選択した2点間または最後の線分長 (${String.format("%.1f", lastDrawnSpanDp)} dp) を以下の実寸として逆算します:"
           } else {
             "未校正　下の値は仮の200 dpです。図面に長さが分かる線を1本引くと実寸に合わせられます。"
           },

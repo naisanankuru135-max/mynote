@@ -45,7 +45,12 @@ object ObjectLayoutHelper {
       out += ObjectBoundsDp("SHAPE:${s.id}", "SHAPE", s.id, min(s.x1, s.x2), min(s.y1, s.y2), max(s.x1, s.x2), max(s.y1, s.y2))
     }
     objects.images.filter { matches(it.id, it.groupId) }.forEach { img ->
-      out += ObjectBoundsDp("IMAGE:${img.id}", "IMAGE", img.id, img.x, img.y, img.x + img.widthDp, img.y + img.heightDp)
+      val rad=Math.toRadians(img.rotationDegrees.toDouble())
+      val c=kotlin.math.abs(kotlin.math.cos(rad)).toFloat()
+      val s=kotlin.math.abs(kotlin.math.sin(rad)).toFloat()
+      val dx=(img.widthDp*(1-c)-img.heightDp*s)/2
+      val dy=(img.heightDp*(1-c)-img.widthDp*s)/2
+      out += ObjectBoundsDp("IMAGE:${img.id}", "IMAGE", img.id, img.x+dx, img.y+dy, img.x + img.widthDp-dx, img.y + img.heightDp-dy)
     }
     objects.textBoxes.filter { matches(it.id, it.groupId) }.forEach { tb ->
       out += ObjectBoundsDp("TEXT:${tb.id}", "TEXT", tb.id, tb.x, tb.y, tb.x + tb.widthDp, tb.y + max(36f, tb.fontSizeSp * 2.2f))
@@ -69,12 +74,13 @@ object ObjectLayoutHelper {
   fun computeAlignDeltas(
     bounds: List<ObjectBoundsDp>,
     mode: ObjectAlignMode,
+    reference:ObjectBoundsDp?=null,
   ): Map<String, Pair<Float, Float>> {
-    if (bounds.size < 2) return emptyMap()
-    val minLeft = bounds.minOf { it.left }
-    val maxRight = bounds.maxOf { it.right }
-    val minTop = bounds.minOf { it.top }
-    val maxBottom = bounds.maxOf { it.bottom }
+    if (bounds.isEmpty() || bounds.size < 2 && reference==null) return emptyMap()
+    val minLeft = reference?.left ?: bounds.minOf { it.left }
+    val maxRight = reference?.right ?: bounds.maxOf { it.right }
+    val minTop = reference?.top ?: bounds.minOf { it.top }
+    val maxBottom = reference?.bottom ?: bounds.maxOf { it.bottom }
     val midX = (minLeft + maxRight) / 2f
     val midY = (minTop + maxBottom) / 2f
 

@@ -147,6 +147,25 @@ class NativeEditorStartupTest {
     rule.onNode(hasSetTextAction()).assertIsFocused()
   }
 
+  @Test fun documentPasteUndoAndSwitch(){
+    val context=ApplicationProvider.getApplicationContext<Context>()
+    val repo=FileNotebookRepository(File(context.cacheDir,"text-${UUID.randomUUID()}"))
+    val book=runBlocking{repo.createNotebookFromMarkdown("文章",listOf(com.mynote.app.data.DocumentBlock(text="元の段落")))}!!
+    rule.setContent { MyNoteTheme { EditorScreen(book.id,repo,onBack={}) } }
+    rule.waitUntil(20000){rule.onAllNodesWithTag("flowBody").fetchSemanticsNodes().isNotEmpty()}
+    rule.onNodeWithTag("flowBody").performTextReplacement("日本語の貼り付け\n次の段落")
+    rule.waitForIdle()
+    rule.onNodeWithTag("flowBody").assertTextContains("次の段落",substring=true)
+    rule.onNodeWithTag("flowUndo").performScrollTo().performClick()
+    rule.onNodeWithTag("flowBody").assertTextEquals("元の段落")
+    rule.onNodeWithTag("flowRedo").performScrollTo().performClick()
+    rule.onNodeWithTag("flowInk").performScrollTo().performClick()
+    rule.waitUntil(15000){rule.onAllNodesWithText("本文に戻る").fetchSemanticsNodes().isNotEmpty()}
+    rule.onNodeWithText("本文に戻る").performClick()
+    rule.waitUntil(15000){rule.onAllNodesWithTag("flowBody").fetchSemanticsNodes().isNotEmpty()}
+    rule.onNodeWithTag("flowBody").assertTextContains("日本語の貼り付け",substring=true)
+  }
+
   @Test fun createAfterLeavingDocumentsAndHandwriting() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val repo = FileNotebookRepository(File(context.cacheDir, "document-cycle-${UUID.randomUUID()}"))

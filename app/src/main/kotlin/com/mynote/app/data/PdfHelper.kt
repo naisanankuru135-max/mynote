@@ -516,95 +516,8 @@ object PdfHelper {
     }
   }
 
-  private fun exportDocumentBlocksToPdf(
-    pdfDoc: PdfDocument,
-    document: NotebookDocument,
-    startPageNumber: Int,
-  ): Int {
-    val pageW = 595
-    val pageH = 842
-    val marginX = 48f
-    val maxWidth = (pageW - marginX * 2).roundToInt()
-    var pageIndex = 0
-    var currentPdfPage = pdfDoc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, startPageNumber + 1).create())
-    currentPdfPage.canvas.drawColor(Color.WHITE)
-    var curY = 56f
-
-    fun nextPage() {
-      pdfDoc.finishPage(currentPdfPage)
-      pageIndex += 1
-      currentPdfPage = pdfDoc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, startPageNumber + pageIndex + 1).create())
-      currentPdfPage.canvas.drawColor(Color.WHITE)
-      curY = 56f
-    }
-
-    val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = Color.rgb(24, 28, 36)
-      textSize = 22f
-      isFakeBoldText = true
-    }
-    val titleLayout = StaticLayout.Builder.obtain(document.meta.title, 0, document.meta.title.length, titlePaint, maxWidth).build()
-    currentPdfPage.canvas.withSave {
-      translate(marginX, curY)
-      titleLayout.draw(this)
-    }
-    curY += titleLayout.height + 16f
-
-    for (block in document.documentBlocks) {
-      val displayText = when (block.type) {
-        DocumentBlockType.HEADING_1 -> block.text
-        DocumentBlockType.HEADING_2 -> block.text
-        DocumentBlockType.BULLET -> "• ${block.text}"
-        DocumentBlockType.CHECKLIST -> "${if (block.checked) "☑" else "☐"} ${block.text}"
-        DocumentBlockType.QUOTE -> "│ ${block.text}"
-        DocumentBlockType.TABLE -> block.tableRows.takeIf { it.isNotEmpty() }
-          ?.joinToString("\n") { row -> row.joinToString(" | ") }
-          ?: block.text.ifBlank { "[表ブロック]" }
-        DocumentBlockType.PARAGRAPH -> block.text
-      }
-      val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = when (block.type) {
-          DocumentBlockType.QUOTE -> Color.rgb(88, 96, 108)
-          else -> Color.rgb(32, 36, 44)
-        }
-        textSize = when (block.type) {
-          DocumentBlockType.HEADING_1 -> 18f
-          DocumentBlockType.HEADING_2 -> 15f
-          else -> 12f
-        }
-        isFakeBoldText = block.type == DocumentBlockType.HEADING_1 || block.type == DocumentBlockType.HEADING_2
-      }
-      val padLeft = if (block.type == DocumentBlockType.QUOTE) 10f else 0f
-      val layout = StaticLayout.Builder.obtain(
-        displayText,
-        0,
-        displayText.length,
-        tp,
-        (maxWidth - padLeft * 2).roundToInt().coerceAtLeast(40),
-      ).build()
-      if (curY + layout.height + 16f > pageH - 48f) {
-        nextPage()
-      }
-      if (block.type == DocumentBlockType.TABLE) {
-        val boxPaint = Paint().apply { color = Color.rgb(243, 244, 246) }
-        currentPdfPage.canvas.drawRect(
-          marginX,
-          curY - 4f,
-          pageW - marginX,
-          curY + layout.height + 6f,
-          boxPaint,
-        )
-      }
-      currentPdfPage.canvas.withSave {
-        translate(marginX + padLeft, curY)
-        layout.draw(this)
-      }
-      curY += layout.height + 10f
-    }
-
-    pdfDoc.finishPage(currentPdfPage)
-    return pageIndex + 1
-  }
+  private fun exportDocumentBlocksToPdf(pdfDoc:PdfDocument,document:NotebookDocument,startPageNumber:Int)=
+    printBody(pdfDoc,document.meta.title,document.documentBlocks,startPageNumber)
 
   private suspend fun exportWithPdfBoxDirectEdits(
     repository: NotebookRepository,
@@ -811,7 +724,7 @@ object PdfHelper {
             if (rows.isNotEmpty()) {
               val cols = rows.maxOf { it.size }.coerceAtLeast(1)
               rows.forEachIndexed { rIdx, r ->
-                val line = (0 until cols).joinToString(" | ") { c -> r.getOrNull(c).orEmpty().replace("|", "\\|") }
+                val line = (0 until cols).joinToString(" | ") { c -> markdownCell(r.getOrNull(c).orEmpty()) }
                 sb.append("| ").append(line).append(" |\n")
                 if (rIdx == 0) {
                   sb.append("| ").append(List(cols) { "---" }.joinToString(" | ")).append(" |\n")
@@ -1654,7 +1567,7 @@ object PdfHelper {
           canvas.drawOval(rect, fillPaint); canvas.drawOval(rect, strokePaint)
         }
         ShapeType.PARABOLA, ShapeType.ARC -> {
-          canvas.drawArc(rect, 190f, 160f, false, strokePaint)
+          canvas.drawArc(rect, s.arcStart, s.arcSweep, false, strokePaint)
         }
         ShapeType.SPIRAL -> {
           val p = android.graphics.Path()

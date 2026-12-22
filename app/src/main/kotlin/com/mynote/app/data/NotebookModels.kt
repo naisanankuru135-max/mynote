@@ -431,6 +431,8 @@ data class ShapeItem(
   val fillAlpha: Float = 0.15f,
   val points: List<NormalizedPoint> = emptyList(),
   val labelText: String = "",
+  val arcStart:Float=190f,
+  val arcSweep:Float=160f,
   val isConnector: Boolean = false,
   val fromShapeId: String? = null,
   val toShapeId: String? = null,
@@ -904,7 +906,15 @@ data class DocumentBlock(
   val text: String = "",
   val checked: Boolean = false,
   val tableRows: List<List<String>> = emptyList(),
+  val ranges:List<DocRange> = emptyList(),
+  val breakBefore:Boolean=false,
+  val lineSpace:Float=1.25f,
+  val paperMargin:Int=48,
+  val annotations:List<DocMark> = emptyList(),
 )
+
+@Serializable data class DocRange(val from:Int,val end:Int,val style:String,val reading:String="")
+@Serializable data class DocMark(val anchor:Int,val points:List<NormalizedPoint>,val pending:Boolean=false)
 
 @Serializable
 data class MindMapNode(

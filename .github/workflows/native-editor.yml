@@ -57,6 +57,9 @@ jobs:
       - name: Capture sample notebook screens
         if: always()
         run: |
+          for mode in safe text visual; do
+            adb exec-out run-as com.mynote.app cat "cache/probe_$mode.pdf" > "probe_$mode.pdf" || true
+          done
           for name in home pens compact; do
             adb exec-out run-as com.mynote.app cat "cache/$name.png" > "$name.png" || true
           done
@@ -64,7 +67,9 @@ jobs:
         if: always()
         with:
           name: sample-notebook-ui
-          path: "*.png"
+          path: |
+            *.png
+            probe_*.pdf
           retention-days: 3
       - if: failure()
         run: adb logcat -b crash -d

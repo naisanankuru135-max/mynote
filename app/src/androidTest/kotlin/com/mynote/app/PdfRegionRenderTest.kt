@@ -22,6 +22,38 @@ import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class PdfRegionRenderTest {
+  @Test fun longJapaneseDocumentAndImageReplacement()=runBlocking{
+    val ctx=ApplicationProvider.getApplicationContext<Context>()
+    com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(ctx)
+    val pdf=PdfDocument()
+    try {
+      val long="文章とEnglish、句読点。https://example.org/".repeat(1700)
+      val total=printBody(pdf,"校正",listOf(DocumentBlock(text=long),DocumentBlock(text="末尾",breakBefore=true)))
+      org.junit.Assert.assertTrue(total>=10)
+      val bytes=java.io.ByteArrayOutputStream()
+      pdf.writeTo(bytes)
+      PDDocument.load(bytes.toByteArray()).use{assertEquals(total,it.numberOfPages)}
+    }finally{pdf.close()}
+    val f=File.createTempFile("src",".pdf",ctx.cacheDir)
+    val dest=File.createTempFile("copy",".pdf",ctx.cacheDir)
+    val bmp=android.graphics.Bitmap.createBitmap(40,40,android.graphics.Bitmap.Config.ARGB_8888)
+    try{
+      bmp.eraseColor(Color.BLUE)
+      PDDocument().use{doc->
+        val page=PDPage()
+        doc.addPage(page)
+        PDPageContentStream(doc,page).use{it.drawImage(com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory.createFromImage(doc,bmp),10f,10f)}
+        doc.save(f)
+      }
+      val original=f.readBytes()
+      val key=imageChoices(f,0).first().first
+      bmp.eraseColor(Color.RED)
+      replaceImageCopy(f,0,key,bmp,dest)
+      org.junit.Assert.assertArrayEquals(original,f.readBytes())
+      assertEquals(Color.RED,imageChoices(dest,0).first().second.getPixel(20,20))
+    }finally{f.delete();dest.delete();bmp.recycle()}
+  }
+
   @Test fun cancelledPhotoRemovesOnlyCaptureAndReadsRotation() {
     val ctx=ApplicationProvider.getApplicationContext<Context>()
     val folder=File(ctx.cacheDir,"exports").apply{mkdirs()}
@@ -94,16 +126,21 @@ class PdfRegionRenderTest {
       val edit=PdfDirectEditRecord(blockId="sample",originalText="TestAnswer",newText="数学の授業",
         origLeftPt=38f,origTopPt=62f,origRightPt=160f,origBottomPt=88f,boxLeftPt=40f,boxTopPt=63f,
         boxWidthPt=200f,fontSizePt=14f,baseFontName="Helvetica",pageWidthPt=300f,pageHeightPt=400f)
-      repo.savePageObjects(meta.id,page.id,PageObjects(pdfTextEdits=listOf(edit)))
+      val field=PdfFormFieldEntry("subject","科目",PdfFormFieldKind.TEXT,"",rectDp=android.graphics.RectF(40f,230f,300f,260f))
+      val appearances=fieldAppearances(listOf(field),mapOf("subject" to "記入例"),page)
+      repo.savePageObjects(meta.id,page.id,PageObjects(pdfTextEdits=listOf(edit),formAppearances=appearances,
+        tapes=listOf(TapeItem(x=40f,y=70f,widthDp=220f,heightDp=65f,isRevealed=true))))
       val revision=checkNotNull(PdfRevision.build(ctx,repo,meta.id,page,file,listOf(edit)))
       checkNotNull(PdfHelper.renderPdfPageBitmap(revision,0,720,0))
       for(mode in listOf("safe","text","visual")){
         val out=java.io.ByteArrayOutputStream()
         PdfHelper.exportNotebookToPdf(repo,NotebookDocument(meta,listOf(page)),out,
           PdfExportOptions(pdfPurpose=mode,coverRevealedTapes=true),ctx)
+        File(ctx.cacheDir,"probe_$mode.pdf").writeBytes(out.toByteArray())
         PDDocument.load(out.toByteArray()).use{
           assertEquals(1,it.numberOfPages)
           assertEquals(mode=="text",PDFTextStripper().getText(it).contains("数学の授業"))
+          if(mode=="text")assertEquals(true,PDFTextStripper().getText(it).contains("記入例"))
           if(mode=="safe")assertEquals(0,it.getPage(0).annotations.size)
         }
       }

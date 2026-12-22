@@ -181,6 +181,7 @@ internal val featureIds = mapOf(
   "コンパス" to "menu.070",
 )
 private val allIds = mapOf(
+  "精密作図・角度・半径・頂点" to "draw.precision",
   "プロ書出し" to "tool72.1",
   "ページ表示" to "tool72.2",
   "消しゴム" to "tool72.3",
@@ -673,3 +674,17 @@ internal fun settingId(label:String)=when(label){
   "縦向き 位置"->"setting.45"
   else->settingIds[label] ?: settingIds[label.substringBefore("（")] ?: "setting."+label
 }
+
+internal data class EditorSetting(val id:String,val title:String,val terms:String,val featured:Boolean)
+internal val editorSettings=listOf(
+  EditorSetting("menu.003","タイトル・タグ","ノート名 名前 変更",true),
+  EditorSetting("menu.006","用紙・質感","テンプレート 背景 横罫 方眼 無地",false),
+  EditorSetting("menu.007","スタンプ・貼り付け","図形 クリップボード 履歴",false),
+  EditorSetting("tool72.3","消しゴム","部分消し 線全体 スライス 消去幅 消し幅 消す幅 太さ 感度 筆圧 対象 フィルタ こすって ペンに戻る",false),
+  EditorSetting("tool72.2","ページ表示","横向き 横送り 見開き スクロール 1ページ 縦 横 単ページ レイアウト 右開き 表紙 見開き 中央 綴じ A3",false),
+  EditorSetting("menu.004","ペン・指・ページ表示","ペンと指 タッチ パン 移動 なげなわ 無効 指で描く",false),
+  EditorSetting("menu.005","ツールバー・操作設定","位置 横向き 縦向き 片手 ミニバー 向き ラベル 外観 スキン 筆記 隠す 時間 自動 ガイド 初心者 上級者",true),
+  EditorSetting("menu.008","利き手・画面表示","左利き HUD 白紙 ページ番号 ダーク ズーム ページ送り 前へ 次へ 左手 右手",false),
+  EditorSetting("menu.009","感度・温色・音量","消しゴム 環境音 アイケア ボリューム 目に優しい 温色 フィルタ 強さ",false),
+  EditorSetting("menu.010","ペンのボタン割り当て","スタイラス 第1ボタン 第2ボタン ダブルタップ ショートカット",false),
+)

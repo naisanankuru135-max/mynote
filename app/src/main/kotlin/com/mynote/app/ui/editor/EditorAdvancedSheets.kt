@@ -905,22 +905,12 @@ internal fun EditorMoreMenuSheet(
         fun tool(group: String, label: String, featured: Boolean = false, keywords: String = "", run: () -> Unit) {
           add(PanelAction(group, label, keywords = keywords, featured = featured) { onDismiss(); run() })
         }
-        fun setting(label: String, keywords: String, featured: Boolean = false) {
-          add(PanelAction("設定", label, keywords = keywords, featured = featured) { savedSection = storeFeature(label) })
-        }
         tool("表示・移動", "ノート内検索・置換", true, run = onOpenSearch)
         tool("表示・移動", "集中モード", true, "フォーカス 全画面", onToggleFocusMode)
         addAll(extraActions)
-        setting("タイトル・タグ", "ノート名 名前 変更", true)
-        setting("用紙・質感", "テンプレート 背景 横罫 方眼 無地")
-        setting("スタンプ・貼り付け", "図形 クリップボード 履歴")
-        setting("消しゴム", "部分消し 線全体 スライス 消去幅 消し幅 消す幅 太さ 感度 筆圧 対象 フィルタ こすって ペンに戻る")
-        setting("ページ表示", "横向き 横送り 見開き スクロール 1ページ 縦 横 単ページ レイアウト 右開き 表紙 見開き 中央 綴じ A3")
-        setting("ペン・指・ページ表示", "ペンと指 タッチ パン 移動 なげなわ 無効 指で描く")
-        setting("ツールバー・操作設定", "位置 横向き 縦向き 片手 ミニバー 向き ラベル 外観 スキン 筆記 隠す 時間 自動 ガイド 初心者 上級者", true)
-        setting("利き手・画面表示", "左利き HUD 白紙 ページ番号 ダーク ズーム ページ送り 前へ 次へ")
-        setting("感度・温色・音量", "消しゴム 環境音 アイケア ボリューム 目に優しい 温色 フィルタ 強さ")
-        setting("ペンのボタン割り当て", "スタイラス 第1ボタン 第2ボタン ダブルタップ ショートカット")
+        editorSettings.forEach{ entry->
+          add(PanelAction("設定",entry.title,keywords=entry.terms,featured=entry.featured){savedSection=entry.id})
+        }
         tool("表示・移動", "注釈一覧", run = onOpenAnnotationsSidebar)
         tool("表示・移動", "2ノート分割表示", keywords = "比較", run = onOpenSplitNotePicker)
         tool("表示・移動", "クイックアクセス", run = onOpenQuickAccessDrawer)

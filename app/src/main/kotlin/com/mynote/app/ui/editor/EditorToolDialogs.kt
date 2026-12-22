@@ -95,21 +95,24 @@ internal fun PolygonPicker(close: () -> Unit, add: (List<com.mynote.app.data.Nor
 
 @Composable
 internal fun AlignmentDialog(state: EditorUiState, vm: EditorViewModel) {
-  val count = ObjectLayoutHelper.collectBounds(state.pageObjects, targetIds = state.selectedObjectIds).size
+  val chosen=ObjectLayoutHelper.collectBounds(state.pageObjects,targetIds=state.selectedObjectIds)
+  val count=chosen.size
+  var reference by remember{mutableStateOf(0)}
   var pending by remember { mutableStateOf<ObjectAlignMode?>(null) }
   pending?.let { operation ->
     AlertDialog(onDismissRequest = { pending = null },
-      title = { Text("ページ全体の${count}件を移動しますか？") },
+      title = { Text("対象の${count}件を整列しますか？") },
       text = { Column {
-        val bounds = remember(state.pageObjects) { ObjectLayoutHelper.collectBounds(state.pageObjects) }
-        val offsets = remember(bounds,operation) { ObjectLayoutHelper.computeAlignDeltas(bounds,operation) }
+        val bounds=chosen
+        val offsets = ObjectLayoutHelper.computeAlignDeltas(bounds,operation,state.alignBox(reference,bounds,operation))
         Text("整列後の配置")
         val ink = MaterialTheme.colorScheme.primary
         androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(140.dp)) {
-          val left = bounds.minOfOrNull { it.left } ?: 0f
-          val top = bounds.minOfOrNull { it.top } ?: 0f
-          val scale = minOf(size.width / ((bounds.maxOfOrNull { it.right } ?: 1f) - left).coerceAtLeast(1f),
-            size.height / ((bounds.maxOfOrNull { it.bottom } ?: 1f) - top).coerceAtLeast(1f))
+          val after= bounds.map{b->val (x,y)=offsets[b.key]?: (0f to 0f); b.copy(left=b.left+x,right=b.right+x,top=b.top+y,bottom=b.bottom+y)}
+          val left = after.minOfOrNull { it.left } ?: 0f
+          val top = after.minOfOrNull { it.top } ?: 0f
+          val scale = minOf(size.width / ((after.maxOfOrNull { it.right } ?: 1f) - left).coerceAtLeast(1f),
+            size.height / ((after.maxOfOrNull { it.bottom } ?: 1f) - top).coerceAtLeast(1f))
           for (b in bounds) {
             val d = offsets[b.key] ?: (0f to 0f)
             drawRect(ink, androidx.compose.ui.geometry.Offset((b.left-left+d.first)*scale,(b.top-top+d.second)*scale),
@@ -118,7 +121,7 @@ internal fun AlignmentDialog(state: EditorUiState, vm: EditorViewModel) {
         }
         Text("一部だけ動かす場合は、なげなわで対象を選んでください。")
       } },
-      confirmButton = { TextButton({ pending = null; vm.alignPageObjects(operation) }) { Text("${count}件に適用") } },
+      confirmButton = { TextButton({ pending = null; vm.alignPageObjects(operation,reference) }) { Text("${count}件に適用") } },
       dismissButton = { TextButton({ pending = null }) { Text("キャンセル") } })
     return
   }
@@ -126,13 +129,16 @@ internal fun AlignmentDialog(state: EditorUiState, vm: EditorViewModel) {
     text = {
       Column(Modifier.verticalScroll(rememberScrollState())) {
         Text((if (state.selectedObjectIds.isEmpty()) "ページ全体" else "選択中") + "の対象　${count}件")
-        Text("整列には2件、均等配置には3件以上必要です。")
+        Text("基準を選ぶ · 均等配置は選択範囲内の3件から")
+        listOf("対象の外枠","ページ","最後の選択").forEachIndexed{i,name->
+          TextButton({reference=i},enabled=i!=2||state.selectedObjectIds.isNotEmpty()){Text((if(i==reference)"✓ " else "")+name)}
+        }
         ObjectAlignMode.entries.chunked(2).forEach { pair ->
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             pair.forEach { mode ->
               val distribute = mode == ObjectAlignMode.DISTRIBUTE_H || mode == ObjectAlignMode.DISTRIBUTE_V
-              FilledTonalButton(enabled = count >= (if (distribute) 3 else 2),
-                onClick = { if (state.selectedObjectIds.isEmpty()) pending = mode else vm.alignPageObjects(mode) }, modifier = Modifier.weight(1f)) { Text(when (mode) {
+              FilledTonalButton(enabled = count >= (if (distribute) 3 else if(reference==1)1 else 2),
+                onClick = { pending=mode }, modifier = Modifier.weight(1f)) { Text(when (mode) {
                   ObjectAlignMode.LEFT -> "⇤ "
                   ObjectAlignMode.RIGHT -> "⇥ "
                   ObjectAlignMode.TOP -> "↑ "
@@ -149,10 +155,11 @@ internal fun AlignmentDialog(state: EditorUiState, vm: EditorViewModel) {
 }
 
 @Composable
-internal fun DiagramDialog(dismiss: () -> Unit, clean: () -> Unit, export: () -> Unit) {
+internal fun DiagramDialog(state:EditorUiState,dismiss: () -> Unit, clean: () -> Unit, export: () -> Unit) {
   AlertDialog(onDismissRequest = dismiss, title = { Text("図解とPowerPoint") },
     text = {
       Column(Modifier.verticalScroll(rememberScrollState())) {
+        DiagramCompare(state)
         Text("例　手描きの四角と矢印 → □ → □　図形と文字は個別に編集できます。")
         Text("清書するとページの図形が変わります。「元に戻す」で取り消せます。")
         FilledTonalButton(onClick = { dismiss(); clean() }) { Text("ページの図形を清書") }

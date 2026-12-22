@@ -10,7 +10,8 @@ internal suspend fun writeOffice(repo: NotebookRepository, doc: NotebookDocument
   val texts = doc.pages.mapIndexed { index,p ->
     val objects = repo.loadPageObjects(id,p.id)
     buildString {
-      if (index == 0) doc.documentBlocks.forEach { appendLine(it.text) }
+      if (slides && index == 0) doc.documentBlocks.forEach { appendLine(it.printText()) }
+      objects.tables.forEach{tbl->tbl.cells.chunked(tbl.cols.coerceAtLeast(1)).forEach{appendLine(it.joinToString(" │ "))}}
       if (p.recognizedHandwritingText.isNotBlank()) appendLine(p.recognizedHandwritingText)
       objects.textBoxes.forEach { appendLine(it.text) }
       objects.stickyNotes.forEach { appendLine("${it.title}: ${it.body}") }
@@ -22,5 +23,5 @@ internal suspend fun writeOffice(repo: NotebookRepository, doc: NotebookDocument
     PdfHelper.renderPageToBitmap(repo,id,doc.meta,doc.pages[i],scalePxPerDp = 1.1f)
   }
   if (slides) OfficeAndEpubConverter.exportNotebookToPptx(doc.meta.title,texts,emptyList(),out,render)
-  else OfficeAndEpubConverter.exportNotebookToDocx(doc.meta.title,texts,emptyList(),out,render)
+  else OfficeAndEpubConverter.exportNotebookToDocx(doc.meta.title,texts,emptyList(),out,render,doc.documentBlocks)
 }

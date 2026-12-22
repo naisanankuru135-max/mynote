@@ -316,6 +316,7 @@ object OfficeAndEpubConverter {
     pageBitmaps: List<Bitmap>,
     outputStream: OutputStream,
     render: (suspend (Int) -> Bitmap)? = null,
+    blocks:List<DocumentBlock> = emptyList(),
   ) = withContext(Dispatchers.IO) {
     ZipOutputStream(outputStream).use { zos ->
       fun writeEntry(name: String, bytes: ByteArray) {
@@ -325,12 +326,27 @@ object OfficeAndEpubConverter {
       }
 
       val mediaCount = if (render != null) pageTexts.size else pageBitmaps.size
+      val sizes=mutableListOf<Pair<Long,Long>>()
+      val numbered=blocks.any{it.type==DocumentBlockType.BULLET}
+      if(numbered)writeEntry("word/numbering.xml", """
+        <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+          <w:abstractNum w:abstractNumId="0">
+            <w:multiLevelType w:val="singleLevel"/>
+            <w:lvl w:ilvl="0">
+              <w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/>
+              <w:lvlJc w:val="left"/><w:pPr><w:ind w:left="420" w:hanging="300"/></w:pPr>
+            </w:lvl>
+          </w:abstractNum>
+          <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+        </w:numbering>
+      """.trimIndent().toByteArray())
       val contentTypes = buildString {
         append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         append("""<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">""")
         append("""<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>""")
         append("""<Default Extension="xml" ContentType="application/xml"/>""")
         append("""<Default Extension="jpg" ContentType="image/jpeg"/>""")
+        if(numbered)append("""<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>""")
         append("""<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>""")
         append("""</Types>""")
       }
@@ -345,6 +361,7 @@ object OfficeAndEpubConverter {
       val docRels = buildString {
         append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         append("""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">""")
+        if(numbered)append("""<Relationship Id="rNumber" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>""")
         for (i in 0 until mediaCount) {
           append("""<Relationship Id="rImg$i" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/page_${i + 1}.jpg"/>""")
         }
@@ -355,22 +372,65 @@ object OfficeAndEpubConverter {
       repeat(mediaCount) { idx ->
         val bmp = render?.invoke(idx) ?: pageBitmaps[idx]
         try {
+          val fit=minOf(5400000.0/bmp.width,7600000.0/bmp.height)
+          sizes.add((fit*bmp.width).toLong() to (fit*bmp.height).toLong())
           zos.putNextEntry(ZipEntry("word/media/page_${idx + 1}.jpg"))
           check(bmp.compress(Bitmap.CompressFormat.JPEG,86,zos))
           zos.closeEntry()
         } finally { if (render != null) bmp.recycle() }
       }
 
-      val docXml = buildDocxDocumentXml(title, pageTexts, mediaCount)
+      val docXml = buildDocxDocumentXml(title, pageTexts, mediaCount,blocks,sizes)
       writeEntry("word/document.xml", docXml.toByteArray(Charsets.UTF_8))
     }
   }
 
-  internal fun buildDocxDocumentXml(title: String, pageTexts: List<String>, imageCount: Int): String = buildString {
+  internal fun buildDocxDocumentXml(title: String, pageTexts: List<String>, imageCount: Int, blocks:List<DocumentBlock> = emptyList(),sizes:List<Pair<Long,Long>> = emptyList()): String = buildString {
     append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
     append("""<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">""")
     append("<w:body>")
     append(wParagraph(title, bold = true, fontSizeHalfPt = 36))
+    for(block in blocks){
+      if(block.breakBefore)append("""<w:p><w:r><w:br w:type="page"/></w:r></w:p>""")
+      if(block.type==DocumentBlockType.TABLE && block.tableRows.isNotEmpty()){
+        val cols=block.tableRows.maxOf{it.size}.coerceAtLeast(1)
+        append("<w:tbl><w:tblPr/><w:tblGrid>")
+        repeat(cols){append("<w:gridCol/>")}
+        append("</w:tblGrid>")
+        block.tableRows.forEach{row->
+          append("<w:tr>")
+          repeat(cols){i->
+            append("<w:tc>")
+            row.getOrNull(i).orEmpty().lines().forEach{append(wParagraph(it))}
+            append("</w:tc>")
+          }
+          append("</w:tr>")
+        }
+        append("</w:tbl>")
+      }else{
+        val level=when(block.type){DocumentBlockType.HEADING_1->1;DocumentBlockType.HEADING_2->2;else->0}
+        val text=if(block.type==DocumentBlockType.BULLET)block.text else block.printText()
+        val extra=text.length-block.text.length
+        append("<w:p><w:pPr>")
+        if(block.type==DocumentBlockType.BULLET)append("""<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>""")
+        if(level>0)append("""<w:pStyle w:val="Heading$level"/><w:outlineLvl w:val="${level-1}"/>""")
+        append("</w:pPr>")
+        val edges=(listOf(0,text.length)+block.ranges.flatMap{listOf(it.from+extra,it.end+extra)}).filter{it in 0..text.length}.distinct().sorted()
+        edges.zipWithNext{a,b->
+          val styles=block.ranges.filter{a>=it.from+extra && b<=it.end+extra}
+          append("<w:r><w:rPr>")
+          if(level>0||styles.any{it.style=="bold"})append("<w:b/>")
+          if(styles.any{it.style=="marker"})append("""<w:highlight w:val="yellow"/>""")
+          append("</w:rPr>")
+          text.substring(a,b).lines().forEachIndexed{i,line->
+            if(i>0)append("<w:br/>")
+            append("""<w:t xml:space="preserve">${escapeXml(line)}</w:t>""")
+          }
+          append("</w:r>")
+        }
+        append("</w:p>")
+      }
+    }
     val maxPages = maxOf(pageTexts.size, imageCount).coerceAtLeast(1)
     for (i in 0 until maxPages) {
       append(wParagraph("Page ${i + 1}", bold = true, fontSizeHalfPt = 26))
@@ -381,7 +441,8 @@ object OfficeAndEpubConverter {
         }
       }
       if (i < imageCount) {
-        append(wInlineImage("rImg$i", i + 1, 5400000L, 7600000L))
+        val (w,h)=sizes.getOrNull(i)?: (5400000L to 7600000L)
+        append(wInlineImage("rImg$i", i + 1, w,h))
       }
     }
     append("<w:sectPr/></w:body></w:document>")
@@ -411,7 +472,10 @@ object OfficeAndEpubConverter {
     outputStream: OutputStream,
     render: (suspend (Int) -> Bitmap)? = null,
   ) = withContext(Dispatchers.IO) {
-    val slideCount = maxOf(pageTexts.size, pageBitmaps.size).coerceAtLeast(1)
+    val slides=(0 until maxOf(pageTexts.size,pageBitmaps.size,1)).flatMap{ page->
+      slideChunks(pageTexts.getOrNull(page).orEmpty()).mapIndexed{part,text->Triple(page,part,text)}
+    }
+    val slideCount=slides.size
     ZipOutputStream(outputStream).use { zos ->
       fun writeEntry(name: String, bytes: ByteArray) {
         zos.putNextEntry(ZipEntry(name))
@@ -425,7 +489,7 @@ object OfficeAndEpubConverter {
         append("""<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>""")
         append("""<Default Extension="xml" ContentType="application/xml"/>""")
         append("""<Default Extension="jpg" ContentType="image/jpeg"/>""")
-        append("""<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>""")
+        append("""$THEME_TYPE<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>""")
         append("""<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>""")
         append("""<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>""")
         for (i in 1..slideCount) {
@@ -466,13 +530,14 @@ object OfficeAndEpubConverter {
       writeEntry("ppt/presentation.xml", presXml.toByteArray(Charsets.UTF_8))
 
       // Minimal Slide Master + Slide Layout required by PowerPoint/LibreOffice
+      writeEntry("ppt/theme/theme1.xml",SLIDE_THEME.toByteArray(Charsets.UTF_8))
       writeEntry(
         "ppt/slideMasters/slideMaster1.xml",
-        """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldMaster xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld><p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rIdLayout1"/></p:sldLayoutIdLst></p:sldMaster>""".toByteArray(Charsets.UTF_8),
+        """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldMaster xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>${SLIDE_COLORS}<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rIdLayout1"/></p:sldLayoutIdLst></p:sldMaster>""".toByteArray(Charsets.UTF_8),
       )
       writeEntry(
         "ppt/slideMasters/_rels/slideMaster1.xml.rels",
-        """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdLayout1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>""".toByteArray(Charsets.UTF_8),
+        """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdLayout1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>$THEME_LINK</Relationships>""".toByteArray(Charsets.UTF_8),
       )
       writeEntry(
         "ppt/slideLayouts/slideLayout1.xml",
@@ -485,9 +550,10 @@ object OfficeAndEpubConverter {
 
       for (i in 0 until slideCount) {
         val slideNum = i + 1
-        val hasImg = render != null && i in pageTexts.indices || i < pageBitmaps.size
+        val (source,part,content)=slides[i]
+        val hasImg = part==0 && ((render != null && source in pageTexts.indices) || source < pageBitmaps.size)
         if (hasImg) {
-          val bmp = render?.invoke(i) ?: pageBitmaps[i]
+          val bmp = render?.invoke(source) ?: pageBitmaps[source]
           try {
             zos.putNextEntry(ZipEntry("ppt/media/slide_img_$slideNum.jpg"))
             check(bmp.compress(Bitmap.CompressFormat.JPEG,88,zos))
@@ -504,7 +570,7 @@ object OfficeAndEpubConverter {
           append("""</Relationships>""")
         }
         writeEntry("ppt/slides/_rels/slide$slideNum.xml.rels", slideRels.toByteArray(Charsets.UTF_8))
-        val slideXml = buildPptxSlideXml("$title - P.$slideNum", pageTexts.getOrNull(i).orEmpty(), hasImg)
+        val slideXml = buildPptxSlideXml("$title - P.${source+1}"+if(part>0)" 続き ${part+1}" else "",content,hasImg)
         writeEntry("ppt/slides/slide$slideNum.xml", slideXml.toByteArray(Charsets.UTF_8))
       }
     }
@@ -515,12 +581,12 @@ object OfficeAndEpubConverter {
     append("""<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">""")
     append("""<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>""")
     val titleEsc = escapeXml(slideTitle)
-    val bodyEsc = escapeXml(bodyText.take(2000))
+    val bodyEsc = escapeXml(bodyText).replace("\n","</a:t></a:r><a:br/><a:r><a:rPr lang=\"ja-JP\" sz=\"1400\"/><a:t>")
     append("""<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="274638"/><a:ext cx="11277600" cy="600000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="ja-JP" sz="2400" b="1"/><a:t>$titleEsc</a:t></a:r></a:p></p:txBody></p:sp>""")
     if (hasImage) {
       append("""<p:pic><p:nvPicPr><p:cNvPr id="3" name="PageImage"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rImg"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="457200" y="960000"/><a:ext cx="6200000" cy="5400000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>""")
     }
-    if (bodyEsc.isNotBlank()) {
+    if (bodyEsc.isNotEmpty()) {
       val txX = if (hasImage) 6900000L else 457200L
       val txW = if (hasImage) 4800000L else 11277600L
       append("""<p:sp><p:nvSpPr><p:cNvPr id="4" name="Content"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="$txX" y="960000"/><a:ext cx="$txW" cy="5400000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr wrap="square"/><a:lstStyle/><a:p><a:r><a:rPr lang="ja-JP" sz="1400"/><a:t>$bodyEsc</a:t></a:r></a:p></p:txBody></p:sp>""")

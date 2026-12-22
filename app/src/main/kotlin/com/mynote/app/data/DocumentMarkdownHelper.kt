@@ -44,7 +44,7 @@ object DocumentMarkdownHelper {
           val rows = block.tableRows.ifEmpty { listOf(listOf("項目", "内容")) }
           val colCount = rows.maxOf { it.size }.coerceAtLeast(1)
           rows.forEachIndexed { rIdx, row ->
-            val padded = (0 until colCount).map { c -> row.getOrNull(c).orEmpty().replace("|", "\\|") }
+            val padded = (0 until colCount).map { c -> markdownCell(row.getOrNull(c).orEmpty()) }
             appendLine("| ${padded.joinToString(" | ")} |")
             if (rIdx == 0) {
               appendLine("| ${(0 until colCount).joinToString(" | ") { "---" }} |")
@@ -96,8 +96,8 @@ object DocumentMarkdownHelper {
       }
 
       if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
-        val cells = trimmed.removePrefix("|").removeSuffix("|").split("|").map { it.trim() }
-        val isSeparator = cells.all { it.isNotEmpty() && it.all { ch -> ch == '-' || ch == ':' } }
+        val cells = parseCells(trimmed.removePrefix("|").removeSuffix("|"))
+        val isSeparator = tableBuffer.size==1 && cells.all { it.isNotEmpty() && it.all { ch -> ch == '-' || ch == ':' } }
         if (!isSeparator) {
           tableBuffer += cells
         }
@@ -116,7 +116,7 @@ object DocumentMarkdownHelper {
         }
         trimmed.startsWith("# ") -> {
           val heading = trimmed.removePrefix("# ").trim()
-          if (!consumedFirstH1 && frontTitle == null && blocks.isEmpty()) {
+          if (!consumedFirstH1 && (frontTitle==null || frontTitle==heading) && blocks.isEmpty()) {
             frontTitle = heading
             consumedFirstH1 = true
           } else {
@@ -124,7 +124,7 @@ object DocumentMarkdownHelper {
           }
         }
         trimmed.matches(Regex("^[-*]\\s+\\[[xX ]\\]\\s+.*$")) -> {
-          val checked = trimmed.contains("[x]", ignoreCase = true)
+          val checked = trimmed.substringAfter("[").startsWith("x]",ignoreCase=true)
           val text = trimmed.replaceFirst(Regex("^[-*]\\s+\\[[xX ]\\]\\s+"), "")
           blocks += DocumentBlock(type = DocumentBlockType.CHECKLIST, text = text, checked = checked)
         }

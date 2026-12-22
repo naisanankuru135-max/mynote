@@ -594,7 +594,7 @@ internal fun DrawScope.drawShapeItem(
       drawPath(path, strokeColor, style = ComposeStroke(width = strokeWidthPx))
     }
     ShapeType.ARC -> {
-      drawArc(strokeColor, startAngle = 190f, sweepAngle = 160f, useCenter = false, topLeft = tl, size = sz, style = ComposeStroke(width = strokeWidthPx))
+      drawArc(strokeColor, startAngle = s.arcStart, sweepAngle = s.arcSweep, useCenter = false, topLeft = tl, size = sz, style = ComposeStroke(width = strokeWidthPx))
     }
     ShapeType.SPIRAL -> {
       val cx = (left + right) / 2f; val cy = (top + bottom) / 2f

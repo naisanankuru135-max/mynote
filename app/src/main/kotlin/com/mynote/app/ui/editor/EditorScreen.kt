@@ -390,6 +390,7 @@ private fun SingleEditorPane(
     factory = EditorViewModel.Factory(app, repository, notebookId, initialPageIndex, isSystemDark),
   )
 
+  var documentInk by androidx.compose.runtime.saveable.rememberSaveable(notebookId){mutableStateOf(false)}
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   TrackPanes(panes,notebookId,viewModel)
   val density = LocalDensity.current.density
@@ -398,7 +399,7 @@ private fun SingleEditorPane(
   var viewportSize by remember { mutableStateOf(IntSize.Zero) }
   val blockedLayer = uiState.activeLayer?.takeIf {
     (it.isLocked || !it.isVisible) && !uiState.isReadingMode && uiState.activeTool == EditorTool.PEN &&
-      uiState.editLayerMode == EditorEditLayerMode.CONTENT && uiState.meta?.mode != NotebookMode.DOCUMENT
+      uiState.editLayerMode == EditorEditLayerMode.CONTENT && (uiState.meta?.mode != NotebookMode.DOCUMENT || documentInk)
   }
   var blockedPoint by remember(blockedLayer?.id, blockedLayer?.isLocked, uiState.currentPageIndex) {
     mutableStateOf<androidx.compose.ui.geometry.Offset?>(null)
@@ -428,6 +429,8 @@ private fun SingleEditorPane(
   var isEyedropperActive by remember { mutableStateOf(false) }
   var showLayerSheet by remember { mutableStateOf(false) }
 
+  var officeTarget by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf("")}
+  var choosePdfImage by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(false)}
   var showInsertSheet by androidx.compose.runtime.saveable.rememberSaveable(notebookId) { mutableStateOf(false) }
   var showAudioAiSheet by remember { mutableStateOf(false) }
   var exportIds by remember(notebookId) { mutableStateOf(emptySet<String>()) }
@@ -566,7 +569,7 @@ private fun SingleEditorPane(
   }
   val viewportCenterWorld = remember(stripMetrics, viewportSize, uiState.camera, uiState.pages, uiState.currentPageIndex, uiState.pageLayoutMode, uiState.meta?.mode, uiState.foldComparePageIndex, density) {
     val raw = uiState.camera.screenToWorldPoint(Offset(viewportSize.width / 2f, viewportSize.height / 2f), density)
-    if ((joined || uiState.pageLayoutMode.isContinuous) && uiState.meta?.mode == NotebookMode.PAGED && uiState.foldComparePageIndex == null)
+    if ((joined || uiState.pageLayoutMode.isContinuous) && (uiState.meta?.mode == NotebookMode.PAGED || documentInk) && uiState.foldComparePageIndex == null)
       raw - (stripMetrics.getOrNull(uiState.currentPageIndex)?.origin ?: Offset.Zero)
     else raw
   }
@@ -660,7 +663,7 @@ private fun SingleEditorPane(
   }
 
   if (pendingImages.isNotEmpty()) {
-    ImagePlacement(pendingImages, uiState.currentPageIndex + 1, fixedImage, uiState.meta?.mode == NotebookMode.PAGED, { pendingImages = emptyList() }, uiState.currentPage, viewportCenterWorld,{order,i->pendingImages=order;replaceIndex=i;launchEditorScan()}) { images, fixed, scale, shift, separate, plan ->
+    ImagePlacement(pendingImages, uiState.currentPageIndex + 1, fixedImage, (uiState.meta?.mode == NotebookMode.PAGED || documentInk), { pendingImages = emptyList() }, uiState.currentPage, viewportCenterWorld,{order,i->pendingImages=order;replaceIndex=i;launchEditorScan()}) { images, fixed, scale, shift, separate, plan ->
       pendingImages = emptyList()
       if (fixed) viewModel.addBackgroundDecorFromUri(context, images.first(), plan)
       else viewModel.insertImages(context, images, viewportCenterWorld + Offset(shift, 0f), scale, separate, plan)
@@ -896,7 +899,7 @@ private fun SingleEditorPane(
     val meta = uiState.meta ?: return@LaunchedEffect
     val page = uiState.currentPage ?: return@LaunchedEffect
     if (!hasInitializedCamera && viewportSize.width > 0 && viewportSize.height > 0) {
-      val initialCamera = if (meta.mode == NotebookMode.PAGED) {
+      val initialCamera = if ((meta.mode == NotebookMode.PAGED || documentInk)) {
         val fitted = CanvasCamera.fitPageToViewport(
           viewportWidthPx = viewportSize.width.toFloat(),
           viewportHeightPx = viewportSize.height.toFloat(),
@@ -931,7 +934,7 @@ private fun SingleEditorPane(
 
   LaunchedEffect(viewportSize, uiState.camera, uiState.pages, uiState.pageLayoutMode, density, hasInitializedCamera) {
     val meta = uiState.meta ?: return@LaunchedEffect
-    if (meta.mode == NotebookMode.PAGED && hasInitializedCamera &&
+    if ((meta.mode == NotebookMode.PAGED || documentInk) && hasInitializedCamera &&
       viewportSize.width > 0 &&
       viewportSize.height > 0
     ) {
@@ -962,6 +965,14 @@ private fun SingleEditorPane(
   LaunchedEffect(page?.id,page?.rotationDegrees,page?.pdfPageIndex,page?.pdfSourceFileName,uiState.activeTool) {
     viewModel.inspectCurrentPdf()
   }
+  if(officeTarget.isNotEmpty() && meta!=null)OfficeCheck(officeTarget,uiState.documentBlocks,{
+    officeTarget=""
+  },{backupCreateLauncher.launch("${meta.title}.mynote.zip")}) {
+    if(officeTarget=="docx")docxExportLauncher.launch("${meta.title}.docx")
+    else pptxExportLauncher.launch("${meta.title}.pptx")
+    officeTarget=""
+  }
+  if(choosePdfImage && page?.pdfPageIndex!=null)PdfImageDialog(repository,notebookId,page,viewModel){choosePdfImage=false}
   if(marginScope)MarginScope(uiState,viewModel){marginScope=false}
   if(viewModel.adjustingMargins.value)AlertDialog({},title={Text("余白を反映中…")},confirmButton={androidx.compose.material3.LinearProgressIndicator()})
   var oldLink by remember(notebookId,page?.id){mutableStateOf<com.mynote.app.data.InternalLinkItem?>(null)}
@@ -1025,8 +1036,8 @@ private fun SingleEditorPane(
     }
   }
 
-  val isContinuousStrip = joined || uiState.pageLayoutMode.isContinuous && meta.mode == NotebookMode.PAGED && uiState.foldComparePageIndex == null
-  val isSplitPageLayout = !joined && meta.mode == NotebookMode.PAGED &&
+  val isContinuousStrip = joined || uiState.pageLayoutMode.isContinuous && (meta.mode == NotebookMode.PAGED || documentInk) && uiState.foldComparePageIndex == null
+  val isSplitPageLayout = !joined && (meta.mode == NotebookMode.PAGED || documentInk) &&
     (uiState.foldComparePageIndex != null || uiState.pageLayoutMode == PageLayoutMode.TWO_PAGE_SPREAD)
   var primaryPaneSize by remember { mutableStateOf(IntSize.Zero) }
   var wasSplitPageLayout by remember { mutableStateOf(false) }
@@ -1222,7 +1233,8 @@ private fun SingleEditorPane(
   }
   val hasAnySyncedAudio = uiState.audioClips.isNotEmpty()
   val isLandscapeWindow = viewportSize.width >= viewportSize.height
-  val simple = uiState.settings.simpleToolbar && meta.mode != NotebookMode.DOCUMENT
+  val writingDocument=meta.mode==NotebookMode.DOCUMENT && !documentInk
+  val simple = uiState.settings.simpleToolbar && !writingDocument
   val toolbarPos = if (simple) ToolbarPosition.BOTTOM else if (isLandscapeWindow) uiState.settings.landscapeToolbarPosition else uiState.settings.portraitToolbarPosition
   val isBottomToolbar = toolbarPos == ToolbarPosition.BOTTOM
   LaunchedEffect(uiState.isFocusMode) {
@@ -1466,7 +1478,7 @@ private fun SingleEditorPane(
             return@onPreviewKeyEvent true
           }
           if (keyEvent.isCtrlPressed) {
-            if (isDialogEditing || (meta.mode == NotebookMode.DOCUMENT && keyEvent.key != Key.F && keyEvent.key != Key.S)) return@onPreviewKeyEvent false
+            if (isDialogEditing || (writingDocument && keyEvent.key != Key.F && keyEvent.key != Key.S)) return@onPreviewKeyEvent false
             val slot = keyEvent.nativeKeyEvent.keyCode - android.view.KeyEvent.KEYCODE_1
             if (slot in 0..8 && slot in uiState.settings.favoriteTools.indices && !uiState.isReadingMode) {
               val favorite = EditorTool.entries.firstOrNull { it.name == uiState.settings.favoriteTools[slot] }
@@ -1476,16 +1488,16 @@ private fun SingleEditorPane(
               }
             }
             when (keyEvent.key) {
-              Key.G -> if (meta.mode == NotebookMode.PAGED) { showPageOverviewSheet = true; true } else false
+              Key.G -> if ((meta.mode == NotebookMode.PAGED || documentInk)) { showPageOverviewSheet = true; true } else false
               Key.D -> if (uiState.selectedStrokeIndices.isNotEmpty() || uiState.selectedObjectIds.isNotEmpty()) {
                 viewModel.duplicateLassoSelection()
                 true
               } else false
-              Key.Z -> if (meta.mode != NotebookMode.DOCUMENT) {
+              Key.Z -> if (!writingDocument) {
                 if (keyEvent.isShiftPressed) viewModel.redo() else viewModel.undo()
                 true
               } else false
-              Key.Y -> if (meta.mode != NotebookMode.DOCUMENT) {
+              Key.Y -> if (!writingDocument) {
                 viewModel.redo()
                 true
               } else false
@@ -1524,11 +1536,11 @@ private fun SingleEditorPane(
                 }
                 true
               }
-              Key.PageUp, Key.DirectionLeft -> if (!isDialogEditing && meta.mode == NotebookMode.PAGED && uiState.currentPageIndex > 0) {
+              Key.PageUp, Key.DirectionLeft -> if (!isDialogEditing && (meta.mode == NotebookMode.PAGED || documentInk) && uiState.currentPageIndex > 0) {
                 viewModel.selectPage(uiState.previousIndex)
                 true
               } else false
-              Key.PageDown, Key.DirectionRight -> if (!isDialogEditing && meta.mode == NotebookMode.PAGED && uiState.nextIndex < uiState.pages.size) {
+              Key.PageDown, Key.DirectionRight -> if (!isDialogEditing && (meta.mode == NotebookMode.PAGED || documentInk) && uiState.nextIndex < uiState.pages.size) {
                 viewModel.selectPage(uiState.nextIndex)
                 true
               } else false
@@ -1537,7 +1549,9 @@ private fun SingleEditorPane(
           }
         },
     ) {
-      if (meta.mode == NotebookMode.DOCUMENT) {
+      if (writingDocument) {
+        FlowEditor(uiState.documentBlocks,viewModel,meta.title,{documentInk=true;viewModel.modeTool(EditorTool.PEN)},
+          {showExportSheet=true},{officeTarget=it},{mdExportLauncher.launch("${meta.title}.md")}) { legacyModifier ->
         DocumentEditorView(
           documentId = notebookId,
           title = meta.title,
@@ -1545,12 +1559,13 @@ private fun SingleEditorPane(
           onUpdateBlocks = viewModel::updateDocumentBlocks,
           onExportMarkdown = { mdExportLauncher.launch("${meta.title}.md") },
           onImportMarkdown = { mdImportLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*")) },
-          modifier = Modifier.fillMaxSize(),
+          modifier = legacyModifier,
         )
+        }
       }
       // Keep canvas, reading aids and controls in separate Compose restart scopes.
       // Inlining them all into Scaffold's content exceeds the JVM method size limit.
-      EditorOverlay(meta.mode != NotebookMode.DOCUMENT) {
+      EditorOverlay(!writingDocument) {
       androidx.compose.runtime.CompositionLocalProvider(PhotoNegative provides inversePhoto,TextNegative provides inverseText){
       BoxWithConstraints(Modifier.fillMaxSize()){
       val angle=if(uiState.isReadingMode)viewingAngle else 0
@@ -1722,7 +1737,7 @@ private fun SingleEditorPane(
           Color(effectiveBgHex).let { (0.299f * it.red + 0.587f * it.green + 0.114f * it.blue) < 0.47f }
         Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
           PaperBackgroundCanvas(
-            mode = meta.mode,
+            mode = if(documentInk)NotebookMode.PAGED else meta.mode,
             template = effectiveTemplate,
             camera = uiState.camera,
             pageWidthDp = page.effectiveWidthDp,
@@ -1745,7 +1760,7 @@ private fun SingleEditorPane(
             resolveMediaFile = { fn -> repository.resolveMediaFile(notebookId, fn) },
             infiniteTileGuide = page.infiniteTileGuide,
           )
-          if (meta.mode == NotebookMode.PAGED) {
+          if ((meta.mode == NotebookMode.PAGED || documentInk)) {
             PdfDetailLayer(repository, notebookId, page, uiState.pdfBitmap, uiState.camera, density,
               if (isSplitPageLayout) primaryPaneSize else viewportSize, uiState.smartInversion,
               uiState.pageObjects.pdfTextEdits.isNotEmpty())
@@ -1761,7 +1776,7 @@ private fun SingleEditorPane(
             scaleConfig = page.scaleConfig,
           )
           DrawingSurface(
-            onSwipePage = if (meta.mode == NotebookMode.PAGED && uiState.pageLayoutMode == PageLayoutMode.SINGLE &&
+            onSwipePage = if ((meta.mode == NotebookMode.PAGED || documentInk) && uiState.pageLayoutMode == PageLayoutMode.SINGLE &&
               uiState.foldComparePageIndex == null && uiState.pages.size > 1 &&
               page.totalWidthDp * density * uiState.camera.zoom <= viewportSize.width &&
               page.totalHeightDp * density * uiState.camera.zoom <= viewportSize.height) {
@@ -1839,7 +1854,7 @@ private fun SingleEditorPane(
       }
 
       val cmpIdx = uiState.foldComparePageIndex
-      if (cmpIdx != null && meta.mode == NotebookMode.PAGED) {
+      if (cmpIdx != null && (meta.mode == NotebookMode.PAGED || documentInk)) {
         val cmpPage = uiState.pages.getOrNull(cmpIdx)
         val isLandscapeWindow = viewportSize.width >= viewportSize.height
         if (cmpPage != null) {
@@ -2004,7 +2019,7 @@ private fun SingleEditorPane(
             }
           }
         }
-      } else if (uiState.pageLayoutMode == PageLayoutMode.FOUR_PAGE_GRID && meta.mode == NotebookMode.PAGED) {
+      } else if (uiState.pageLayoutMode == PageLayoutMode.FOUR_PAGE_GRID && (meta.mode == NotebookMode.PAGED || documentInk)) {
         val gridStart = (uiState.currentPageIndex / 4) * 4
         val gridLayerPaint = remember { Paint() }
         val gridMultiplyPaint = remember { Paint().apply { blendMode = BlendMode.Multiply } }
@@ -2528,7 +2543,7 @@ private fun SingleEditorPane(
         }
       }
 
-      if (meta.mode == NotebookMode.PAGED && (joined || uiState.pageLayoutMode == PageLayoutMode.SINGLE)) {
+      if ((meta.mode == NotebookMode.PAGED || documentInk) && (joined || uiState.pageLayoutMode == PageLayoutMode.SINGLE)) {
         PageTurnFeedback(uiState.startIndex, uiState.nextIndex, uiState.pages.size, joined && meta.rightBinding,
           uiState.settings.einkModeEnabled, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 68.dp))
       }
@@ -2558,7 +2573,7 @@ private fun SingleEditorPane(
             simple = simple,
             onOpenTabs = if (simple) ({ showTabs = !showTabs }) else null,
             title = if (paneKey == "secondary") "② 編集　${meta.title}" else meta.title,
-            mode = meta.mode,
+            mode = if(documentInk)NotebookMode.PAGED else meta.mode,
             hasPdf = page.pdfPageIndex!=null,
             pageIndex = uiState.startIndex,
             coverOnly = joined && meta.coverAlone && uiState.startIndex == 0,
@@ -2596,13 +2611,14 @@ private fun SingleEditorPane(
           )
 
           if (temporaryInk) TextButton({temporaryInk=false;viewModel.toggleReadingMode()}) {Text("閲覧に戻る")}
-          if (meta.mode != NotebookMode.DOCUMENT) EditorModes(page.id,page.pdfPageIndex != null,
+          if(documentInk) TextButton({documentInk=false}){Text("本文に戻る")}
+          if (!writingDocument) EditorModes(page.id,page.pdfPageIndex != null,
             uiState.activeTool,viewModel::modeTool,{viewModel.addTextBox(it,viewportCenterWorld)},
             {viewModel.loadCurrentPageFormFields(); activeV35Dialog="form_sig"},
-            meta.mode==NotebookMode.PAGED && uiState.currentPageIndex==uiState.pages.lastIndex,viewModel::addPage,if(page.pdfPageIndex!=null || page.memoFor!=null) ({showStudy=true}) else null,uiState.pdfAccess.message)
+            (meta.mode == NotebookMode.PAGED || documentInk) && uiState.currentPageIndex==uiState.pages.lastIndex,viewModel::addPage,if(page.pdfPageIndex!=null || page.memoFor!=null) ({showStudy=true}) else null,uiState.pdfAccess.message)
           if(uiState.activeTool==EditorTool.PDF_TEXT_EDIT && page.pdfPageIndex!=null)
             PdfControls(uiState,viewModel,{showInsertSheet=true},{showPageOverviewSheet=true},viewModel::toggleAnnotationsSidebar,
-              {showExportSheet=true},{marginScope=true})
+              {showExportSheet=true},{marginScope=true},{choosePdfImage=true})
           if (if (simple) showTabs else uiState.openTabMetas.size > 1) {
             Row(
               modifier = Modifier
@@ -2654,7 +2670,7 @@ private fun SingleEditorPane(
             }
           }
 
-          if (toolbarPos == ToolbarPosition.TOP && meta.mode != NotebookMode.DOCUMENT) {
+          if (toolbarPos == ToolbarPosition.TOP && !writingDocument) {
             EditorToolBar(
               onOrganize = { organizePens = true },
               marker = uiState.currentSlot.toolType == PenToolType.HIGHLIGHTER,
@@ -2727,7 +2743,7 @@ private fun SingleEditorPane(
                 maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
           }
-          if (uiState.editLayerMode == EditorEditLayerMode.BACKGROUND && meta.mode != NotebookMode.DOCUMENT && !uiState.isReadingMode) {
+          if (uiState.editLayerMode == EditorEditLayerMode.BACKGROUND && !writingDocument && !uiState.isReadingMode) {
             Surface(
               shape = RoundedCornerShape(16.dp),
               color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.96f),
@@ -2770,7 +2786,7 @@ private fun SingleEditorPane(
       }
 
       if (uiState.isReadingMode) {
-        if (meta.mode == NotebookMode.PAGED) {
+        if ((meta.mode == NotebookMode.PAGED || documentInk)) {
           ReadingPageBar(uiState.startIndex, uiState.pages.size, { viewModel.selectDisplayPage(it) },
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp),
             onContents = { showPageOverviewSheet = true }, onNotes = viewModel::toggleAnnotationsSidebar,
@@ -2848,7 +2864,7 @@ private fun SingleEditorPane(
       }
 
       // Keep the canvas mounted while the header and rail change independently.
-      EditorOverlay(!uiState.isReadingMode && (!uiState.isFocusMode || (quickWriting && !writingRail.covered)) && meta.mode != NotebookMode.DOCUMENT) {
+      EditorOverlay(!uiState.isReadingMode && (!uiState.isFocusMode || (quickWriting && !writingRail.covered)) && !writingDocument) {
         if (isLeftToolbar || isRightToolbar) {
           Box(
             modifier = Modifier
@@ -3062,7 +3078,7 @@ private fun SingleEditorPane(
       }
 
       // 5. Bottom-Left Dock: Pomodoro Pill + Minimal 5-Color Dock (PRESERVED USER PREFERENCE!)
-      EditorOverlay(!uiState.isReadingMode && !uiState.isFocusMode && meta.mode != NotebookMode.DOCUMENT) {
+      EditorOverlay(!uiState.isReadingMode && !uiState.isFocusMode && !writingDocument) {
         Column(
           modifier = Modifier
             .align(if (uiState.settings.leftHandedMode) Alignment.BottomEnd else Alignment.BottomStart)
@@ -3144,7 +3160,7 @@ private fun SingleEditorPane(
       }
 
       // 6. Persistent Edge Prev/Next Page Navigation Buttons (C-21) & Bottom-Right Zoom HUD (C-17)
-      if (!uiState.isReadingMode && !uiState.isFocusMode && meta.mode == NotebookMode.PAGED && uiState.settings.showPersistentPageNavButtons) {
+      if (!uiState.isReadingMode && !uiState.isFocusMode && (meta.mode == NotebookMode.PAGED || documentInk) && uiState.settings.showPersistentPageNavButtons) {
         val reverseEdges = (joined && meta.rightBinding) xor uiState.settings.leftHandedMode
         if (uiState.startIndex > 0) {
           FilledTonalIconButton(
@@ -3234,7 +3250,7 @@ private fun SingleEditorPane(
             viewModel.adjustZoom(1.25f, Offset(viewportSize.width / 2f, viewportSize.height / 2f))
           },
           onResetFit = {
-            val nextCamera = if (meta.mode == NotebookMode.PAGED) {
+            val nextCamera = if ((meta.mode == NotebookMode.PAGED || documentInk)) {
               val useSplit = isSplitPageLayout && primaryPaneSize.width > 0 && primaryPaneSize.height > 0
               val fitW = if (useSplit) primaryPaneSize.width.toFloat() else viewportSize.width.toFloat()
               val fitH = if (useSplit) primaryPaneSize.height.toFloat() else viewportSize.height.toFloat()
@@ -3626,7 +3642,7 @@ private fun SingleEditorPane(
       onTranslatePdfPage = { all -> if (all) viewModel.translateAllPdfPagesOverlay() else viewModel.translateCurrentPdfPageOverlay() },
       onToggleTranslationOverlay = viewModel::toggleTranslationOverlayVisible,
       onTogglePageOrientation = viewModel::toggleCurrentPageOrientation,
-      pageActions = if (meta.mode == NotebookMode.PAGED) linkedMapOf(
+      pageActions = if ((meta.mode == NotebookMode.PAGED || documentInk)) linkedMapOf(
         "次にページを追加" to viewModel::addPage,
         "ノート標準" to { viewModel.insertPageAt(true, standard=true) },
         "白紙" to { viewModel.insertPageAt(true, PaperTemplate.BLANK) },
@@ -3885,7 +3901,7 @@ private fun SingleEditorPane(
         fun action(group: String, label: String, featured: Boolean = false, run: () -> Unit) {
           add(PanelAction(group, label, featured = featured) { showMoreMenuSheet = false; run() })
         }
-        val drawing = meta.mode != NotebookMode.DOCUMENT
+        val drawing = !writingDocument
         if (drawing) {
           add(PanelAction("設定", "ペンの色・太さ", keywords = "赤ペン 黒ペン 青ペン 蛍光ペン ペン設定 色を変更") {
             showMoreMenuSheet = false
@@ -3903,8 +3919,8 @@ private fun SingleEditorPane(
           action("編集・挿入", "やり直し", run = viewModel::redo)
           action("編集・挿入", "レイヤー（${page.layers.size}）") { showLayerSheet = true }
         }
-        if (meta.mode == NotebookMode.PAGED) action("表示・移動","左へ90°回転",run = viewModel::rotateBack)
-        if (meta.mode == NotebookMode.PAGED) action("表示・移動", "ページ一覧・目次・しおり") { showPageOverviewSheet = true }
+        if ((meta.mode == NotebookMode.PAGED || documentInk)) action("表示・移動","左へ90°回転",run = viewModel::rotateBack)
+        if ((meta.mode == NotebookMode.PAGED || documentInk)) action("表示・移動", "ページ一覧・目次・しおり") { showPageOverviewSheet = true }
         action("表示・移動", "閲覧モード", meta.hasPdf, viewModel::toggleReadingMode)
         context.getSharedPreferences("import_sources",0).getString(notebookId,null)?.let { source ->
           action("表示・移動","取り込み元の資料を開く"){
@@ -3943,6 +3959,7 @@ private fun SingleEditorPane(
         action("学習・録音", "リアルタイム文字起こし・AI要約", run = viewModel::toggleLiveCaptionPanel)
         action("表示・移動", "目に優しい温色フィルタ", run = viewModel::toggleEyeCareFilter)
         action("表示・移動", "行を追う読書定規", run = viewModel::toggleReadingRuler)
+        action("編集・挿入", "精密作図・角度・半径・頂点"){activeV40Dialog="precision"}
         action("編集・挿入", "分度器", run = viewModel::toggleProtractorVisible)
         action("編集・挿入", "コンパス", run = viewModel::toggleCompassVisible)
       },
@@ -4559,11 +4576,11 @@ private fun SingleEditorPane(
       },
       onExportDocx = {
         activeV35Dialog = null
-        docxExportLauncher.launch("${meta.title}.docx")
+        officeTarget="docx"
       },
       onExportPptx = {
         activeV35Dialog = null
-        pptxExportLauncher.launch("${meta.title}.pptx")
+        officeTarget="pptx"
       },
       onExportDxf = {
         activeV35Dialog = null
@@ -4633,7 +4650,8 @@ private fun SingleEditorPane(
   }
 
   when (activeV40Dialog) {
-    "diagram_pptx" -> DiagramDialog({ activeV40Dialog = null }, viewModel::beautifyDiagramOnCurrentPage) {
+    "precision" -> PrecisionSheet(uiState,viewModel){activeV40Dialog=null}
+    "diagram_pptx" -> DiagramDialog(uiState,{ activeV40Dialog = null }, viewModel::beautifyDiagramOnCurrentPage) {
       editableDiagramPptxLauncher.launch("${meta.title}_diagram.pptx")
     }
     "brush_studio" -> CustomBrushStudioDialog(
@@ -4656,7 +4674,9 @@ private fun SingleEditorPane(
     )
     "cad_scale" -> CadScaleCalibrationDialog(
       currentScale = page.scaleConfig,
-      lastDrawnSpanDp = viewModel.computeLastDrawnSpanDp(),
+      sample={com.mynote.app.data.PdfHelper.renderPageToBitmap(repository,notebookId,meta,page,1.2f,context=context)},
+      paper=page,
+      initialSpan = viewModel.computeLastDrawnSpanDp(),
       onApplyScale = { cfg ->
         activeV40Dialog = null
         viewModel.updatePageScaleConfig(cfg)

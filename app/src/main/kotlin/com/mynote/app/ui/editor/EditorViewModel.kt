@@ -253,6 +253,7 @@ data class EditorUiState(
   val protractorAngleDeg: Float = 45f,
   val isCompassVisible: Boolean = false,
   val compassCenterDp: Offset = Offset(397f, 450f),
+  val radiusLocked:Boolean=false,
   val compassRadiusDp: Float = 96f,
   val isZoomBoxVisible: Boolean = false,
   val zoomBoxWorldRect: Rect = Rect(40f, 120f, 340f, 220f),
@@ -850,7 +851,7 @@ class EditorViewModel(
   }
 
   private fun isContinuousStrip(state: EditorUiState): Boolean =
-    state.joined || (state.pageLayoutMode.isContinuous && state.meta?.mode == NotebookMode.PAGED && state.foldComparePageIndex == null)
+    state.joined || (state.pageLayoutMode.isContinuous && (state.meta?.mode==NotebookMode.PAGED || state.meta?.mode==NotebookMode.DOCUMENT) && state.foldComparePageIndex == null)
 
   private fun stripOrigin(state: EditorUiState, index: Int = state.currentPageIndex): Offset {
     if (!isContinuousStrip(state)) return Offset.Zero
@@ -1274,11 +1275,36 @@ class EditorViewModel(
   }
 
   fun resizeCompass(deltaRadiusDp: Float) {
+    if(_uiState.value.radiusLocked)return
     _uiState.update { st ->
       st.copy(compassRadiusDp = (st.compassRadiusDp + deltaRadiusDp).coerceIn(24f, 420f))
     }
   }
 
+  fun precisionTool(center:Offset,radius:Float,start:Float,end:Float,fixed:Boolean,operation:Int){
+    val st=_uiState.value
+    val p=st.currentPage?:return
+    if(operation==0){
+      _uiState.update{it.copy(isProtractorVisible=true,protractorCenterDp=center,protractorAngleDeg=start)}
+    }else{
+      _uiState.update{it.copy(isCompassVisible=true,compassCenterDp=center,compassRadiusDp=radius,radiusLocked=fixed)}
+      if(operation==2)stampCompassCircle()
+      if(operation==3){
+        val shape=ShapeItem(type=ShapeType.ARC,x1=center.x-radius,y1=center.y-radius,x2=center.x+radius,y2=center.y+radius,
+          strokeColorHex=st.currentSlot.colorHex,strokeWidthDp=st.currentSlot.sizeDp,
+          arcStart=start,arcSweep=clockwise(start,end))
+        updateAndPersistObjects(p.id,st.pageObjects.copy(shapes=st.pageObjects.shapes+shape),selectObjectId=shape.id)
+      }
+    }
+  }
+  fun revisePolygon(original:ShapeItem,vertices:List<NormalizedPoint>){
+    val state=_uiState.value
+    val page=state.currentPage?:return
+    if(original !in state.pageObjects.shapes)return
+    updateAndPersistObjects(page.id,state.pageObjects.copy(shapes=state.pageObjects.shapes.map{
+      if(it.id==original.id)it.copy(type=ShapeType.POLYGON,points=vertices) else it
+    }),selectObjectId=original.id)
+  }
   fun stampCompassCircle() {
     val st = _uiState.value
     val pageId = st.currentPage?.id ?: return
@@ -1366,11 +1392,11 @@ class EditorViewModel(
     if (prevMode == mode && state.foldComparePageIndex == null) return
     val density = lastViewportMetrics?.third ?: 2.5f
     val origin = stripOrigin(state)
-    val fitted = if (state.meta?.mode == NotebookMode.PAGED) state.currentPage?.let(::fitDisplayPage) else null
+    val fitted = if ((state.meta?.mode==NotebookMode.PAGED || state.meta?.mode==NotebookMode.DOCUMENT)) state.currentPage?.let(::fitDisplayPage) else null
     layoutCameras[prevMode] = state.currentPage?.id to VerticalStripLayout.pageCameraFor(state.camera,origin.y,density,origin.x)
     val localCamera = layoutCameras[mode]?.takeIf { it.first==state.currentPage?.id }?.second
       ?: fitted ?: VerticalStripLayout.pageCameraFor(state.camera, origin.y, density, origin.x)
-    val nextCamera = if (mode.isContinuous && state.meta?.mode == NotebookMode.PAGED) {
+    val nextCamera = if (mode.isContinuous && (state.meta?.mode==NotebookMode.PAGED || state.meta?.mode==NotebookMode.DOCUMENT)) {
       localCamera.inStrip(metricsFor(state.pages, mode).getOrNull(state.currentPageIndex), density)
     } else localCamera
 
@@ -1389,7 +1415,7 @@ class EditorViewModel(
           stripPdfBitmaps = cur.stripPdfBitmaps.filterKeys { it == id })
       }
     }
-    if (state.meta?.mode == NotebookMode.PAGED && mode.rememberLayout) scheduleDeferredMetaFlush()
+    if ((state.meta?.mode==NotebookMode.PAGED || state.meta?.mode==NotebookMode.DOCUMENT) && mode.rememberLayout) scheduleDeferredMetaFlush()
     if (mode.isContinuous) {
       updateVerticalViewportIfKnown()
       state.meta?.let { m ->
@@ -2574,7 +2600,8 @@ class EditorViewModel(
 
   private fun applyHistorySnapshot(snapshot: PageUndoSnapshot) {
     val state = _uiState.value
-    val snapshotBlocks = snapshot.documentBlocks
+    // Document text has its own IME history. Ink undo must never restore an older draft.
+    val snapshotBlocks = snapshot.documentBlocks.takeUnless { state.meta?.mode == NotebookMode.DOCUMENT }
     val blocksChanged = snapshotBlocks != null && snapshotBlocks != state.documentBlocks
     val pageIdx = state.currentPageIndex
     val currentPage = state.currentPage
@@ -4950,7 +4977,7 @@ class EditorViewModel(
     val computedTargetCamera = when {
       targetCamera != null -> targetCamera
       isStrip -> cameraForPage(state.camera, metrics[index], density)
-      state.pageLayoutMode == PageLayoutMode.SINGLE && meta.mode == NotebookMode.PAGED && index != state.currentPageIndex -> fitDisplayPage(state.pages[index])
+      state.pageLayoutMode == PageLayoutMode.SINGLE && meta.mode in listOf(NotebookMode.PAGED,NotebookMode.DOCUMENT) && index != state.currentPageIndex -> fitDisplayPage(state.pages[index])
       else -> null
     }
     if (!forceReload && index == state.currentPageIndex) {
@@ -5697,13 +5724,28 @@ class EditorViewModel(
     }
   }
 
-  fun insertExternalPdfAtCurrent(context: Context, uri: Uri) {
+  fun replacePdfImage(context:Context,page:PageMeta,name:String,uri:Uri){
+    viewModelScope.launch {
+      val tmp=File.createTempFile("imageCopy_",".pdf",context.cacheDir)
+      try{
+        val bmp=withContext(Dispatchers.IO){checkNotNull(com.mynote.app.ui.home.previewPhoto(context,uri,3200))}
+        try{com.mynote.app.data.replaceImageCopy(repository.originalPdf(notebookId,page),checkNotNull(page.pdfPageIndex),name,bmp,tmp)}
+        finally{bmp.recycle()}
+        if(_uiState.value.currentPage?.leafKey!=page.leafKey){reportStatus("ページが変わったため中止しました");return@launch}
+        insertExternalPdfAtCurrent(context,Uri.fromFile(tmp),tmp)
+      }catch(c:kotlinx.coroutines.CancellationException){tmp.delete();throw c}
+      catch(_:Exception){tmp.delete();reportStatus("差し替えできません。原稿を保持しました")}
+      catch(_:OutOfMemoryError){tmp.delete();reportStatus("画像を小さくして再試行してください")}
+    }
+  }
+  fun insertExternalPdfAtCurrent(context: Context, uri: Uri,cleanup:File?=null) {
     val anchor=_uiState.value.currentPage?.id ?: return
     viewModelScope.launch {
       val dest=repository.getPdfSourceFile(notebookId,"ext_${UUID.randomUUID()}.pdf")
       val newPages=try { importPdfPages(context,uri,dest) }
         catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(_:Exception){reportStatus("PDFを開けません。原稿は変更していません");return@launch}
+        finally{cleanup?.delete()}
       val latest = _uiState.value
       val insertPos=latest.pages.indexOfFirst { it.id==anchor } + 1
       if(insertPos==0) { reportStatus("挿入先が削除されました");return@launch }
@@ -6388,9 +6430,16 @@ class EditorViewModel(
     }
   }
 
+  val flowHistory = com.mynote.app.data.DocumentHistoryStack()
+  fun reviseDocument(blocks:List<DocumentBlock>){
+    _uiState.update { it.copy(documentBlocks=blocks) }
+    scheduleDeferredMetaFlush()
+  }
+
   fun updateDocumentBlocks(blocks: List<DocumentBlock>) {
+    flowHistory.clear()
     _uiState.update { it.copy(documentBlocks = blocks) }
-    pushCurrentPageSnapshot()
+    if(_uiState.value.meta?.mode!=NotebookMode.DOCUMENT)pushCurrentPageSnapshot()
     persistDocument()
   }
 
@@ -8158,11 +8207,11 @@ class EditorViewModel(
     _uiState.update { it.copy(showAlignSheet = false) }
   }
 
-  fun alignPageObjects(mode: ObjectAlignMode) {
+  fun alignPageObjects(mode: ObjectAlignMode,reference:Int=0) {
     val st = _uiState.value
     val pageId = st.currentPage?.id ?: return
     val bounds = ObjectLayoutHelper.collectBounds(st.pageObjects, targetIds = st.selectedObjectIds)
-    val deltas = ObjectLayoutHelper.computeAlignDeltas(bounds, mode)
+    val deltas = ObjectLayoutHelper.computeAlignDeltas(bounds, mode,st.alignBox(reference,bounds,mode))
     if (deltas.isEmpty()) {
       reportStatus("整列には2つ以上（均等配置は3つ以上）のオブジェクトが必要です")
       return
@@ -9710,7 +9759,8 @@ class EditorViewModel(
       reportStatus("清書対象の図形・フロー矢印が見つかりませんでした")
       return
     }
-    val combinedShapes = res.nodes + res.connectors
+    val cleaned=res.nodes+res.connectors
+    val combinedShapes = cleaned+st.pageObjects.shapes.filter{old->cleaned.none{it.id==old.id}}
     val nextObjs = st.pageObjects.copy(shapes = combinedShapes, textBoxes = st.pageObjects.textBoxes + res.labels)
     updateAndPersistObjects(page.id, nextObjs)
     reportStatus("図解を清書しました（ノード ${res.nodes.size} / 接続矢印 ${res.connectors.size}）")

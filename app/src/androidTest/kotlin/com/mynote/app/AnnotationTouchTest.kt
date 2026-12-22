@@ -25,6 +25,7 @@ class AnnotationTouchTest {
         onDismiss = {}, onExportPdf = { saved = it }, onExportPng = { _, _ -> }, onExportMarkdown = {},
         onExportBackup = {}, onSharePdfToDrive = {}, onShareBackupToDrive = {})
     } }
+    rule.waitUntil(10000){ rule.onAllNodesWithText("PDFを保存（選択2枚）").fetchSemanticsNodes().isNotEmpty() }
     rule.waitForIdle()
     rule.onNodeWithText("PDFを保存（選択2枚）").assertIsDisplayed().performTouchInput { click() }
     rule.runOnIdle { assertEquals(selection, saved?.pageSelection) }

@@ -6,6 +6,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import com.mynote.app.data.*
 
@@ -45,7 +46,7 @@ internal fun pagesForMargins(choice:Int,current:Int,input:String,count:Int):Set<
 }
 
 @Composable internal fun PdfControls(st:EditorUiState,vm:EditorViewModel,insert:()->Unit,pages:()->Unit,
-  notes:()->Unit,save:()->Unit,margin:()->Unit) {
+  notes:()->Unit,save:()->Unit,margin:()->Unit,images:()->Unit) {
   var review by rememberSaveable(st.currentPage?.id){mutableStateOf(false)}
   val edits=st.pageObjects.pdfTextEdits
   val image=st.pageObjects.images.firstOrNull{it.id==st.selectedObjectId}
@@ -55,6 +56,7 @@ internal fun pagesForMargins(choice:Int,current:Int,input:String,count:Int):Set<
     if(image!=null)TextButton({vm.openImageCrop(image.id)}){Text("選択画像を切り抜く")}
     TextButton({review=true}){Text(if(session==null)"変更一覧（${edits.size}）" else "変更前と比較")}
     TextButton(insert){Text("画像を追加")}
+    TextButton(images){Text("原稿の画像を差し替え")}
     TextButton(pages){Text("ページ整理")}
     TextButton(notes){Text("注釈")}
     TextButton(margin){Text("余白")}
@@ -80,4 +82,28 @@ internal fun pagesForMargins(choice:Int,current:Int,input:String,count:Int):Set<
       }
     }
   },confirmButton={TextButton({review=false}){Text("閉じる")}})
+}
+
+@Composable internal fun PdfImageDialog(repo:NotebookRepository,id:String,page:PageMeta,vm:EditorViewModel,close:()->Unit){
+  val ctx=androidx.compose.ui.platform.LocalContext.current
+  var selected by rememberSaveable(page.id){mutableStateOf("")}
+  var message by remember(page.id){mutableStateOf("画像を確認しています…")}
+  val choices by produceState<List<Pair<String,android.graphics.Bitmap>>>(emptyList(),page.leafKey){
+    try{
+      value=imageChoices(repo.originalPdf(id,page),checkNotNull(page.pdfPageIndex))
+      message=if(value.isEmpty())"差し替え可能な画像がありません。画像を追加して重ねることもできます。"
+        else "原稿の画像を選択してください。同じ画像の使用箇所をこのページ内でまとめて変更し、直後にコピーを挿入します。手書きと本文の修正は元ページに残ります。"
+    }catch(c:kotlinx.coroutines.CancellationException){throw c}
+    catch(_:Exception){message="保護設定または原稿を確認してください"}
+    catch(_:OutOfMemoryError){message="画像が大きすぎます。画像追加をお試しください"}
+  }
+  val picker=androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()){uri->
+    if(uri!=null && selected.isNotBlank()){vm.replacePdfImage(ctx,page,selected,uri);close()}
+  }
+  AlertDialog(close,title={Text("差し替えたコピーを作成")},text={Column(Modifier.verticalScroll(rememberScrollState())){
+    Text(message)
+    choices.forEach{(name,bmp)->TextButton({selected=name;picker.launch("image/*")}){
+      Image(bmp.asImageBitmap(),name,Modifier.size(72.dp));Text(name)
+    }}
+  }},confirmButton={TextButton(close){Text("閉じる")}})
 }

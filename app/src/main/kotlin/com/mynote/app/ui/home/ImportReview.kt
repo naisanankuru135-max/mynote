@@ -75,7 +75,8 @@ private suspend fun sample(context: Context, uri: Uri, kind: ImportKind, index: 
       val count = resolver.openInputStream(uri)?.bufferedReader()?.use { it.read(buffer) } ?: 0
       require(count > 0)
       val (title, blocks) = DocumentMarkdownHelper.fromMarkdown(String(buffer, 0, count))
-      return Sample(detail = listOfNotNull(title, blocks.take(5).joinToString("\n") {
+      val original=String(buffer,0,count).take(320)
+      return Sample(detail = "原文（冒頭）\n"+original+"\n\n変換後の見本\n"+listOfNotNull(title, blocks.take(5).joinToString("\n") {
         it.type.displayName + "　" + (it.tableRows.firstOrNull()?.joinToString(" ｜ ") ?: it.text).take(70)
       }).joinToString("\n"))
     }
