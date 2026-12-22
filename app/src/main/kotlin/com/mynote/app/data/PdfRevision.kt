@@ -23,7 +23,7 @@ internal fun PDDocument.copyLeaf(source:PDPage):PDPage {
 
 internal fun revisionKey(file:File,index:Int,records:List<PdfDirectEditRecord>):String {
   val digest=java.security.MessageDigest.getInstance("SHA-256")
-  digest.update((file.absolutePath+"|"+file.length()+"|"+file.lastModified()+"|"+index).toByteArray())
+  digest.update(("v73|"+file.absolutePath+"|"+file.length()+"|"+file.lastModified()+"|"+index).toByteArray())
   records.forEach{digest.update(kotlinx.serialization.json.Json.encodeToString(PdfDirectEditRecord.serializer(),it).toByteArray())}
   return digest.digest().take(16).joinToString(""){"%02x".format(it)}
 }

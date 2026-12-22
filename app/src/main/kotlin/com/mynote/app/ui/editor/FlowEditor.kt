@@ -2,6 +2,8 @@ package com.mynote.app.ui.editor
 
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.text.*
@@ -26,16 +28,30 @@ import com.mynote.app.data.*
 internal fun FlowEditor(source:List<DocumentBlock>,vm:EditorViewModel,title:String,ink:()->Unit,
     export:()->Unit,office:(String)->Unit,markdown:()->Unit,legacy:@Composable (Modifier)->Unit){
   var old by rememberSaveable {mutableStateOf(false)}
-  val blocks=remember(source){source.ifEmpty{listOf(DocumentBlock())}}
+  var draft by remember(vm){mutableStateOf(source)}
+  // A lifecycle collector can still be emitting a previous value after the next IME event.
+  LaunchedEffect(source,old){
+    if(source==vm.uiState.value.documentBlocks && draft!=source)draft=source
+  }
+  val blocks=remember(draft){draft.ifEmpty{listOf(DocumentBlock())}}
   val body=remember(blocks){blocks.flowText()}
   var cursor by rememberSaveable { mutableIntStateOf(0) }
   var field by remember(vm){mutableStateOf(TextFieldValue(body,TextRange(cursor.coerceIn(0,body.length))))}
   LaunchedEffect(body,old){
-    if(field.text!=body)field=TextFieldValue(body,TextRange(cursor.coerceIn(0,body.length)))
+    if(field.text!=body && body==vm.uiState.value.documentBlocks.flowText())field=TextFieldValue(body,TextRange(cursor.coerceIn(0,body.length)))
   }
   var last by remember{mutableLongStateOf(0L)}
   var composing by remember{mutableStateOf(false)}
   val history=vm.flowHistory
+  var undoReady by remember(vm){mutableStateOf(history.canUndo)}
+  var redoReady by remember(vm){mutableStateOf(history.canRedo)}
+  var revision by remember{mutableIntStateOf(0)}
+  fun commit(next:List<DocumentBlock>){
+    draft=next
+    vm.reviseDocument(next)
+    undoReady=history.canUndo
+    redoReady=history.canRedo
+  }
   var preview by remember{mutableStateOf(false)}
   var outline by remember{mutableStateOf(false)}
   var ruby by remember{mutableStateOf<String?>(null)}
@@ -52,12 +68,17 @@ internal fun FlowEditor(source:List<DocumentBlock>,vm:EditorViewModel,title:Stri
     val text=next.flowText()
     cursor=pos.coerceIn(0,text.length)
     field=TextFieldValue(text,TextRange(cursor))
-    vm.reviseDocument(next)
+    commit(next)
   }
   fun replace(b:DocumentBlock)=applyEdit(blocks.toMutableList().apply{set(index,b)})
   fun undo(redo:Boolean){
-    val next=if(redo)history.redo(blocks) else history.undo(blocks)
-    if(next!=null)applyEdit(next,false)
+    val current=vm.uiState.value.documentBlocks
+    val next=if(redo)history.redo(current) else history.undo(current)
+    if(next!=null){
+      composing=false
+      revision++
+      applyEdit(next,false)
+    }
   }
   fun style(name:String,reading:String=""){
     var offset=0
@@ -77,8 +98,8 @@ internal fun FlowEditor(source:List<DocumentBlock>,vm:EditorViewModel,title:Stri
       TextButton({old=!old;pen=0;vm.flushPendingPersistence()}){Text(if(old)"本文に戻る" else "ブロック・表")}
       TextButton({vm.flushPendingPersistence();ink()},Modifier.testTag("flowInk")){Text("手書きページ")}
       if(!old){
-        TextButton({undo(false)},Modifier.testTag("flowUndo"),enabled=history.canUndo){Text("元に戻す")}
-        TextButton({undo(true)},Modifier.testTag("flowRedo"),enabled=history.canRedo){Text("やり直す")}
+        TextButton({undo(false)},Modifier.testTag("flowUndo"),enabled=undoReady){Text("元に戻す")}
+        TextButton({undo(true)},Modifier.testTag("flowRedo"),enabled=redoReady){Text("やり直す")}
         TextButton({preview=true}){Text("印刷見本")}
         TextButton({outline=true}){Text("目次")}
       }
@@ -136,7 +157,10 @@ internal fun FlowEditor(source:List<DocumentBlock>,vm:EditorViewModel,title:Stri
     var trail by remember {mutableStateOf(emptyList<Offset>())}
     Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll,enabled=pen==0).padding(horizontal=26.dp,vertical=12.dp)){
       if(body.isEmpty())Text("ここから本文を入力",color=lineColor.copy(alpha=.45f))
-      BasicTextField(field,{next->
+      val focus=remember{FocusRequester()}
+      key(revision){
+        LaunchedEffect(Unit){if(revision>0 && pen==0)focus.requestFocus()}
+        BasicTextField(field,{next->
         if(field.text!=next.text){
           val latest=vm.uiState.value.documentBlocks
           if(latest.flowText()!=field.text)return@BasicTextField
@@ -144,17 +168,17 @@ internal fun FlowEditor(source:List<DocumentBlock>,vm:EditorViewModel,title:Stri
           val single=kotlin.math.abs(next.text.length-field.text.length)==1
           if(!composing && (last==0L || time-last>750 || !single || next.composition!=null))history.recordBeforeEdit(latest)
           last=if(single && next.composition==null)time else 0L
-          vm.reviseDocument(reviseFlow(latest,next.text))
+          commit(reviseFlow(latest,next.text))
         } else if(field.selection!=next.selection || composing)last=0
         composing=next.composition!=null
         cursor=next.selection.end
         field=next
-      },Modifier.testTag("flowBody").fillMaxWidth().heightIn(min=240.dp).onPreviewKeyEvent{ event->
+      },Modifier.testTag("flowBody").focusRequester(focus).fillMaxWidth().heightIn(min=240.dp).onPreviewKeyEvent{ event->
         if(event.type==KeyEventType.KeyDown && event.isCtrlPressed && event.key in listOf(Key.Z,Key.Y) && !composing){
           undo(event.key==Key.Y||event.isShiftPressed);true
         }else false
       },readOnly=pen!=0,textStyle=MaterialTheme.typography.bodyLarge.copy(color=lineColor),cursorBrush=SolidColor(MaterialTheme.colorScheme.primary),
-        visualTransformation=transform,onTextLayout={layout=it})
+        visualTransformation=transform,onTextLayout={layout=it}) }
       val unit=with(androidx.compose.ui.platform.LocalDensity.current){16.sp.toPx()}
       val input=if(pen==0)Modifier else Modifier.pointerInput(pen,blocks){
         detectDragGestures(onDragStart={trail=listOf(it)},onDragCancel={trail=emptyList()},onDragEnd={

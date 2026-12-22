@@ -1,5 +1,7 @@
 package com.mynote.app.data
 
+import com.tom_roush.pdfbox.cos.COSName
+
 import android.content.Context
 import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.coroutineContext
@@ -665,16 +667,19 @@ object PdfDirectTextEditor {
       try {
         val candidate=File.createTempFile("revision_",".part",dir)
         temp=candidate
+        val originalNames=mutableSetOf<COSName>()
         PDDocument.load(sourcePdf).use { src ->
           if(pdfPageIndex>=src.numberOfPages || !src.currentAccessPermission.canModify())return@withContext false
           PDDocument().use { doc ->
             val leaf=doc.copyLeaf(src.getPage(pdfPageIndex))
+            leaf.resources?.fontNames?.forEach{originalNames.add(it)}
             rewritePageContentStream(doc,leaf,edits,context,userFontDir,overlayOnly=fallback)
             doc.save(candidate)
           }
         }
         coroutineContext.ensureActive()
         PDDocument.load(candidate).use { check(it.numberOfPages==1 && it.getPage(0).hasContents()) }
+        repairSubsetUnicode(candidate,originalNames,edits.joinToString(""){it.newText})
         java.nio.file.Files.move(candidate.toPath(),targetPreviewFile.toPath(),
           java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         PdfEditPreviewCache.enforceLimits(PdfEditPreviewCache.cacheRoot(context),protectedFile=targetPreviewFile)

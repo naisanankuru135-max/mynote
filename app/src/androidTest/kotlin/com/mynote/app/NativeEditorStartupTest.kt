@@ -153,12 +153,16 @@ class NativeEditorStartupTest {
     val book=runBlocking{repo.createNotebookFromMarkdown("文章",listOf(com.mynote.app.data.DocumentBlock(text="元の段落")))}!!
     rule.setContent { MyNoteTheme { EditorScreen(book.id,repo,onBack={}) } }
     rule.waitUntil(20000){rule.onAllNodesWithTag("flowBody").fetchSemanticsNodes().isNotEmpty()}
+    rule.onNodeWithTag("flowBody").assertTextEquals("元の段落")
     rule.onNodeWithTag("flowBody").performTextReplacement("日本語の貼り付け\n次の段落")
     rule.waitForIdle()
     rule.onNodeWithTag("flowBody").assertTextContains("次の段落",substring=true)
-    rule.onNodeWithTag("flowUndo").performScrollTo().performClick()
+    rule.onNodeWithTag("flowUndo").performScrollTo().assertIsEnabled().performClick()
+    rule.waitForIdle()
     rule.onNodeWithTag("flowBody").assertTextEquals("元の段落")
-    rule.onNodeWithTag("flowRedo").performScrollTo().performClick()
+    rule.onNodeWithTag("flowRedo").performScrollTo().assertIsEnabled().performClick()
+    rule.waitForIdle()
+    rule.onNodeWithTag("flowBody").assertTextContains("日本語の貼り付け",substring=true)
     rule.onNodeWithTag("flowInk").performScrollTo().performClick()
     rule.waitUntil(15000){rule.onAllNodesWithText("本文に戻る").fetchSemanticsNodes().isNotEmpty()}
     rule.onNodeWithText("本文に戻る").performClick()

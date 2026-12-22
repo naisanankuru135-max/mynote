@@ -18,7 +18,7 @@ import kotlinx.coroutines.runBlocking
 class Pdf72Test {
   @get:Rule val root=org.junit.rules.TemporaryFolder()
   private val ctx get()=RuntimeEnvironment.getApplication()
-  private val edit=PdfDirectEditRecord(blockId="b",originalText="Before",newText="数学の授業",
+  private val edit=PdfDirectEditRecord(blockId="b",originalText="Before",newText="数学の授業 記入例",
     origLeftPt=45f,origTopPt=70f,origRightPt=180f,origBottomPt=100f,boxLeftPt=50f,boxTopPt=72f,
     boxWidthPt=260f,fontSizePt=14f,baseFontName="Helvetica",pageWidthPt=612f,pageHeightPt=792f)
   private fun source():File {
