@@ -102,7 +102,7 @@ fun DocumentEditorView(
         .widthIn(max = 820.dp)
         .fillMaxSize()
         .padding(horizontal = 20.dp),
-      contentPadding = PaddingValues(top = 84.dp, bottom = 110.dp),
+      contentPadding = PaddingValues(top = 8.dp, bottom = 110.dp),
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       item(key = "doc_header") {

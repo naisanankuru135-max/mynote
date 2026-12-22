@@ -390,6 +390,7 @@ private fun SingleEditorPane(
     factory = EditorViewModel.Factory(app, repository, notebookId, initialPageIndex, isSystemDark),
   )
 
+  var documentHeaderHeight by remember(notebookId){mutableStateOf(0)}
   var documentInk by androidx.compose.runtime.saveable.rememberSaveable(notebookId){mutableStateOf(false)}
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   TrackPanes(panes,notebookId,viewModel)
@@ -1550,6 +1551,7 @@ private fun SingleEditorPane(
         },
     ) {
       if (writingDocument) {
+        Box(Modifier.fillMaxSize().padding(top=if(uiState.isReadingMode||uiState.isFocusMode)0.dp else with(LocalDensity.current){documentHeaderHeight.toDp()})) {
         FlowEditor(uiState.documentBlocks,viewModel,meta.title,{documentInk=true;viewModel.modeTool(EditorTool.PEN)},
           {showExportSheet=true},{officeTarget=it},{mdExportLauncher.launch("${meta.title}.md")}) { legacyModifier ->
         DocumentEditorView(
@@ -1561,6 +1563,7 @@ private fun SingleEditorPane(
           onImportMarkdown = { mdImportLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*")) },
           modifier = legacyModifier,
         )
+        }
         }
       }
       // Keep canvas, reading aids and controls in separate Compose restart scopes.
@@ -2562,6 +2565,7 @@ private fun SingleEditorPane(
         visible = !uiState.isReadingMode && !uiState.isFocusMode,
         modifier = Modifier
           .align(Alignment.TopCenter)
+          .onSizeChanged { if(writingDocument)documentHeaderHeight=it.height }
           .statusBarsPadding()
           .padding(horizontal = 12.dp, vertical = 8.dp),
       ) {

@@ -157,10 +157,10 @@ class NativeEditorStartupTest {
     rule.onNodeWithTag("flowBody").performTextReplacement("日本語の貼り付け\n次の段落")
     rule.waitForIdle()
     rule.onNodeWithTag("flowBody").assertTextContains("次の段落",substring=true)
-    rule.onNodeWithTag("flowUndo").performScrollTo().assertIsEnabled().performClick()
+    rule.onNodeWithTag("flowUndo").performScrollTo().assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
     rule.waitForIdle()
     rule.onNodeWithTag("flowBody").assertTextEquals("元の段落")
-    rule.onNodeWithTag("flowRedo").performScrollTo().assertIsEnabled().performClick()
+    rule.onNodeWithTag("flowRedo").performScrollTo().assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
     rule.waitForIdle()
     rule.onNodeWithTag("flowBody").assertTextContains("日本語の貼り付け",substring=true)
     rule.onNodeWithTag("flowInk").performScrollTo().performClick()
