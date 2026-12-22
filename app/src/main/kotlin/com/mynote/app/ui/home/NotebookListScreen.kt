@@ -1,6 +1,7 @@
 package com.mynote.app.ui.home
 import com.mynote.app.data.effectiveFingerMode
 
+import com.mynote.app.data.canPreview
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -126,6 +127,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -326,7 +328,7 @@ fun NotebookListScreen(
     pendingCameraUri = null
     if (ok && uri != null) {
       previewImport(uri, ImportKind.PHOTO)
-    }
+    } else if(uri!=null) discardCapture(context,uri)
   }
 
   var replaceIndex by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Int?>(null) }
@@ -512,6 +514,8 @@ fun NotebookListScreen(
     if (uiState.selectedNotebookIds.isEmpty()) 0 else
       uiState.selectedNotebookIds.size - uiState.notebooks.count { it.id in uiState.selectedNotebookIds }
   }
+  var showPlan by remember{mutableStateOf(false)}
+  if(showPlan) BatchPlan(repository,uiState){showPlan=false}
   fun reviewOrRun(action: () -> Unit) {
     if (hiddenCount > 0) reviewSelection = action else action()
   }
@@ -952,6 +956,7 @@ fun NotebookListScreen(
               style = MaterialTheme.typography.titleSmall,
               fontWeight = FontWeight.Bold,
             )
+            TextButton({reviewOrRun{showPlan=true}},enabled=uiState.selectedNotebookIds.isNotEmpty()){Text("整理・連番・タグ統合")}
             Button(
               enabled = uiState.selectedNotebookIds.isNotEmpty(),
               onClick = { reviewOrRun { showBatchMoveDialog = true } },
@@ -1075,19 +1080,23 @@ fun NotebookListScreen(
     (listOf("マイノート") + buildFolderBreadcrumb(uiState.selectedFolderId, uiState.folders).map { it.name }).joinToString(" › ")
   }
   reviewUri?.let { uri ->
-    ImportReview(uri, importKind, destination, { reviewUri = null }, {
-      reviewUri = null
+    fun discard(){ if(importKind==ImportKind.PHOTO) discardCapture(context,uri);reviewUri=null }
+    ImportReview(uri, importKind, destination, ::discard, {
+      discard()
       if (importKind == ImportKind.PHOTO) launchCameraCapture() else launchDocumentScanner()
-    }, rescan = { launchDocumentScanner(it) }, scanner = { reviewUri = null; launchDocumentScanner() }, busy = replacing, notice = if (importKind == ImportKind.SCAN) scanNotice else null) { highContrast ->
+    }, rescan = { launchDocumentScanner(it) }, scanner = { discard(); launchDocumentScanner() }, busy = replacing, notice = if (importKind == ImportKind.SCAN) scanNotice else null) { highContrast, prepared, angle, margin, firstSection ->
       reviewUri = null
       when (importKind) {
-        ImportKind.PDF, ImportKind.SCAN -> viewModel.importPdf(context, uri, onOpenNotebook)
-        ImportKind.PHOTO -> viewModel.importImageAsNotebook(context, uri, onOpenNotebook, highContrast)
-        ImportKind.OFFICE -> viewModel.importOfficeOrEpub(context, uri, onOpenNotebook)
+        ImportKind.PDF, ImportKind.SCAN -> viewModel.importPdf(context, prepared, onOpenNotebook)
+        ImportKind.PHOTO -> viewModel.importImageAsNotebook(context, uri, onOpenNotebook, highContrast,angle,margin)
+        ImportKind.OFFICE -> viewModel.importOfficeOrEpub(context, uri, onOpenNotebook,firstSection)
         ImportKind.MARKDOWN -> viewModel.importMarkdownAsNotebook(context, uri, onOpenNotebook)
       }
     }
   }
+  if(viewModel.preparingOffice.value) AlertDialog(onDismissRequest={},title={Text("本文を取り込み中")},
+    text={Text("読み込みが終わるとノートを開きます。元ファイルは変更しません。")},
+    confirmButton={TextButton(viewModel::cancelOffice){Text("中止")}})
   val reports = viewModel.importReport.value
   if (reports.isNotEmpty()) {
     val failures = reports.filterNot { it.third }
@@ -1149,7 +1158,12 @@ fun NotebookListScreen(
   }
 
   if (showSmartAccessSheet) {
+    val visible=remember(uiState.allActiveNotebooks,uiState.folders){
+      val tree=uiState.folders.associateBy{it.id}
+      uiState.allActiveNotebooks.filter{it.canPreview(tree)}.mapTo(hashSetOf()){it.id}
+    }
     SmartAccessSheet(
+      allowed = visible,
       bundle = uiState.smartAccessBundle,
       onJumpToPage = { nbId, pageIdx -> onOpenNotebookAtPage(nbId, pageIdx) },
       onDismiss = { showSmartAccessSheet = false },
@@ -1403,12 +1417,35 @@ fun NotebookListScreen(
     )
   }
 
+  val recentFolder=viewModel.newFolder.value
+  var adjustFolder by remember {mutableStateOf<NotebookFolder?>(null)}
+  LaunchedEffect(recentFolder){
+    val folder=recentFolder?:return@LaunchedEffect
+    if(snackbarHostState.showSnackbar("「${folder.name}」を作成しました","移動・取消",duration=androidx.compose.material3.SnackbarDuration.Long)==androidx.compose.material3.SnackbarResult.ActionPerformed)
+      adjustFolder=folder
+    viewModel.newFolder.value=null
+  }
+  adjustFolder?.let{current->
+    AlertDialog({adjustFolder=null},title={Text("「${current.name}」の移動先")},text={
+      Column(Modifier.verticalScroll(rememberScrollState())){
+        for(id in listOf(null)+uiState.folders.map{it.id}){
+          val path=buildFolderBreadcrumb(id,uiState.folders)
+          if(path.any{it.isLocked||it.id==current.id})continue
+          TextButton({adjustFolder=null;viewModel.reviseNewFolder(current,id,false)},enabled=id!=current.parentId){
+            Text((listOf("マイノート")+path.map{it.name}).joinToString(" › "))
+          }
+        }
+      }
+    },confirmButton={TextButton({adjustFolder=null}){Text("閉じる")}},
+      dismissButton={TextButton({adjustFolder=null;viewModel.reviseNewFolder(current,null,true)}){Text("空のフォルダ作成を取り消す")}})
+  }
   if (showCreateFolderDialog) {
     var parent by remember { mutableStateOf(uiState.selectedFolderId) }
     FolderFormDialog(
       parentChoices = listOf(null to "マイノート") + uiState.folders.map { f ->
         f.id to buildFolderBreadcrumb(f.id,uiState.folders).joinToString(" › ") { it.name }
       }, chooseParent = { parent = it },
+      siblings=uiState.folders.filter{it.parentId==parent}.map{it.name},
       title = "新規フォルダ作成",
       parentPath = (listOf("マイノート") + buildFolderBreadcrumb(parent,uiState.folders).map { it.name }).joinToString(" › "),
       initialName = "",
@@ -2532,9 +2569,11 @@ private fun DriveStyleNotebookListRow(
   val dateLabel = remember(meta.updatedAtMs) {
     SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()).format(Date(meta.updatedAtMs))
   }
-  var loadingCover by remember(meta.id, meta.updatedAtMs, showCover, meta.isLocked) { mutableStateOf(true) }
+  var coverAttempt by remember(meta.id){mutableIntStateOf(0)}
+  var loadingCover by remember(meta.id,meta.updatedAtMs,showCover,meta.isLocked,coverAttempt) { mutableStateOf(true) }
   val coverBmp by produceState<ImageBitmap?>(
-    initialValue = coverImageFile?.let { f -> UiBitmapCache.getCached("file:${f.absolutePath}:${f.lastModified()}:320") },
+    initialValue = null,
+    coverAttempt,
     coverImageFile?.absolutePath,
     coverImageFile?.lastModified(),
     showCover,
@@ -2597,7 +2636,9 @@ private fun DriveStyleNotebookListRow(
       ) {
         val currentCoverBmp = if (meta.isLocked || !showCover) null else coverBmp
         if (meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) {
-          PageCover(currentCoverBmp, Modifier.fillMaxSize(), !showCover || meta.isLocked, loadingCover)
+          if(showCover&&!meta.isLocked&&!loadingCover&&currentCoverBmp==null) {
+            TextButton({coverAttempt++},Modifier.fillMaxSize()){Text("再読込")}
+          } else PageCover(currentCoverBmp,Modifier.fillMaxSize(),!showCover||meta.isLocked,loadingCover)
         } else if (currentCoverBmp != null) {
           Image(
             bitmap = currentCoverBmp,
@@ -2735,9 +2776,11 @@ private fun NotebookCard(
   val dateLabel = remember(meta.updatedAtMs) {
     SimpleDateFormat("MM/dd HH:mm", Locale.getDefault()).format(Date(meta.updatedAtMs))
   }
-  var loadingCover by remember(meta.id, meta.updatedAtMs, showCover, meta.isLocked) { mutableStateOf(true) }
+  var coverAttempt by remember(meta.id){mutableIntStateOf(0)}
+  var loadingCover by remember(meta.id,meta.updatedAtMs,showCover,meta.isLocked,coverAttempt) { mutableStateOf(true) }
   val coverBmp by produceState<ImageBitmap?>(
-    initialValue = coverImageFile?.let { f -> UiBitmapCache.getCached("file:${f.absolutePath}:${f.lastModified()}:320") },
+    initialValue = null,
+    coverAttempt,
     coverImageFile?.absolutePath,
     coverImageFile?.lastModified(),
     showCover,
@@ -2786,7 +2829,9 @@ private fun NotebookCard(
       ) {
         val currentCoverBmp = if (meta.isLocked || !showCover) null else coverBmp
         if (meta.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) {
-          PageCover(currentCoverBmp, Modifier.fillMaxSize(), !showCover || meta.isLocked, loadingCover)
+          if(showCover&&!meta.isLocked&&!loadingCover&&currentCoverBmp==null) {
+            TextButton({coverAttempt++},Modifier.fillMaxSize()){Text("再読込")}
+          } else PageCover(currentCoverBmp,Modifier.fillMaxSize(),!showCover||meta.isLocked,loadingCover)
         } else if (currentCoverBmp != null) {
           Image(
             bitmap = currentCoverBmp,
@@ -2920,6 +2965,7 @@ private fun NotebookCard(
 
 @Composable
 private fun FolderFormDialog(
+  siblings:List<String> = emptyList(),
   title: String,
   parentPath: String? = null,
   parentChoices: List<Pair<String?,String>> = emptyList(),
@@ -2994,7 +3040,8 @@ private fun FolderFormDialog(
       }
     },
     confirmButton = {
-      TextButton(onClick = { onConfirm(name, color, emoji) }) { Text("保存") }
+      val duplicate=siblings.any{canonicalTag(it)==canonicalTag(name)}
+      TextButton(onClick = { onConfirm(name, color, emoji) },enabled=!duplicate&&name.isNotBlank()) { Text(if(duplicate)"同じ場所に同名のフォルダがあります" else "保存") }
     },
     dismissButton = {
       TextButton(onClick = onDismiss) { Text("キャンセル") }

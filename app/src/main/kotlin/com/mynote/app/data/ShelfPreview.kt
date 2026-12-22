@@ -26,7 +26,7 @@ internal class ShelfPreview(private val repository: NotebookRepository) {
 
   suspend fun load(meta: NotebookMeta): Bitmap? {
     if (meta.isLocked || meta.deletedAtMs != null || meta.coverStyle != CoverStyle.FIRST_PAGE_THUMBNAIL) return null
-    val key = "${meta.id}:${meta.updatedAtMs}:${meta.pageIds.firstOrNull()}"
+    val key = "${meta.id}:${meta.updatedAtMs}:${meta.previewPageId ?: meta.pageIds.firstOrNull()}"
     cache.get(key)?.let { return it }
     delay(180) // avoid even opening files when a card scrolls past
     WritingLoad.awaitIdle()
@@ -56,11 +56,12 @@ internal class ShelfPreview(private val repository: NotebookRepository) {
   }
 
   // Stop as soon as the first page is complete, including for books with thousands of pages.
-  private fun firstPage(input: JsonReader): PageMeta? = with(input) {
+  private fun firstPage(input: JsonReader, index:Int): PageMeta? = with(input) {
     beginObject()
     while (hasNext()) {
       if (nextName() != "pages") { skipValue(); continue }
       beginArray()
+      repeat(index){if(hasNext()) skipValue() else return null}
       if (!hasNext()) return null
       var page = PageMeta(layers = emptyList())
       val layers = mutableListOf<LayerMeta>()
@@ -142,9 +143,9 @@ internal class ShelfPreview(private val repository: NotebookRepository) {
     if (manifest.length() !in 1L..(16L shl 20)) return null
     val page = previewReader(manifest).use {
       if (meta.mode == NotebookMode.DOCUMENT) return document(it, meta)
-      firstPage(it)
+      firstPage(it,meta.pageIds.indexOf(meta.previewPageId).coerceAtLeast(0))
     } ?: return null
-    if (page.id != meta.pageIds.firstOrNull() || !safeName(page.id)) return null
+    if (page.id != (meta.previewPageId?.takeIf{it in meta.pageIds} ?: meta.pageIds.firstOrNull()) || !safeName(page.id)) return null
     val folder = File(dir, "pages/${page.id}")
     val objectsFile = File(folder, "objects.json")
     if (objectsFile.length() > 256 * 1024) return null

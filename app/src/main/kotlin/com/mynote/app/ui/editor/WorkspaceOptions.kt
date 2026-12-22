@@ -1,5 +1,6 @@
 package com.mynote.app.ui.editor
 
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.*
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.input.pointer.pointerInput
@@ -47,7 +48,11 @@ internal fun ArrangeTools(tools: List<Triple<EditorTool, ImageVector, String>>, 
   val ordered = tools.sortedBy { pinned.indexOf(it.first.name).let { i -> if (i < 0) Int.MAX_VALUE else i } }
   AlertDialog(onDismissRequest = close, title = { Text("道具の表示・並べ替え") }, text = {
     Column(Modifier.verticalScroll(rememberScrollState())) {
-      Text("バーの配置", style = MaterialTheme.typography.titleMedium)
+      Text("バーの配置 · 実寸見本", style = MaterialTheme.typography.titleMedium)
+      BoxWithConstraints(Modifier.fillMaxWidth()) {
+        EditorToolBar(EditorTool.PEN,true,false,false, simple=true, groupOrder=groups, favorites=pinned,
+          pens=penRail(com.mynote.app.data.defaultPenBox(),emptyList()), availableWidth=maxWidth.value.toInt(), onSelectTool={})
+      }
       Row(Modifier.horizontalScroll(rememberScrollState())) {
         groups.forEach { id -> Box(Modifier.sizeIn(minWidth=48.dp,minHeight=48.dp),contentAlignment=Alignment.Center) {
           Text(toolGroups.getValue(id),style=MaterialTheme.typography.labelSmall)

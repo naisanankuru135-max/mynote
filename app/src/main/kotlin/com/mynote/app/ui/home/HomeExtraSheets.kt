@@ -840,123 +840,13 @@ fun FsrsReviewDialog(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SmartAccessSheet(
+  allowed:Set<String>,
   bundle: SmartAccessBundle?,
   onJumpToPage: (notebookId: String, pageIndex: Int) -> Unit,
   onDismiss: () -> Unit,
 ) {
-  var selectedTab by remember { mutableIntStateOf(0) }
-  val tabs = listOf("未完了", "画像", "録音", "しおり")
-
-  ModalBottomSheet(onDismissRequest = onDismiss) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 20.dp, vertical = 8.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      Text("スマート集約　全ノートから探す", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-      Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.horizontalScroll(rememberScrollState()),
-      ) {
-        tabs.forEachIndexed { idx, label ->
-          val count = when (idx) {
-            0 -> bundle?.todos?.size ?: 0
-            1 -> bundle?.photos?.size ?: 0
-            2 -> bundle?.audios?.size ?: 0
-            else -> bundle?.bookmarks?.size ?: 0
-          }
-          FilterChip(
-            selected = selectedTab == idx,
-            onClick = { selectedTab = idx },
-            label = { Text("$label ($count)") },
-          )
-        }
-      }
-
-      Column(
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier
-          .fillMaxWidth()
-          .heightIn(min = 140.dp, max = 380.dp)
-          .verticalScroll(rememberScrollState()),
-      ) {
-        if (bundle == null) {
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-            Text("ノートを検索・集約しています...")
-          }
-        } else {
-          when (selectedTab) {
-            0 -> {
-              if (bundle.todos.isEmpty()) Text("未完了のTo-Doはありません。")
-              bundle.todos.forEach { todo ->
-                Surface(
-                  onClick = { onDismiss(); onJumpToPage(todo.notebookId, todo.pageIndex) },
-                  shape = RoundedCornerShape(10.dp),
-                  color = MaterialTheme.colorScheme.surfaceVariant,
-                  modifier = Modifier.fillMaxWidth(),
-                ) {
-                  Column(modifier = Modifier.padding(10.dp)) {
-                    Text("☐ ${todo.text}", fontWeight = FontWeight.SemiBold)
-                    Text("${todo.notebookTitle} · P.${todo.pageIndex + 1}", style = MaterialTheme.typography.labelSmall)
-                  }
-                }
-              }
-            }
-            1 -> {
-              if (bundle.photos.isEmpty()) Text("貼付された写真・図表はまだありません。")
-              bundle.photos.forEach { photo ->
-                Surface(
-                  onClick = { onDismiss(); onJumpToPage(photo.notebookId, photo.pageIndex) },
-                  shape = RoundedCornerShape(10.dp),
-                  color = MaterialTheme.colorScheme.surfaceVariant,
-                  modifier = Modifier.fillMaxWidth(),
-                ) {
-                  Column(modifier = Modifier.padding(10.dp)) {
-                    Text("🖼 ${photo.fileName}", fontWeight = FontWeight.SemiBold)
-                    Text("${photo.notebookTitle} · P.${photo.pageIndex + 1}", style = MaterialTheme.typography.labelSmall)
-                  }
-                }
-              }
-            }
-            2 -> {
-              if (bundle.audios.isEmpty()) Text("録音された音声はまだありません。")
-              bundle.audios.forEach { audio ->
-                Surface(
-                  onClick = { onDismiss(); onJumpToPage(audio.notebookId, audio.clip.pageIndex) },
-                  shape = RoundedCornerShape(10.dp),
-                  color = MaterialTheme.colorScheme.surfaceVariant,
-                  modifier = Modifier.fillMaxWidth(),
-                ) {
-                  Column(modifier = Modifier.padding(10.dp)) {
-                    Text("🎙 ${audio.clip.title}", fontWeight = FontWeight.SemiBold)
-                    Text("${audio.notebookTitle} · P.${audio.clip.pageIndex + 1}", style = MaterialTheme.typography.labelSmall)
-                  }
-                }
-              }
-            }
-            else -> {
-              if (bundle.bookmarks.isEmpty()) Text("ブックマーク・抜粋リンクはまだありません。")
-              bundle.bookmarks.forEach { bm ->
-                Surface(
-                  onClick = { onDismiss(); onJumpToPage(bm.notebookId, bm.bookmark.pageIndex) },
-                  shape = RoundedCornerShape(10.dp),
-                  color = MaterialTheme.colorScheme.surfaceVariant,
-                  modifier = Modifier.fillMaxWidth(),
-                ) {
-                  Column(modifier = Modifier.padding(10.dp)) {
-                    Text("🔖 ${bm.bookmark.label}", fontWeight = FontWeight.SemiBold)
-                    Text("${bm.notebookTitle} · P.${bm.bookmark.pageIndex + 1}", style = MaterialTheme.typography.labelSmall)
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-      Spacer(Modifier.height(12.dp))
-    }
+  ModalBottomSheet(onDismissRequest=onDismiss){
+    com.mynote.app.ui.editor.QuickAccessPanel(bundle,false,{},onJumpToPage,onDismiss,allowed)
   }
 }
 

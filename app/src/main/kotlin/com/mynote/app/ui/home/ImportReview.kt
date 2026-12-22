@@ -2,6 +2,7 @@ package com.mynote.app.ui.home
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 
 import android.content.Context
+import androidx.compose.ui.draw.rotate
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
@@ -25,7 +26,7 @@ internal enum class ImportKind(val title: String) {
   OFFICE("変換後のレイアウト"), MARKDOWN("文書を確認")
 }
 
-private data class Sample(val image: Bitmap? = null, val detail: String = "", val failed: Boolean = false, val pages: Int = 1)
+private data class Sample(val image: Bitmap? = null, val detail: String = "", val failed: Boolean = false, val pages: Int = 1,val sections:Int=1)
 
 private fun firstPage(descriptor: ParcelFileDescriptor, index: Int = 0): Sample = PdfRenderer(descriptor).use { pdf ->
   pdf.openPage(index).use { page ->
@@ -92,7 +93,7 @@ private suspend fun sample(context: Context, uri: Uri, kind: ImportKind, index: 
         require(sections.isNotEmpty())
         OfficeAndEpubConverter.convertSectionsToPdf(sections = sections, outPdfFile = file, landscapeSlides = ext == "pptx")
         val preview = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use(::firstPage)
-        return if (skipped == 0) preview else preview.copy(detail =
+        return preview.copy(sections=sections.size,detail = if(skipped==0) preview.detail else
           "このファイルの図・メディア等 $skipped 件は変換されません。図が必要な場合は元のアプリでPDFにして取り込んでください。")
       } finally { file.delete() }
     }
@@ -101,26 +102,52 @@ private suspend fun sample(context: Context, uri: Uri, kind: ImportKind, index: 
 }
 
 @Composable
-internal fun ImportReview(uri: Uri, kind: ImportKind, folder: String, dismiss: () -> Unit, repeat: () -> Unit, rescan: (Int) -> Unit = {}, scanner: (() -> Unit)? = null, busy: Boolean = false, notice: String? = null, accept: (Boolean) -> Unit) {
+internal fun ImportReview(uri: Uri, kind: ImportKind, folder: String, dismiss: () -> Unit, repeat: () -> Unit, rescan: (Int) -> Unit = {}, scanner: (() -> Unit)? = null, busy: Boolean = false, notice: String? = null, accept: (Boolean,Uri,Int,Float,Int) -> Unit) {
   val ctx = LocalContext.current
   var index by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+  var order by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(intArrayOf()) }
+  var turns by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(intArrayOf(0)) }
+  var first by remember(uri){mutableStateOf("1")}
+  var margin by remember { mutableFloatStateOf(24f) }
+  val source=order.getOrNull(index)?:index
+  val natural by produceState(0,uri){
+    if(kind==ImportKind.PHOTO)value=withContext(Dispatchers.IO){photoAngle(ctx,uri)}
+  }
+  val angle=((turns.getOrNull(source)?:0)+natural)%360
+  var preparing by remember {mutableStateOf(false)}
+  var failure by remember {mutableStateOf(false)}
+  val scope=rememberCoroutineScope()
   var highContrast by remember(uri) { mutableStateOf(false) }
   var allAgain by remember { mutableStateOf(false) }
   if (allAgain) AlertDialog(onDismissRequest = { allAgain = false },title = { Text("すべてのページを撮り直しますか？") },
     confirmButton = { TextButton({ allAgain = false; repeat() }) { Text("全ページを撮り直す") } },
     dismissButton = { TextButton({ allAgain = false }) { Text("戻る") } })
   var attempt by remember { mutableIntStateOf(0) }
-  val result by produceState<Sample?>(null, uri, kind, attempt, index) {
+  val result by produceState<Sample?>(null, uri, kind, attempt, source) {
     value = null
-    value = try { withContext(Dispatchers.IO) { sample(ctx, uri, kind, index) } }
+    value = try { withContext(Dispatchers.IO) { sample(ctx, uri, kind, source) } }
       catch (c: CancellationException) { throw c }
       catch (_: Exception) { Sample(failed = true) }
       catch (_: OutOfMemoryError) { Sample(detail = "メモリ不足です。ほかのアプリを閉じてから再読み込みしてください。", failed = true) }
   }
+  LaunchedEffect(result) {
+    val count=result?.pages?:0
+    if(kind==ImportKind.SCAN && count>0 && order.size!=count){
+      order=IntArray(count){it}; turns=IntArray(count); index=index.coerceAtMost(count-1)
+    }
+  }
+  if(preparing) {
+    AlertDialog(onDismissRequest={},title={Text("スキャンを準備中")},confirmButton={TextButton(dismiss){Text("中止")}})
+    return
+  }
   AlertDialog(onDismissRequest = { if (!busy) dismiss() }, title = { Text(kind.title) }, text = {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
       Text("新しいノートの保存先　$folder")
-      if (kind == ImportKind.OFFICE) Text("本文をPDFに変換します。元のレイアウトや図は変わる場合があります。")
+      if (kind == ImportKind.OFFICE) Text("本文をPDFに変換します。元のレイアウトや図は変わる場合があります。展開上限は全体256 MiB、本文合計24 MiB、各ファイル8 MiBです。")
+      if(kind==ImportKind.OFFICE && (result?.sections?:1)>1) {
+        OutlinedTextField(first,{first=it.filter(Char::isDigit).take(5)},label={Text("取り込み開始位置 · 全${result?.sections}章・スライド")},singleLine=true)
+        Text("中断した場合は続きの番号を指定できます。見本は先頭のページです。")
+      }
       if (kind == ImportKind.MARKDOWN) Text("変換後の先頭5ブロックまでを表示します")
       if (result == null) LinearProgressIndicator(Modifier.fillMaxWidth())
       if (kind == ImportKind.PHOTO && result?.image != null) {
@@ -133,14 +160,14 @@ internal fun ImportReview(uri: Uri, kind: ImportKind, folder: String, dismiss: (
                   label = { Text(if (contrast) "書類・白黒" else "元の写真") })
                 val matrix = androidx.compose.ui.graphics.ColorMatrix(paperContrast())
                 Image(photo.asImageBitmap(), if (contrast) "書類・白黒の仕上がり" else "元の写真",
-                  Modifier.fillMaxWidth().height(150.dp),colorFilter=if (contrast) androidx.compose.ui.graphics.ColorFilter.colorMatrix(matrix) else null)
+                  Modifier.fillMaxWidth().height(150.dp).rotate(angle.toFloat()),colorFilter=if (contrast) androidx.compose.ui.graphics.ColorFilter.colorMatrix(matrix) else null)
               }
             }
           }
           Text(if (highContrast) "この写真を白黒に補正して保存します（長辺最大2560px）。" else "元の写真をそのまま保存します。")
           if (scanner != null) TextButton(scanner) { Text("書類スキャンで撮り直す") }
         }
-      } else result?.image?.let { Image(it.asImageBitmap(), "${uri.lastPathSegment?.substringAfterLast('/').orEmpty()}　${index+1}ページ目", Modifier.fillMaxWidth().height(205.dp)) }
+      } else result?.image?.let { Image(it.asImageBitmap(), "${uri.lastPathSegment?.substringAfterLast('/').orEmpty()}　${index+1}ページ目", Modifier.fillMaxWidth().height(205.dp).rotate(angle.toFloat())) }
       if (result?.failed == true) {
         Text(result?.detail?.takeIf { it.isNotBlank() } ?: "見本を読み込めません。別ファイルを選ぶか見本なしで取り込めます。")
         TextButton({ attempt++ }) { Text("再読み込み") }
@@ -150,15 +177,38 @@ internal fun ImportReview(uri: Uri, kind: ImportKind, folder: String, dismiss: (
       if (kind == ImportKind.SCAN && !busy && result != null) {
         Row {
           TextButton({ index-- }, enabled = index > 0) { Text("前へ") }
-          TextButton({ rescan(index) }) { Text("${index+1}枚目だけ撮り直す") }
+          TextButton({ rescan(source) }) { Text("${index+1}枚目だけ撮り直す") }
           TextButton({ index++ }, enabled = index + 1 < (result?.pages ?: 0)) { Text("次へ") }
         }
       }
       if (!busy && (kind == ImportKind.PHOTO || kind == ImportKind.SCAN)) {
+        if(failure) Text("並べ替えを保存できません。元の原稿は残っています。空き容量を確認してください")
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+          TextButton({turns=turns.copyOf().apply{this[source]=(this[source]+90)%360}},enabled=source in turns.indices){Text("右回転 · $angle°")}
+          if(kind==ImportKind.PHOTO) {
+            listOf(0f,24f,48f).forEach { v->FilterChip(margin==v,{margin=v},{Text(if(v==0f)"用紙に合わせる" else "余白 ${v.toInt()}")}) }
+          } else {
+            for(step in listOf(-1,1)) TextButton({
+              val to=index+step
+              order=order.copyOf().apply{this[index]=this[to];this[to]=source}
+              index=to
+            },enabled=index in order.indices && index+step in order.indices){Text(if(step<0)"前に移動" else "後ろに移動")}
+          }
+        }
         TextButton({ if (kind == ImportKind.PHOTO) repeat() else allAgain = true }) { Text(if (kind == ImportKind.PHOTO) "撮り直す" else "全ページを撮り直す") }
       }
     }
-  }, confirmButton = { Button({ accept(highContrast) }, enabled = result != null && !busy && (!highContrast || result?.image != null)) { Text("この場所に新規作成") } },
+  }, confirmButton = { Button({ if(kind!=ImportKind.SCAN || (turns.all{it==0} && order.indices.all{order[it]==it})) accept(highContrast,uri,angle,margin,first.toIntOrNull()?:1)
+    else if(!preparing) {
+      preparing=true
+      scope.launch {
+        try { accept(false,arrangeScan(ctx,uri,order,turns),0,margin,1) }
+        catch(c:CancellationException){throw c}
+        catch(_:Exception){failure=true}
+        catch(_:OutOfMemoryError){failure=true}
+        finally { preparing=false }
+      }
+    } }, enabled = (first.toIntOrNull()?:0) in 1..(result?.sections?:1) && result != null && !busy && (!highContrast || result?.image != null)) { Text("この場所に新規作成") } },
     dismissButton = { TextButton(dismiss, enabled = !busy) { Text("キャンセル") } })
 }
 
@@ -168,10 +218,10 @@ internal suspend fun replaceScan(context: Context, original: Uri, replacement: U
     val folder = File(context.cacheDir, "scan-review").apply { mkdirs() }
     val result = File.createTempFile("scan_", ".pdf", folder)
     val inputs = mutableListOf<File>()
-    fun copy(uri: Uri): File = File.createTempFile("part_", ".pdf", folder).also { file ->
+    suspend fun copy(uri: Uri): File = File.createTempFile("part_", ".pdf", folder).also { file ->
       inputs.add(file)
       checkNotNull(context.contentResolver.openInputStream(uri)).use { input ->
-        file.outputStream().use { input.copyTo(it) }
+        file.outputStream().use { input.transferLimited(it,256L*1024*1024) }
       }
     }
     try {
@@ -194,3 +244,43 @@ internal suspend fun replaceScan(context: Context, original: Uri, replacement: U
       throw failure
     } finally { inputs.forEach { it.delete() } }
   }
+
+internal suspend fun arrangeScan(context:Context,uri:Uri,order:IntArray,turns:IntArray):Uri=withContext(Dispatchers.IO){
+  val folder=File(context.cacheDir,"scan-review").apply{mkdirs()}
+  val input=File.createTempFile("part_",".pdf",folder)
+  val result=File.createTempFile("scan_",".pdf",folder)
+  try {
+    checkNotNull(context.contentResolver.openInputStream(uri)).use { stream ->
+      input.outputStream().use { stream.transferLimited(it,256L*1024*1024) }
+    }
+    PDDocument.load(input).use { src ->
+      require(order.sorted()==(0 until src.numberOfPages).toList() && order.isNotEmpty())
+      PDDocument().use { out ->
+        for(i in order){
+          ensureActive()
+          val p=src.getPage(i)
+          out.importPage(p).apply { resources=p.resources; rotation=(p.rotation+turns[i])%360 }
+        }
+        out.save(result)
+      }
+    }
+    ensureActive()
+    Uri.fromFile(result)
+  }catch(t:Throwable){result.delete();throw t}finally{input.delete()}
+}
+
+internal fun discardCapture(context:Context,uri:Uri) {
+  if(uri.authority==context.packageName+".fileprovider" && uri.lastPathSegment?.matches(Regex("cam_[0-9]+[.]jpg"))==true)
+    runCatching{context.contentResolver.delete(uri,null,null)}
+}
+internal fun photoAngle(context:Context,uri:Uri):Int=runCatching {
+  context.contentResolver.openInputStream(uri)?.use {
+    val exif=android.media.ExifInterface(it)
+    when(exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION,1)){
+      6->90
+      8->270
+      3->180
+      else->0
+    }
+  }
+}.getOrNull()?:0

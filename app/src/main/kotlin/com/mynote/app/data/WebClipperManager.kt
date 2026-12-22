@@ -73,7 +73,7 @@ object WebClipperManager {
       val html = try {
         val code = conn.responseCode
         require(code in 200..299) { "HTTP $code エラー" }
-        conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        conn.inputStream.use { it.limitedBytes(8*1024*1024).decodeToString() }
       } finally {
         conn.disconnect()
       }
@@ -81,7 +81,7 @@ object WebClipperManager {
       val sections = listOf(
         OfficeAndEpubConverter.ExtractedSection(
           heading = article.title,
-          bodyParagraphs = listOf("Source: ${article.url}", "") + article.paragraphs,
+          bodyParagraphs = listOf("Source: ${article.url}", "参照日 ${java.time.LocalDate.now()} ・ 本文のみ（画像とリンク先は未取得）", "") + article.paragraphs,
         ),
       )
       val pageCount = OfficeAndEpubConverter.convertSectionsToPdf(sections, outPdfFile, landscapeSlides = false)

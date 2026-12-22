@@ -29,6 +29,7 @@ import java.util.Date
 import java.util.Locale
 
 sealed interface IncomingAppAction {
+  data class Multiple(val files:List<Uri>):IncomingAppAction
   data class ImportPdf(val uri: Uri) : IncomingAppAction
   data class ImportImage(val uri: Uri) : IncomingAppAction
   data class CreateTextNote(val text: String) : IncomingAppAction
@@ -179,6 +180,13 @@ class MainActivity : FragmentActivity() {
             incomingActionFlow.value = IncomingAppAction.ImportImage(uri)
           }
         }
+      }
+      Intent.ACTION_SEND_MULTIPLE -> {
+        @Suppress("DEPRECATION")
+        val files=intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+        val clips=intent.clipData
+        val all=(files + List(clips?.itemCount ?: 0){clips?.getItemAt(it)?.uri}.filterNotNull()).distinct()
+        if(all.isNotEmpty())incomingActionFlow.value=IncomingAppAction.Multiple(all)
       }
       Intent.ACTION_SEND -> {
         val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

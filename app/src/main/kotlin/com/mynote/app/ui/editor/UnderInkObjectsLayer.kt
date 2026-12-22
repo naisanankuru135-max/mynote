@@ -242,7 +242,7 @@ fun UnderInkObjectsLayer(
     // 4. Text Boxes
     objects.textBoxes.forEach { tb ->
       TextBoxVisualItem(
-        item = tb,
+        item = if(TextNegative.current) tb.copy(textColorHex=tb.textColorHex xor 0x00ffffffL) else tb,
         fontFile = tb.customFontFileName?.let(resolveFontFile),
         camera = camera,
         density = density,
@@ -307,6 +307,8 @@ private fun ImageVisualItem(
   ) {
     Image(
       bitmap = bmp,
+      colorFilter=if(PhotoNegative.current)androidx.compose.ui.graphics.ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix(floatArrayOf(
+        -1f,0f,0f,0f,255f,0f,-1f,0f,0f,255f,0f,0f,-1f,0f,255f,0f,0f,0f,1f,0f))) else null,
       contentDescription = item.caption,
       contentScale = if (cropShape != null) ContentScale.Crop else ContentScale.Fit,
       alpha = item.opacity.coerceIn(0.1f, 1f),
@@ -739,3 +741,6 @@ internal fun DrawScope.drawShapeItem(
     }
   }
 }
+
+internal val PhotoNegative=androidx.compose.runtime.compositionLocalOf{false}
+internal val TextNegative=androidx.compose.runtime.compositionLocalOf{false}

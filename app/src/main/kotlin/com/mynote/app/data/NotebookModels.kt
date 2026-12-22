@@ -357,6 +357,7 @@ data class PageMeta(
   val removedFrom: Int? = null,
   val removedAt: Long? = null,
   val removedLinks: RemovedLinks? = null,
+  val memoFor: String? = null,
 ) {
   val effectiveWidthDp: Float
     get() = if ((rotationDegrees % 180) != 0) heightDp else widthDp
@@ -674,6 +675,8 @@ data class InternalLinkItem(
   val targetNotebookId: String? = null,
   val targetPageIndex: Int = 0,
   val targetPageId: String? = null,
+  val targetParagraphId: String? = null,
+  val quotationBounds: List<Float> = emptyList(),
   val targetTitle: String = "",
   val createdAtMs: Long = System.currentTimeMillis(),
 )
@@ -983,6 +986,7 @@ data class NotebookMeta(
   val lastPageLayout: PageLayoutMode = PageLayoutMode.VERTICAL_CONTINUOUS,
   val driveSyncedAtMs: Long = 0L,
   val nextPaper: PaperTemplate? = null,
+  val previewPageId: String? = null,
 )
 
 /**

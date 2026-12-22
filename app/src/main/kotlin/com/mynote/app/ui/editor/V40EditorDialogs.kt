@@ -267,6 +267,7 @@ fun CustomBrushStudioDialog(
       }
     },
     confirmButton = {
+      TextButton({onSaveAndSelectBrush(draft.copy(id=java.util.UUID.randomUUID().toString(),name=draft.name+" コピー"))}) {Text("複製して使う")}
       Button(onClick = { onSaveAndSelectBrush(draft) }) { Text("保存して適用") }
     },
     dismissButton = {

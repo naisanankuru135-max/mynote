@@ -73,10 +73,13 @@ fun MainNavigation(
   var pendingLockedOpen by remember { mutableStateOf<PendingLockedOpen?>(null) }
   var openFsrsFromWidget by remember { mutableStateOf(false) }
 
+  var multiple by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
+  if(multiple.isNotEmpty()) com.mynote.app.ui.home.ShareReview(multiple,repository){multiple=emptyList()}
   LaunchedEffect(incomingAction) {
     val action = incomingAction ?: return@LaunchedEffect
     try {
       when (action) {
+        is IncomingAppAction.Multiple -> multiple=action.files
         is IncomingAppAction.StartFsrsReview -> {
           openFsrsFromWidget = true
         }

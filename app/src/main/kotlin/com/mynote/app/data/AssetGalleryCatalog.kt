@@ -269,7 +269,7 @@ object AssetGalleryCatalog {
           return@withContext Result.failure(IllegalStateException("HTTP ${conn.responseCode}"))
         }
         conn.inputStream.buffered().use { inp ->
-          tmp.outputStream().use { out -> inp.copyTo(out) }
+          tmp.outputStream().use { out -> inp.transferLimited(out,32L*MIB) }
         }
         if (tmp.length() < 10_000L) {
           tmp.delete()
@@ -283,6 +283,7 @@ object AssetGalleryCatalog {
         Result.success(target)
       } catch (e: Exception) {
         tmp.delete()
+        if(e is kotlinx.coroutines.CancellationException)throw e
         Result.failure(e)
       } finally {
         conn?.disconnect()

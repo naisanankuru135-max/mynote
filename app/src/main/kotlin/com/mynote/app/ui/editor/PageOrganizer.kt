@@ -79,7 +79,16 @@ internal fun PageOverviewSheet(
     bookmarks.filter { it.pageIndex in pages.indices && it.targetNotebookId == null }.sortedBy { it.pageIndex }
   }
   val marks = remember(local) { local.mapTo(mutableSetOf()) { it.pageIndex } }
-  val visible = remember(mode, marks, pages.size) { pages.indices.filter { mode != 1 || it in marks } }
+  var filter by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf("")}
+  val visible = remember(mode,marks,pages,local,filter) {
+    val hits=local.filter{it.label.contains(filter,true)}.mapTo(hashSetOf()){it.pageIndex}
+    pages.indices.filter { i ->
+      val p=pages[i]
+      (mode!=1 || i in marks) && (filter.isBlank()||i in hits||filter.toIntOrNull()==i+1||
+        p.recognizedHandwritingText.contains(filter,true)||p.memoFor!=null&&"メモ".contains(filter)||
+        p.pdfPageIndex!=null&&"PDF".contains(filter,true)||p.customSectionTitles.any{it.contains(filter,true)})
+    }
+  }
   fun open(i: Int) { onSelectPage(i); onDismiss() }
   fun reset() { selecting = false; selected = emptySet(); input = "" }
   ActionDialog(onDismiss) {
@@ -110,6 +119,7 @@ internal fun PageOverviewSheet(
         TextButton(onClick = { onRestoreBatch(remaining); undoIds = emptySet() }) { Text("削除を元に戻す（残り${remaining.size}枚）") }
       }
       if (mode < 2) {
+        if(!selecting)OutlinedTextField(filter,{filter=it},singleLine=true,label={Text("ページ・目次・しおり・メモを検索")},modifier=Modifier.fillMaxWidth())
         val maxPage = pages.size - (selected.size - 1).coerceAtLeast(0)
         val dest = input.toIntOrNull()?.takeIf { it in 1..maxPage }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -129,7 +139,7 @@ internal fun PageOverviewSheet(
           }) { Text(if (selecting) "まとめて移動" else "開く") }
         }
         Text(when {
-          visible.isEmpty() -> "しおりはありません。"
+          visible.isEmpty() -> if(filter.isNotEmpty())"該当するページはありません" else "しおりはありません。"
           locating -> "挿入先のページをタップしてください。選択したページをその前に移動します。"
           selecting && dest != null && selected.isNotEmpty() -> "移動後は${dest}〜${dest + selected.size - 1}ページ"
           selecting -> "移動後の先頭番号を指定。削除のみ20枚まで、1ページ以上残します。"

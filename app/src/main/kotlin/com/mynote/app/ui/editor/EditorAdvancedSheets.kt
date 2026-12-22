@@ -1,4 +1,5 @@
 package com.mynote.app.ui.editor
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -143,13 +144,15 @@ fun InNoteSearchSheet(
   onJumpToPage: (Int) -> Unit,
   onDismiss: () -> Unit,
 ) {
+  var scope by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("すべて") }
+  val matches=remember(results,scope){results.filter{scope=="すべて"||it.sourceLabel==scope||scope=="置換可能"&&it.editable}}
   var query by remember { mutableStateOf("") }
   var replaceWith by remember { mutableStateOf("") }
   var ignoreCase by remember { mutableStateOf(true) }
   var replace by remember { mutableStateOf(false) }
   var confirm by remember { mutableStateOf(false) }
   var excluded by remember(query, ignoreCase) { mutableStateOf(emptySet<String>()) }
-  val eligible = remember(results, ignoreCase) { results.filter { it.editable && (ignoreCase || it.exactCase) } }
+  val eligible = remember(matches, ignoreCase) { matches.filter { it.editable && (ignoreCase || it.exactCase) } }
   val keys = remember(eligible) { eligible.mapNotNull { it.target }.toSet() }
   val selected = remember(keys, excluded) { keys - excluded }
   val replaceable = if (onReplaceTargets == null) eligible.size else selected.size
@@ -187,6 +190,11 @@ fun InNoteSearchSheet(
           Icon(Icons.Default.Close, "検索をクリア")
         } },
       )
+      Row(Modifier.horizontalScroll(rememberScrollState())) {
+        (listOf("すべて","置換可能")+results.map{it.sourceLabel}.distinct()).forEach{ label ->
+          FilterChip(scope==label,{scope=label},{Text(label)})
+        }
+      }
       if (replace) {
         OutlinedTextField(value = replaceWith, onValueChange = { replaceWith = it },
           label = { Text("置換後の文字（空欄なら削除）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -206,15 +214,15 @@ fun InNoteSearchSheet(
         query.isBlank() -> Text("手書き認識済みの文字や付箋、録音の文字起こしなどを探せます。")
         pending -> LinearProgressIndicator(Modifier.fillMaxWidth())
         failed -> TextButton(onClick = { onSearch(query) }) { Text("検索できませんでした。再試行") }
-        results.isEmpty() -> Text("一致する箇所がありません。短い言葉で検索してみてください。")
-        else -> Text("検索結果　${results.size}件" + if (replace) "　置換対象 $replaceable 件" else "", style = MaterialTheme.typography.labelLarge)
+        matches.isEmpty() -> Text("一致する箇所がありません。短い言葉で検索してみてください。")
+        else -> Text("検索結果　${matches.size}件" + if (replace) "　置換対象 $replaceable 件" else "", style = MaterialTheme.typography.labelLarge)
       }
       if (query.isNotBlank()) androidx.compose.foundation.lazy.LazyColumn(
         modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
-        items(results.size) { index ->
-          val hit = results[index]
+        items(matches.size) { index ->
+          val hit = matches[index]
           Surface(
             onClick = {
               onJumpToPage(hit.pageIndex)
@@ -488,6 +496,7 @@ fun ZoomWritingBoxOverlay(
   strokeRenderer: CanvasStrokeRenderer,
   onStrokesFinished: (List<Stroke>) -> Unit,
   onAdvanceRight: () -> Unit,
+  margin:Float=40f,changeMargin:()->Unit={},
   onCarriageReturn: () -> Unit,
   onMoveTarget: (Float, Float) -> Unit,
   onClose: () -> Unit,
@@ -533,6 +542,7 @@ fun ZoomWritingBoxOverlay(
           }
           TextButton(onClick = onAdvanceRight) { Text("送り") }
           TextButton(onClick = onCarriageReturn) { Text("改行") }
+          TextButton(changeMargin){Text("余白 ${margin.toInt()}")}
           IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Default.Close, contentDescription = "閉じる", modifier = Modifier.size(16.dp))
           }
@@ -604,13 +614,15 @@ fun ZoomWritingBoxOverlay(
 fun InAppGoogleSearchPanel(
   initialQuery: String,
   onInsertLinkBookmark: (title: String, url: String) -> Unit,
-  onInsertScreenClip: (Bitmap) -> Unit,
+  onQuote:(String)->Unit={},
+  onInsertScreenClip: (Bitmap,String) -> Unit,
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   var searchText by remember(initialQuery) { mutableStateOf(initialQuery) }
+  var savedScroll by androidx.compose.runtime.saveable.rememberSaveable(initialQuery){mutableIntStateOf(0)}
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
-  var currentUrl by remember { mutableStateOf("https://www.google.com/search?q=${URLEncoder.encode(initialQuery, "UTF-8")}") }
+  var currentUrl by androidx.compose.runtime.saveable.rememberSaveable(initialQuery) { mutableStateOf("https://www.google.com/search?q=${URLEncoder.encode(initialQuery, "UTF-8")}") }
   var currentTitle by remember { mutableStateOf(initialQuery.ifBlank { "Google検索" }) }
   var canBack by remember { mutableStateOf(false) }
   var canForward by remember { mutableStateOf(false) }
@@ -659,10 +671,17 @@ fun InAppGoogleSearchPanel(
         }, modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp))
       if (failed) TextButton(onClick = { webViewRef?.reload() }) { Text("読み込めませんでした。再読み込み") }
 
+      TextButton({
+        val url=currentUrl
+        val title=currentTitle
+        webViewRef?.evaluateJavascript("window.getSelection().toString()"){ raw ->
+          val quote=runCatching{org.json.JSONArray("["+raw+"]").optString(0)}.getOrNull().orEmpty()
+          if(quote.isNotBlank() && quote!="null")onQuote(quote.take(12000)+(if(quote.length>12000)"…（先頭12000文字）" else "")+"\n"+title+"\n"+url+"\n参照日 "+java.time.LocalDate.now())
+          else android.widget.Toast.makeText(context,"記事の文字を長押しして範囲を選んでください",0).show()
+        }
+      }){Text("選択文を出典付きで引用")}
       Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 10.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         FilledTonalButton(
@@ -683,7 +702,7 @@ fun InAppGoogleSearchPanel(
                 val bmp = createBitmap((wv.width * scale).toInt().coerceAtLeast(1), (wv.height * scale).toInt().coerceAtLeast(1))
                 try {
                   wv.draw(android.graphics.Canvas(bmp).apply { scale(scale, scale) })
-                  onInsertScreenClip(bmp)
+                  onInsertScreenClip(bmp,"表示範囲のみ · $currentTitle · $currentUrl · 参照日 ${java.time.LocalDate.now()}")
                 } finally { bmp.recycle() }
               } catch (_: OutOfMemoryError) {
                 android.widget.Toast.makeText(context, "空きメモリが不足しています。URLカードをお試しください", android.widget.Toast.LENGTH_LONG).show()
@@ -716,6 +735,9 @@ fun InAppGoogleSearchPanel(
             settings.loadWithOverviewMode = true
             settings.builtInZoomControls = true
             settings.displayZoomControls = false
+            val restoredScroll=savedScroll
+            var first=true
+            setOnScrollChangeListener { _,_,y,_,_->if(!first)savedScroll=y }
             webChromeClient = object : WebChromeClient() {
               override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 loadProgress = newProgress
@@ -736,7 +758,11 @@ fun InAppGoogleSearchPanel(
               override fun onPageFinished(view: WebView?, url: String?) {
                 canBack = view?.canGoBack() == true
                 canForward = view?.canGoForward() == true
-                if (!url.isNullOrBlank()) currentUrl = url
+                if(first) {
+                  first=false
+                  if(url==currentUrl && restoredScroll>0)view?.post{view.scrollTo(0,restoredScroll)}
+                }
+                if (!url.isNullOrBlank() && url.startsWith("https://")) currentUrl = url
                 view?.title?.takeIf { it.isNotBlank() }?.let { currentTitle = it }
               }
             }
@@ -745,6 +771,7 @@ fun InAppGoogleSearchPanel(
           }
         },
         onRelease = { wv ->
+          wv.setOnScrollChangeListener(null)
           wv.stopLoading()
           wv.loadUrl("about:blank")
           wv.clearHistory()
@@ -801,6 +828,9 @@ internal fun EditorMoreMenuSheet(
   onInsertImage: () -> Unit,
   onInsertScan: () -> Unit,
   onImportAudio: () -> Unit,
+  onPinMaterial:(Boolean)->Unit={},
+  onReuseMaterial:(Boolean)->Unit={},
+  onRepeatPlacement:(Boolean)->Unit={},
   onInsertStamp: (CustomStamp) -> Unit,
   onPasteClipboard: (ClipboardEntry) -> Unit,
   onApplyCustomTemplate: (CustomTemplateItem) -> Unit,
@@ -957,8 +987,9 @@ internal fun EditorMoreMenuSheet(
     var jumped by remember(section, needle) { mutableStateOf(false) }
     val matchHighlight = MaterialTheme.colorScheme.primaryContainer
     fun Modifier.anchor(terms: String): Modifier {
-      if (!matchesSetting(needle, section, terms)) return this
-      return this.onGloballyPositioned { coords ->
+      val tagged=testTag(settingId(terms))
+      if (!matchesSetting(needle, section, terms)) return tagged
+      return tagged.onGloballyPositioned { coords ->
         if (!jumped) {
           jumped = true
           sectionScroll.dispatchRawDelta(coords.positionInParent().y - sectionScroll.value)
@@ -1358,6 +1389,20 @@ internal fun EditorMoreMenuSheet(
           }
         }
         if (uiState.customStamps.isEmpty()) Text("選択した図形をスタンプに登録すると、ここから使えます。")
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+          TextButton({onDismiss();onRepeatPlacement(false)},enabled=uiState.pageObjects.images.isNotEmpty()){Text("直前の画像を複製")}
+          TextButton({onDismiss();onRepeatPlacement(true)},enabled=uiState.pageObjects.shapes.isNotEmpty()){Text("直前の図形を複製")}
+        }
+        for(shape in listOf(false,true)){
+          val label=if(shape)"図形" else "画像"
+          Row(Modifier.horizontalScroll(rememberScrollState())){
+            TextButton({onPinMaterial(shape)},enabled=if(shape)uiState.pageObjects.shapes.isNotEmpty() else uiState.pageObjects.images.isNotEmpty()){
+              Text("直前の${label}を固定")
+            }
+            TextButton({onDismiss();onReuseMaterial(shape)}){Text("固定した${label}を貼る")}
+          }
+        }
+        Text("文字履歴")
         if (uiState.clipboardHistory.isEmpty()) Text("コピーした内容はここから貼り付けられます。")
         if (uiState.clipboardHistory.isNotEmpty()) {
           HorizontalDivider()

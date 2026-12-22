@@ -357,7 +357,7 @@ fun VersionHistoryDialog(
  */
 @Composable
 fun AskNotesAndLatexDialog(
-  localSearch: suspend (String) -> List<NotebookMeta>,
+  localSearch: suspend (String,String) -> List<NotebookMeta>,
   initialLatex: String,
   isBusy: Boolean,
   citationResult: AskNotesCitationResult?,
@@ -383,12 +383,22 @@ fun AskNotesAndLatexDialog(
         }
         if (tab == 0) {
           OutlinedTextField(question,{ question = it },label = { Text("ノート名・タグ・本文で検索") })
+          var filter by remember{mutableStateOf("")}
+          var period by remember{mutableStateOf(0)}
+          var source by remember{mutableStateOf("すべて")}
+          OutlinedTextField(filter,{filter=it},singleLine=true,label={Text("科目・タグで絞り込む")})
+          Row(Modifier.horizontalScroll(rememberScrollState())){
+            listOf(0,7,30,90).forEach{d->FilterChip(period==d,{period=d},{Text(if(d==0)"全期間" else "$d 日")})}
+          }
+          Row(Modifier.horizontalScroll(rememberScrollState())){
+            listOf("すべて","タイトル","タグ","PDF","本文").forEach{f->FilterChip(source==f,{source=f},{Text(f)})}
+          }
           var retry by remember { mutableStateOf(0) }
-          if (question.isNotBlank()) androidx.compose.runtime.key(question,retry) {
+          if (question.isNotBlank()) androidx.compose.runtime.key(question,retry,source) {
             var failed by remember { mutableStateOf(false) }
             val found by androidx.compose.runtime.produceState<List<NotebookMeta>?>(null) {
               kotlinx.coroutines.delay(350)
-              try { value = localSearch(question) }
+              try { value = localSearch(question,source) }
               catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
               catch (_: Exception) { failed = true }
             }
@@ -397,9 +407,13 @@ fun AskNotesAndLatexDialog(
               found == null -> Text("検索中…")
               found.isNullOrEmpty() -> Text("一致するノートはありません")
               else -> androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 240.dp)) {
-                val hits = found.orEmpty()
+                val hits=found.orEmpty().filter{b->
+                  (b.title+" "+b.tags.joinToString()).contains(filter,true) &&
+                    (period==0 || b.updatedAtMs>=System.currentTimeMillis()-period*86400000L)
+                }
+                if(hits.isEmpty())item{Text("条件に合うノートはありません")}
                 items(hits.size) { i ->
-                  TextButton({ onJumpToCitation(hits[i].id,hits[i].lastViewedPageIndex.coerceAtLeast(0)) }) { Text(hits[i].title) }
+                  TextButton({ onJumpToCitation(hits[i].id,hits[i].lastViewedPageIndex.coerceAtLeast(0)) }) { Text(hits[i].title+" · "+(hits[i].lastViewedPageIndex+1)+"ページ") }
                 }
               }
             }
@@ -434,6 +448,11 @@ fun AskNotesAndLatexDialog(
           }
         }
         } else {
+        Row(Modifier.horizontalScroll(rememberScrollState())){
+          listOf("x^2+y^2=r^2","\\frac{a}{b}","\\sqrt{x}","\\int_0^1 x\\,dx").forEach{example->
+            TextButton({latexDraft+=example}){Text(example)}
+          }
+        }
         Text("抽出された LaTeX 数式コード", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         OutlinedTextField(
           value = latexDraft,

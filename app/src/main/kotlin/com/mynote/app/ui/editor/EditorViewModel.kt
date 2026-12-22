@@ -2,6 +2,8 @@ package com.mynote.app.ui.editor
 import com.mynote.app.data.withFingerMode
 import com.mynote.app.data.forExport
 
+import com.mynote.app.data.limitedBytes
+import com.mynote.app.data.transferLimited
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -233,6 +235,10 @@ data class EditorUiState(
   val eraserMode: EraserMode = EraserMode.PARTIAL_SEGMENT,
   val isZoomLocked: Boolean = false,
   val isCanvasLocked: Boolean = false,
+  val quotation:Pair<String,Rect>?=null,
+  val angleLocked:Boolean=false,
+  val rulerSnap:Boolean=true,
+  val marginForZoom:Float=40f,
   val isRulerVisible: Boolean = false,
   val rulerOriginXDp: Float = 0f,
   val rulerYDp: Float = 320f,
@@ -773,7 +779,35 @@ class EditorViewModel(
 
   private var previousTool = EditorTool.ERASER
 
+  private class SelectionSnapshot(state:EditorUiState) {
+    val currentPage=state.currentPage
+    val activeLayerId=state.activeLayerId
+    val layerStrokes=java.lang.ref.WeakReference(state.layerStrokes)
+    val pageObjects=java.lang.ref.WeakReference(state.pageObjects)
+    val lassoWorldPoints=state.lassoWorldPoints
+    val selectedStrokeIndices=state.selectedStrokeIndices
+    val selectedObjectIds=state.selectedObjectIds
+    val selectedStrokeBoundsWorld=state.selectedStrokeBoundsWorld
+  }
+  private var pausedSelection: SelectionSnapshot? = null
+  fun modeTool(tool: EditorTool) {
+    val state=_uiState.value
+    if(state.activeTool==EditorTool.LASSO) pausedSelection=SelectionSnapshot(state)
+    val snapshot=pausedSelection
+    selectTool(tool)
+    pausedSelection=snapshot
+  }
+
   fun selectTool(tool: EditorTool) {
+    val selection=pausedSelection
+    pausedSelection=null
+    if(tool==EditorTool.LASSO && selection!=null) _uiState.update { now ->
+      if(selection.currentPage==now.currentPage && selection.activeLayerId==now.activeLayerId &&
+        selection.layerStrokes.get()===now.layerStrokes && selection.pageObjects.get()===now.pageObjects)
+        now.copy(lassoWorldPoints=selection.lassoWorldPoints,selectedStrokeIndices=selection.selectedStrokeIndices,
+          selectedObjectIds=selection.selectedObjectIds,selectedStrokeBoundsWorld=selection.selectedStrokeBoundsWorld)
+      else now
+    }
     val prev = _uiState.value.activeTool
     if (tool != prev) previousTool = prev
     if (tool != EditorTool.LASSO) clearLassoSelection()
@@ -1179,7 +1213,11 @@ class EditorViewModel(
 
   fun moveRuler(deltaYDp: Float) = moveRuler(0f, deltaYDp)
 
+  fun setRulerLock() { _uiState.update{it.copy(angleLocked=!it.angleLocked)} }
+  fun setSnap() { _uiState.update{it.copy(rulerSnap=!it.rulerSnap)} }
+  fun nextZoomMargin() { _uiState.update{it.copy(marginForZoom=(it.marginForZoom+20f)%100f)} }
   fun rotateRuler(deltaDeg: Float) {
+    if(_uiState.value.angleLocked)return
     _uiState.update { st ->
       var next = (st.rulerAngleDeg + deltaDeg) % 180f
       if (next < 0f) next += 180f
@@ -1278,7 +1316,8 @@ class EditorViewModel(
       r.translate(r.width * 0.72f, 0f)
     } else {
       val ny = (r.top + r.height * 0.85f).coerceIn(0f, (page.totalHeightDp - r.height).coerceAtLeast(0f))
-      Rect(40f, ny, 40f + r.width, ny + r.height)
+      val margin=state.marginForZoom.coerceAtMost((page.totalWidthDp-r.width).coerceAtLeast(0f))
+      Rect(margin,ny,margin+r.width,ny+r.height)
     }
     _uiState.update { it.copy(zoomBoxWorldRect = next) }
   }
@@ -2186,7 +2225,7 @@ class EditorViewModel(
     val activeSlot = state.currentSlot
     val pageW = state.currentPage?.totalWidthDp ?: PageMeta.DEFAULT_PAGE_WIDTH_DP
     val timed = localizedStrokes.map { rawStroke ->
-      val rulerSnapped = if (state.isRulerVisible) {
+      val rulerSnapped = if (state.isRulerVisible && state.rulerSnap) {
         ShapeRecognizer.snapStrokeToRuler(
           stroke = rawStroke,
           originX = state.rulerOriginXDp + pageW * 0.5f,
@@ -3653,7 +3692,44 @@ class EditorViewModel(
   fun insertImageFromUri(context: Context, uri: Uri, centerWorld: Offset) =
     insertImages(context, listOf(uri), centerWorld, 1f)
 
-  fun insertImages(context: Context, images: List<Uri>, centerWorld: Offset, scale: Float, separate: Boolean = false) {
+  private val materialPrefs by lazy {getApplication<Application>().getSharedPreferences("pinned_material",0)}
+  fun pinMaterial(shape:Boolean){
+    val state=_uiState.value
+    val id=(if(shape)state.pageObjects.shapes.lastOrNull()?.id else state.pageObjects.images.lastOrNull()?.id)?:return
+    val page=state.currentPage?:return
+    materialPrefs.edit().putString("$notebookId:$shape",page.id+"|"+id).apply()
+    reportStatus("このノートに素材を固定しました。元の素材を削除すると固定も解除されます")
+  }
+  fun reuseMaterial(shape:Boolean){
+    val state=_uiState.value
+    val key=materialPrefs.getString("$notebookId:$shape",null)
+    val source=state.pages.firstOrNull{it.id==key?.substringBefore('|')}
+    if(key==null || source==null){reportStatus("最初にこのノートで素材を固定してください");return}
+    viewModelScope.launch {
+      try{
+        val obj=if(source==state.currentPage)state.pageObjects else state.stripPageObjects[source.id]?:repository.loadPageObjects(notebookId,source.id)
+        if(_uiState.value.currentPage?.id!=state.currentPage?.id)return@launch
+        placeCopy(shape,obj,key.substringAfter('|'))
+      }catch(c:kotlinx.coroutines.CancellationException){throw c}
+      catch(_:Exception){reportStatus("固定した素材を読み込めません")}
+    }
+  }
+  fun repeatPlacement(shape:Boolean) = placeCopy(shape,_uiState.value.pageObjects,null)
+  private fun placeCopy(shape:Boolean,source:PageObjects,ref:String?) {
+    val state=_uiState.value
+    val page=state.currentPage?:return
+    val o=state.pageObjects
+    val next=if(shape){
+      val a=source.shapes.lastOrNull{ref==null||ref==it.id}?:return reportStatus("元の図形が見つかりません")
+      o.copy(shapes=o.shapes+a.copy(id=UUID.randomUUID().toString(),groupId=null,fromShapeId=null,toShapeId=null,x1=a.x1+18,y1=a.y1+18,x2=a.x2+18,y2=a.y2+18))
+    } else {
+      val a=source.images.lastOrNull{ref==null||ref==it.id}?:return reportStatus("元の画像が見つかりません")
+      o.copy(images=o.images+a.copy(id=UUID.randomUUID().toString(),groupId=null,x=a.x+18,y=a.y+18))
+    }
+    updateAndPersistObjects(page.id,next)
+  }
+
+  internal fun insertImages(context: Context, images: List<Uri>, centerWorld: Offset, scale: Float, separate: Boolean = false, plan:PlacementPlan=PlacementPlan()) {
     val pageId = _uiState.value.currentPage?.id ?: return
     viewModelScope.launch {
       val imported = mutableListOf<ImageItem>()
@@ -3669,12 +3745,12 @@ class EditorViewModel(
       val ok = withContext(Dispatchers.IO) {
         try {
           if (isSvg) {
-            val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val raw = context.contentResolver.openInputStream(uri)?.use { it.limitedBytes(8*1024*1024).decodeToString() }.orEmpty()
             val sanitized = SvgSanitizer.sanitize(raw)
             dest.writeText(sanitized)
           } else {
             context.contentResolver.openInputStream(uri)?.use { inp ->
-              dest.outputStream().use { out -> inp.copyTo(out) }
+              dest.outputStream().use { out -> inp.transferLimited(out,128L*1024*1024) }
             }
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(dest.absolutePath, opts)
@@ -3689,9 +3765,10 @@ class EditorViewModel(
           false
         }
       }
-      if (!ok) continue
+      if (!ok) {dest.delete();continue}
       imported += ImageItem(fileName = fileName, isSvg = isSvg, x = 0f, y = 0f,
-        widthDp = widthDp * scale, heightDp = heightDp * scale, caption = name)
+        widthDp = widthDp * scale, heightDp = (if(plan.square)widthDp else heightDp) * scale, caption = name,
+        rotationDegrees=(plan.rotations[uri]?:0).toFloat(),cropPolygon=plan.crop())
       }
       if (imported.isEmpty() || pageId != _uiState.value.currentPage?.id) {
         _uiState.update { it.copy(statusMessage = "画像を挿入できません。ページとファイルを確認してください") }
@@ -3726,7 +3803,7 @@ class EditorViewModel(
       val pageWidth = if (_uiState.value.meta?.mode == NotebookMode.INFINITE) Float.MAX_VALUE else _uiState.value.currentPage?.effectiveWidthDp ?: 800f
       val placed = com.mynote.app.data.arrangePictures(imported,pageWidth,pageHeight,centerWorld.x,centerWorld.y)
       val current = _uiState.value.pageObjects
-      updateAndPersistObjects(pageId, current.copy(images = current.images + placed), selectObjectId = placed.first().id)
+      updateAndPersistObjects(pageId, current.copy(images = if(plan.behind) placed+current.images else current.images + placed), selectObjectId = placed.first().id)
       _uiState.update { it.copy(statusMessage = "画像を ${placed.size} / ${images.size} 枚挿入しました") }
     }
   }
@@ -4291,6 +4368,18 @@ class EditorViewModel(
     }
   }
 
+  internal fun chooseJump(back:Boolean,steps:Int) {
+    val state=_uiState.value
+    val from=if(back)state.jumpBackStack else state.jumpForwardStack
+    val other=if(back)state.jumpForwardStack else state.jumpBackStack
+    if(steps !in 1..from.size)return
+    val target=from[from.size-steps]
+    val next=(other+jumpOrigin(state)+from.takeLast(steps-1).asReversed()).takeLast(12)
+    val rest=from.dropLast(steps)
+    _uiState.update { it.copy(jumpBackStack=if(back)rest else next,jumpForwardStack=if(back)next else rest) }
+    selectPage(target.pageIndex,targetCamera=jumpCamera(state,target))
+  }
+
   fun navigateBackFromJump() {
     val state = _uiState.value
     val target = state.jumpBackStack.lastOrNull() ?: return
@@ -4572,9 +4661,14 @@ class EditorViewModel(
   /**
    * Adds or jumps to Page 0 Cover Page so users can hand-decorate the notebook cover (Spec Item 30).
    */
+  fun coverFromPage(id:String?=null) {
+    _uiState.update{it.copy(meta=it.meta?.copy(previewPageId=id?:it.currentPage?.id,coverStyle=com.mynote.app.data.CoverStyle.FIRST_PAGE_THUMBNAIL),
+      statusMessage="このページを表紙にしました")}
+    persistDocument()
+  }
   fun useFirstPageCover() {
     _uiState.update { state -> state.copy(
-      meta = state.meta?.copy(coverStyle = com.mynote.app.data.CoverStyle.FIRST_PAGE_THUMBNAIL),
+      meta = state.meta?.copy(previewPageId=null,coverStyle = com.mynote.app.data.CoverStyle.FIRST_PAGE_THUMBNAIL),
       statusMessage = "表紙を1ページ目の自動プレビューに戻しました") }
     persistDocument()
   }
@@ -5634,7 +5728,7 @@ class EditorViewModel(
     }
   }
 
-  fun insertCapturedBitmap(bitmap: Bitmap, centerWorld: Offset) {
+  fun insertCapturedBitmap(bitmap: Bitmap, centerWorld: Offset,source:String="Webクリップ") {
     val pageId = _uiState.value.currentPage?.id ?: return
     val aspect = (bitmap.height.toFloat() / bitmap.width.coerceAtLeast(1)).coerceIn(0.3f, 2.5f)
     val copyBmp = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return reportStatus("画像をコピーできませんでした")
@@ -5661,7 +5755,7 @@ class EditorViewModel(
         y = (centerWorld.y - h * 0.5f).coerceAtLeast(24f),
         widthDp = w,
         heightDp = h,
-        caption = "Webクリップ",
+        caption = source,
       )
       val latest = _uiState.value
       if (latest.currentPage?.id != pageId) {
@@ -6452,25 +6546,39 @@ class EditorViewModel(
     updateAndPersistObjects(pageId, nextObjs)
   }
 
-  fun addBackgroundDecorFromUri(context: Context, uri: Uri) {
-    val pageId = _uiState.value.currentPage?.id ?: return
-    viewModelScope.launch(Dispatchers.IO) {
-      val fileName = "bgdecor_${UUID.randomUUID()}.png"
-      val dest = repository.getMediaFile(notebookId, fileName)
-      context.contentResolver.openInputStream(uri)?.use { input ->
-        dest.outputStream().use { out -> input.copyTo(out) }
-      }
-      if (!dest.exists() || dest.length() <= 0L) return@launch
-      val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-      BitmapFactory.decodeFile(dest.absolutePath, opts)
-      val ratio = if (opts.outWidth > 0 && opts.outHeight > 0) opts.outHeight.toFloat() / opts.outWidth.toFloat() else 0.75f
-      val w = 360f
-      val h = (w * ratio).coerceIn(100f, 700f)
-      val decor = BackgroundDecorItem(fileName = fileName, x = 80f, y = 100f, widthDp = w, heightDp = h)
-      val latestObjs = _uiState.value.pageObjects
-      val nextObjs = latestObjs.copy(backgroundDecors = latestObjs.backgroundDecors + decor)
-      _uiState.update { it.copy(editLayerMode = EditorEditLayerMode.BACKGROUND, selectedBackgroundDecorId = decor.id) }
-      updateAndPersistObjects(pageId, nextObjs)
+  internal fun addBackgroundDecorFromUri(context: Context, uri: Uri,plan:PlacementPlan=PlacementPlan()) {
+    val page=_uiState.value.currentPage?:return
+    viewModelScope.launch {
+      val fileName="bgdecor_${UUID.randomUUID()}.png"
+      val dest=repository.getMediaFile(notebookId,fileName)
+      try {
+        val (ratio,svg)=withContext(Dispatchers.IO) {
+          val svg=resolveUriFileName(context,uri).endsWith(".svg",true) || context.contentResolver.getType(uri)?.contains("svg")==true
+          checkNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+            if(svg) 1f to SvgSanitizer.sanitize(input.limitedBytes(8*1024*1024).decodeToString())
+            else {
+              dest.outputStream().use { input.transferLimited(it,128L*1024*1024) }
+              val opts=BitmapFactory.Options().apply { inJustDecodeBounds=true }
+              BitmapFactory.decodeFile(dest.absolutePath,opts)
+              require(opts.outWidth>0 && opts.outHeight>0)
+              opts.outHeight.toFloat()/opts.outWidth to ""
+            }
+          }
+        }
+        if(_uiState.value.currentPage?.id!=page.id){dest.delete();return@launch}
+        val n=plan.tiles.coerceIn(1,4)
+        val cw=page.effectiveWidthDp/n
+        val ch=page.effectiveHeightDp/n
+        val angle=plan.rotations[uri]?:0
+        val w=if(angle%180==0)minOf(cw,ch/ratio) else minOf(ch,cw/ratio)
+        val h=w*ratio
+        val items=List(n*n){i->BackgroundDecorItem(fileName=if(svg.isEmpty())fileName else null,svgContent=svg,
+          x=(i%n+.5f)*cw-w/2,y=(i/n+.5f)*ch-h/2,widthDp=w,heightDp=h,rotationDegrees=angle.toFloat())}
+        val o=_uiState.value.pageObjects
+        updateAndPersistObjects(page.id,o.copy(backgroundDecors=o.backgroundDecors+items))
+        _uiState.update { it.copy(editLayerMode=EditorEditLayerMode.CONTENT,statusMessage="背景に配置しました。背景編集で移動できます") }
+      } catch(c:kotlinx.coroutines.CancellationException){throw c}
+      catch(_:Exception){reportStatus("背景を追加できません。画像の形式や空き容量を確認してください")}
     }
   }
 
@@ -8294,6 +8402,74 @@ class EditorViewModel(
     else focusTimer = viewModelScope.launch { delay(state.settings.focusDelayMs.toLong()); enter() }
   }
 
+  fun prepareStudy(left:Boolean) {
+    val st=_uiState.value
+    if(st.pages.none{it.pdfPageIndex!=null}) return
+    val pages=studyPairs(st.pages,left)
+    val positions=pages.mapIndexed{i,p->p.id to i}.toMap()
+    val mapping=st.pages.indices.associateWith{positions[st.pages[it].id]}
+    val anchor=st.currentPage?.let{it.memoFor ?: it.id}
+    val index=positions[anchor] ?: 0
+    _uiState.update{cur->remapPageIndicesInState(cur,mapping).copy(pages=pages,
+      currentPageIndex=mapping[st.currentPageIndex] ?: 0,
+      meta=cur.meta?.copy(linkedSpread=false,coverAlone=false),spreadNextPageId=null,spreadNextPdfBitmap=null)}
+    setPageLayoutMode(PageLayoutMode.TWO_PAGE_SPREAD)
+    selectPage(index-index%2,forceReload=true)
+    persistDocument()
+  }
+
+  suspend fun studyText(page:PageMeta):List<ExtractedPdfParagraph> {
+    val state=_uiState.value
+    if(page.id!=state.currentPage?.id)return emptyList()
+    return try{
+      val list=state.extractedPdfParagraphsByPage[page.id] ?: withContext(Dispatchers.IO){
+        val source=PdfHelper.resolvePagePdfSource(null,repository,notebookId,page,state.pageObjects)
+        if(source==null)emptyList() else PdfDirectTextEditor.extractParagraphs(source.first,source.second)
+      }
+      list.map { para ->
+        val edit=state.pageObjects.pdfTextEdits.firstOrNull{it.blockId==para.blockId}
+        if(edit==null)para else para.copy(text=edit.newText,leftPt=edit.boxLeftPt,topPt=edit.boxTopPt,
+          rightPt=edit.boxLeftPt+edit.boxWidthPt,bottomPt=edit.boxTopPt+edit.lineHeightPt*edit.newText.lines().size)
+      }.filter{it.text.isNotBlank()}
+    }catch(c:kotlinx.coroutines.CancellationException){throw c}
+    catch(_:Exception){emptyList()}catch(_:OutOfMemoryError){emptyList()}
+  }
+
+  fun quoteStudy(note:PageMeta,text:String,paragraph:ExtractedPdfParagraph?=null) {
+    val st=_uiState.value
+    val page=st.currentPage ?: return
+    val book=st.meta ?: return
+    val target=st.pages.indexOfFirst{it.id==note.id}
+    if(target<0 || note.memoFor!=page.id) return
+    viewModelScope.launch {
+      try {
+        waitForPageWrites()
+        var obj=st.stripPageObjects[note.id] ?: repository.loadPageObjects(notebookId,note.id)
+        val y=44f+(obj.internalLinks.size*160f)
+        val link=InternalLinkItem(label="原稿 P.${(page.pdfPageIndex ?: 0)+1}",sourcePageIndex=target,
+          sourceWorldX=28f,sourceWorldY=y,targetPageId=page.id,targetPageIndex=st.currentPageIndex,targetTitle=book.title,
+          quotationBounds=paragraph?.let{p->listOf(p.leftPt/p.pageWidthPt,p.topPt/p.pageHeightPt,p.rightPt/p.pageWidthPt,p.bottomPt/p.pageHeightPt,0f)} ?: st.selectedStrokeBoundsWorld?.takeIf{text.isBlank()}?.let{b->listOf(b.left/page.effectiveWidthDp,b.top/page.effectiveHeightDp,
+            b.right/page.effectiveWidthDp,b.bottom/page.effectiveHeightDp,page.rotationDegrees.toFloat())}.orEmpty())
+        if(text.isNotBlank()) obj=obj.copy(textBoxes=obj.textBoxes+TextBoxItem(x=28f,y=y+42f,text=text))
+        else {
+          val bounds=st.selectedStrokeBoundsWorld ?: return@launch
+          val bmp=PdfHelper.renderRegionToBitmap(repository,notebookId,book,page,bounds)
+          val name="quote_${UUID.randomUUID()}.png"
+          try {withContext(Dispatchers.IO) {repository.getMediaFile(notebookId,name).outputStream().use{check(bmp.compress(Bitmap.CompressFormat.PNG,100,it))}}}
+          finally {bmp.recycle()}
+          val scale=minOf(320f/bounds.width.coerceAtLeast(1f),110f/bounds.height.coerceAtLeast(1f))
+          obj=obj.copy(images=obj.images+ImageItem(fileName=name,x=28f,y=y+42f,widthDp=bounds.width*scale,heightDp=bounds.height*scale))
+        }
+        if(_uiState.value.pages.getOrNull(target)?.id!=note.id || _uiState.value.currentPage?.id!=page.id) return@launch
+        val next=obj.copy(internalLinks=obj.internalLinks+link)
+        _uiState.update{it.copy(stripPageObjects=it.stripPageObjects+(note.id to next))}
+        persistenceQueue.trySend {repository.savePageObjects(notebookId,note.id,next)}
+        reportStatus("メモに引用しました")
+      } catch(ex:kotlinx.coroutines.CancellationException){throw ex}
+        catch(_:Exception){reportStatus("引用できませんでした。空き容量を確認してください")}
+    }
+  }
+
   fun configureBook(linked: Boolean, rtl: Boolean, cover: Boolean, hidden: Boolean) {
     val st = _uiState.value
     val meta = st.meta ?: return
@@ -8610,6 +8786,18 @@ class EditorViewModel(
     }
   }
 
+  internal fun retarget(link:InternalLinkItem, page:PageMeta,paragraph:String?) {
+    val st=_uiState.value
+    val index=st.pages.indexOfFirst{it.id==page.id}
+    if(index<0)return
+    val objects=st.pageObjects
+    updateAndPersistObjects(st.currentPage?.id?:return,objects.copy(internalLinks=objects.internalLinks.map {
+      if(it.id==link.id)it.copy(targetNotebookId=notebookId,targetPageId=page.id,targetPageIndex=index,
+        targetParagraphId=paragraph,quotationBounds=emptyList(),targetTitle=st.meta?.title.orEmpty()) else it
+    }))
+    reportStatus("リンク先を更新しました")
+  }
+
   fun followLink(link: InternalLinkItem, open: (String,Int) -> Unit, reconnect:Boolean=false) {
     val source=_uiState.value.currentPage?.id ?: return
     if(link.targetPageId==null && !reconnect) return
@@ -8625,7 +8813,26 @@ class EditorViewModel(
         }))
       }
       if (index !in pages.indices) reportStatus("リンク先が見つかりません。ページのゴミ箱を確認してください")
-      else if (target != null) open(target,index) else selectPage(index)
+      else if (target != null) {
+        ReferenceTrail.record(repository,notebookId,source)
+        open(target,index)
+      } else {
+        val area=quoteRect(pages[index],link.quotationBounds)
+        val y=area?.top ?: link.targetParagraphId?.let { id ->
+          (if(source==pages[index].id) state.pageObjects else repository.loadPageObjects(notebookId,pages[index].id))
+            .textBoxes.firstOrNull{it.id==id}?.y
+        }
+        if(_uiState.value.currentPage?.id!=source)return@launch
+        _uiState.update {it.copy(jumpBackStack=(state.jumpBackStack+jumpOrigin(state)).takeLast(12),jumpForwardStack=emptyList())}
+        val m=lastViewportMetrics
+        if(y!=null && m!=null) jumpToMindMapSource(index,y,m.first,m.second,m.third) else selectPage(index)
+        if(area!=null){
+          val mark=pages[index].id to area
+          _uiState.update{it.copy(quotation=mark)}
+          delay(3000)
+          _uiState.update{if(it.quotation===mark)it.copy(quotation=null) else it}
+        }
+      }
     }
   }
 
@@ -9546,7 +9753,7 @@ class EditorViewModel(
 
   fun insertWikipediaCitedText(title: String, excerpt: String, pageUrl: String) {
     val formatted = com.mynote.app.data.WikipediaApiClient.formatCitationExcerpt(title, excerpt, pageUrl)
-    addTextBox(formatted, Offset(64f, 160f))
+    addTextBox(formatted+"\n参照日 "+java.time.LocalDate.now(), Offset(64f, 160f))
     reportStatus("Wikipedia 出典付き抜粋をノートへ貼付しました")
   }
 

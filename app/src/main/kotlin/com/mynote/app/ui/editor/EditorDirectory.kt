@@ -1,6 +1,8 @@
 package com.mynote.app.ui.editor
 import com.mynote.app.data.effectiveFingerMode
 
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -178,11 +180,26 @@ internal val featureIds = mapOf(
   "分度器" to "menu.069",
   "コンパス" to "menu.070",
 )
-private val labelsById=featureIds.entries.associate { it.value to it.key }
-private fun storeFeature(key:String)=featureIds[key] ?: key
+private val allIds = mapOf(
+  "ペンの色・太さ" to "extra.1",
+  "教材＋メモ" to "extra.2",
+  "左へ90°回転" to "extra.3",
+  "反転プレビュー・文字と写真" to "extra.5",
+  "閲覧だけ90°回転" to "extra.6",
+  "作業セットをホームに固定" to "extra.7",
+  "分割を入れ替える" to "extra.8",
+  "このページを表紙にする" to "extra.9",
+  "移動履歴とリンク" to "navigation.links",
+  "ページ送りを連動" to "panes.link",
+  "表紙を比較して選択" to "cover.compare",
+  "取り込み元の資料を開く" to "source.open",
+) + featureIds
+private val labelsById=allIds.entries.associate { it.value to it.key }
+private fun storeFeature(key:String)=allIds[key] ?: key
 private fun readFeature(id:String)=labelsById[id] ?: id
 
 internal fun featureKey(label: String): String = when (label) {
+  "連動送りを解除" -> "ページ送りを連動"
   "定規を隠す" -> "定規を表示"
   "発表ミラー終了" -> "外部発表ミラー"
   "インク再生停止" -> "筆順インク再生"
@@ -389,7 +406,7 @@ internal fun EditorDirectory(
   val searching = query.isNotBlank()
   val home = !searching && group.isEmpty()
   val visible = when {
-    searching -> filterActions(actions.map { it.withGuide() }, query).sortedBy { if (it.label.contains(query.trim())) 0 else if (it.label == "ペン・指・ページ表示") 2 else 1 }
+    searching -> filterActions(actions.map { a-> val guided=a.withGuide();guided.copy(keywords=guided.keywords+" "+hint(featureKey(a.label)).orEmpty()) }, query).sortedBy { if (it.label.contains(query.trim())) 0 else if (it.label == "ペン・指・ページ表示") 2 else 1 }
     home -> actions.filter(::pinnedAction).sortedBy { sortKeys.indexOf(featureKey(it.label)).let { i -> if (i < 0) Int.MAX_VALUE else i } }
     group == "お気に入り" -> actions.filter(::pinnedAction).sortedBy { sortKeys.indexOf(featureKey(it.label)).let { i -> if (i < 0) Int.MAX_VALUE else i } }
     group == "最近使った機能" -> recent
@@ -465,9 +482,10 @@ internal fun EditorDirectory(
       val pinned = pinnedAction(action)
       val status = state.enabledFeature(key)
       ListItem(
-        modifier = row.clickable(enabled = (home && arranging) || !unavailable(key)) {
-          if (home && arranging) moving = if (moving == key) null else key else use(action)
-        },
+        modifier = row.testTag("feature."+storeFeature(key)).combinedClickable(enabled = (home && arranging) || !unavailable(key),
+          onLongClickLabel=if(key=="ジャンプ元へ戻る" || key=="ジャンプ先へ進む")"移動履歴を表示" else null,
+          onLongClick=if(key=="ジャンプ元へ戻る" || key=="ジャンプ先へ進む") ({actions.firstOrNull{it.label=="移動履歴とリンク"}?.let{use(it)}}) else null,
+          onClick={if (home && arranging) moving = if (moving == key) null else key else use(action)}),
         colors = ListItemDefaults.colors(containerColor = if (moving == key && arranging || searching && key==featureKey(visible.first().label)) scheme.secondaryContainer else scheme.surface),
         leadingContent = {
           Box(Modifier.background(scheme.directoryColors(action.group, mono).background, RoundedCornerShape(10.dp)).padding(8.dp)) {
@@ -567,7 +585,7 @@ internal fun ResetSetting(label: String, changed: Boolean, reset: () -> Unit) {
 
 @Composable
 internal fun DefaultSwitch(label: String, value: Boolean, initial: Boolean, change: () -> Unit) {
-  Row(verticalAlignment = Alignment.CenterVertically) {
+  Row(Modifier.testTag(settingId(label)),verticalAlignment = Alignment.CenterVertically) {
     Box(Modifier.weight(1f)) { SettingSwitch(label, value, change) }
     if (initial != value) IconButton(change) { Icon(Icons.Default.Restore, "$label を初期値に戻す") }
   }
@@ -580,5 +598,56 @@ internal fun SettingLevel(label: String, value: Float, range: ClosedFloatingPoin
     Text("$label　${(draft * 100).roundToInt()}%", Modifier.weight(1f))
     if (value != initial) IconButton({ save(initial) }) { Icon(Icons.Default.Restore, "$label を初期値に戻す") }
   }
-  Slider(value = draft, onValueChange = { draft = it }, valueRange = range, onValueChangeFinished = { save(draft) })
+  Slider(modifier=Modifier.testTag(settingId(label)),value = draft, onValueChange = { draft = it }, valueRange = range, onValueChangeFinished = { save(draft) })
+}
+
+internal val settingIds=mapOf(
+  "タッチ パン 移動 なげなわ 無効 指で描く" to "setting.1",
+  "消す対象 フィルタ" to "setting.2",
+  "筆圧 ペンに戻る" to "setting.3",
+  "筆圧で消す幅を変える" to "setting.4",
+  "消したらペンに戻る" to "setting.5",
+  "部分消し 線全体 スライス" to "setting.6",
+  "消去幅 消し幅 消す幅 太さ" to "setting.7",
+  "こすって 感度 往復" to "setting.8",
+  "こすって消す（線を往復）" to "setting.9",
+  "こすって消す感度（線を往復して塗りつぶす）" to "setting.10",
+  "横向き 横送り スクロール 1ページ 単ページ レイアウト" to "setting.11",
+  "見開き 綴じ 右開き 中央 表紙 A3" to "setting.12",
+  "左右を一緒に拡大・移動" to "setting.13",
+  "中央の余白をなくして両ページに書く" to "setting.14",
+  "表紙を1枚で表示" to "setting.15",
+  "右開き" to "setting.16",
+  "上下2本にまとめる" to "setting.17",
+  "書き始めたら道具を隠す" to "setting.18",
+  "筆記中もお気に入りペンを残す" to "setting.19",
+  "隠す 時間 自動" to "setting.20",
+  "ガイド 初心者 上級者" to "setting.21",
+  "機能一覧に使い方の説明を表示" to "setting.22",
+  "スキン 外観" to "setting.23",
+  "横向き 縦向き 位置" to "setting.24",
+  "片手 ミニバー ラベル" to "setting.25",
+  "ツール名ラベルを表示" to "setting.26",
+  "片手で使うミニバー" to "setting.27",
+  "片手ミニバーを右側に配置" to "setting.28",
+  "目に優しい 温色 アイケア フィルタ 強さ" to "setting.29",
+  "目に優しい温色フィルタの強さ" to "setting.30",
+  "左利き HUD 白紙 ページ番号 ダーク ズーム" to "setting.31",
+  "左利き用にペン色・ズーム・片手バー・ページ送り・パネルを左右反転" to "setting.32",
+  "ダークUIでも白紙キャンバスを維持" to "setting.33",
+  "ページ番号を表示" to "setting.34",
+  "ズームとロックのボタンを表示" to "setting.35",
+  "画面端「前へ/次へ」ページ送りボタンを表示" to "setting.36",
+  "温色フィルタを適用" to "setting.37",
+  "環境音 音量 ボリューム" to "setting.38",
+  "環境音の音量" to "setting.39",
+  "第1ボタン" to "setting.40",
+  "第2ボタン" to "setting.41",
+  "ダブルタップ 2回タップ" to "setting.42",
+  "横罫 方眼 無地" to "setting.43",
+)
+internal fun settingId(label:String)=when(label){
+  "横向き 位置"->"setting.44"
+  "縦向き 位置"->"setting.45"
+  else->settingIds[label] ?: "setting."+label
 }

@@ -219,6 +219,26 @@ class NativeEditorStartupTest {
     awaitText("1–2 / 4  ▾")
   }
 
+  @Test fun emptyShelfShowsFirstStepsAtLargeText() {
+    val width=mutableStateOf(320)
+    rule.setContent {
+      val density=androidx.compose.ui.platform.LocalDensity.current
+      androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+          androidx.compose.ui.unit.Density(density.density,2f)) {
+        MyNoteTheme {
+          androidx.compose.foundation.layout.Box(Modifier.width(width.value.dp)){
+            com.mynote.app.ui.home.NotebookHome(emptyList(),emptyList(),emptyList(),{},{},{},{},{null},{null},null)
+          }
+        }
+      }
+    }
+    for(w in listOf(320,360,600,840)){
+      rule.runOnIdle { width.value=w }
+      rule.onNodeWithText("方眼にすぐ書く",substring=true).performScrollTo().assertIsDisplayed()
+      rule.onNodeWithText("PDFを取り込む",substring=true).assertIsDisplayed()
+    }
+  }
+
   @Test fun tapRecentOpenNativeCanvasAndReturn() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val repo = FileNotebookRepository(File(context.cacheDir, "startup-test-${UUID.randomUUID()}"))
@@ -234,10 +254,12 @@ class NativeEditorStartupTest {
       }
     }
     rule.waitUntil(15000) { rule.onAllNodesWithTag("continue_note").fetchSemanticsNodes().isNotEmpty() }
+    repeat(30) {
     rule.onNodeWithTag("continue_note").assertIsDisplayed().performTouchInput { click() }
     rule.waitUntil(15000) { rule.onAllNodesWithContentDescription("戻る").fetchSemanticsNodes().isNotEmpty() }
     rule.onNodeWithContentDescription("戻る").assertIsDisplayed().performTouchInput { click() }
     rule.waitUntil(15000) { rule.onAllNodesWithTag("continue_note").fetchSemanticsNodes().isNotEmpty() }
     rule.onNodeWithTag("continue_note").assertIsDisplayed()
+    }
   }
 }

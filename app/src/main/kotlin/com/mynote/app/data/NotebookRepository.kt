@@ -93,6 +93,8 @@ data class SmartBookmarkItem(
 )
 
 data class SmartAccessBundle(
+  val recent:List<NotebookMeta> = emptyList(),
+  val updated:Map<String,Long> = emptyMap(),
   val todos: List<SmartTodoItem> = emptyList(),
   val photos: List<SmartMediaItem> = emptyList(),
   val audios: List<SmartAudioItem> = emptyList(),
@@ -150,6 +152,7 @@ interface NotebookRepository {
     parentId: String? = null,
     iconEmoji: String = "📁",
   ): NotebookFolder
+  suspend fun reviseEmptyFolder(original:NotebookFolder,parent:String?,remove:Boolean):Boolean=false
   suspend fun renameFolder(folderId: String, newName: String)
   suspend fun updateFolderStyle(folderId: String, name: String, colorHex: Long, iconEmoji: String)
   suspend fun deleteFolder(folderId: String)
@@ -224,6 +227,7 @@ interface NotebookRepository {
   suspend fun gradeTapeReview(notebookId: String, pageId: String, tapeId: String, remembered: Boolean)
   suspend fun collectCrossNotebookSnippets(query: String, maxSnippets: Int = 24): List<CrossNotebookSnippet>
   suspend fun findMatchingNotebookIds(query: String): Set<String> = emptySet()
+  suspend fun matchingPages(query:String,scope:String):Map<String,Int> = emptyMap()
   suspend fun savePdfTextIndex(notebookId: String, pageTexts: Map<Int, String>) {}
   suspend fun loadOrBuildPdfTextIndex(notebookId: String): Map<Int, String> = emptyMap()
   suspend fun loadClipboardHistory(): List<ClipboardEntry>
@@ -278,6 +282,7 @@ interface NotebookRepository {
     title: String,
     extensionLower: String,
     folderId: String? = null,
+    firstSection:Int=1,
   ): NotebookMeta? = null
   suspend fun createNotebookFromWebClip(urlString: String, folderId: String? = null): Result<NotebookMeta> =
     Result.failure(UnsupportedOperationException())
@@ -761,6 +766,29 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     }
     _folders.value = updated
     return folder
+  }
+
+  override suspend fun reviseEmptyFolder(original:NotebookFolder,parent:String?,remove:Boolean):Boolean=withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      ensureRoot()
+      val folders=readFoldersStrictLocked()
+      val lookup=folders.associateBy{it.id}
+      if(original.isLocked || lookup[original.id]!=original || folders.any{it.parentId==original.id} ||
+        readIndexLocked().any{it.folderId==original.id})return@withLock false
+      for(path in listOf(original.parentId,parent)) {
+        var id=path
+        var left=folders.size
+        while(id!=null){
+          val current=lookup[id]?:return@withLock false
+          if(current.isLocked||id==original.id||left--<=0)return@withLock false
+          id=current.parentId
+        }
+      }
+      val next=if(remove)folders-original else folders.map{if(it==original)it.copy(parentId=parent) else it}
+      writeFoldersLocked(next)
+      _folders.value=next
+      true
+    }
   }
 
   override suspend fun renameFolder(folderId: String, newName: String) {
@@ -1549,14 +1577,16 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     extracted
   }
 
-  override suspend fun findMatchingNotebookIds(query: String): Set<String> = withContext(Dispatchers.IO) {
+  override suspend fun findMatchingNotebookIds(query: String): Set<String> = matchingPages(query,"すべて").keys
+  override suspend fun matchingPages(query:String,scope:String): Map<String,Int> = withContext(Dispatchers.IO) {
     val terms = notebookSearchTerms(query)
-    if (terms.isEmpty()) return@withContext emptySet()
+    if (terms.isEmpty()) return@withContext emptyMap()
     val metas = ioMutex.withLock {
       ensureRoot()
       previewableNotebooksLocked()
     }
-    val matches = HashSet<String>()
+    val matches = mutableMapOf<String,Int>()
+    val all=scope=="すべて"
     for (meta in metas) {
       coroutineContext.ensureActive()
       val remaining = terms.toMutableSet()
@@ -1565,10 +1595,12 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         val key = notebookSearchKey(text)
         remaining.removeAll { term -> term in key }
       }
-      checkText(meta.title)
-      meta.tags.forEach(::checkText)
-      if (remaining.isNotEmpty()) {
+      var index=meta.lastViewedPageIndex.coerceAtLeast(0)
+      if(all||scope=="タイトル")checkText(meta.title)
+      if(all||scope=="タグ")meta.tags.forEach(::checkText)
+      if (remaining.isNotEmpty() && (all||scope=="本文"||scope=="PDF")) {
         val doc = ioMutex.withLock { readDocumentLocked(meta.id) } ?: continue
+        if(scope!="PDF") {
         doc.documentBlocks.forEach { block ->
           checkText(block.text)
           block.tableRows.forEach { it.forEach(::checkText) }
@@ -1578,8 +1610,10 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
           checkText(clip.transcript)
           checkText(clip.aiSummary)
         }
-        doc.pages.forEach { checkText(it.recognizedHandwritingText) }
-        for (page in doc.pages) {
+        for ((n,page) in doc.pages.withIndex()) {
+          if(remaining.isEmpty())break
+          index=n
+          checkText(page.recognizedHandwritingText)
           coroutineContext.ensureActive()
           if (remaining.isEmpty()) break
           val fields = ioMutex.withLock {
@@ -1596,11 +1630,18 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
             if (remaining.isEmpty()) break
           }
         }
-        if (remaining.isNotEmpty() && meta.hasPdf) {
-          loadOrBuildPdfTextIndex(meta.id).values.forEach(::checkText)
+        }
+        if (scope!="本文" && remaining.isNotEmpty() && meta.hasPdf) {
+          for((n,text) in loadOrBuildPdfTextIndex(meta.id)){
+            checkText(text)
+            if(remaining.isEmpty()){
+              index=doc.pages.indexOfFirst{it.pdfPageIndex==n}.takeIf{it>=0}?:n.coerceIn(0,doc.pages.lastIndex.coerceAtLeast(0))
+              break
+            }
+          }
         }
       }
-      if (remaining.isEmpty()) matches.add(meta.id)
+      if (remaining.isEmpty()) matches[meta.id]=index
     }
     matches
   }
@@ -2975,9 +3016,10 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     title: String,
     extensionLower: String,
     folderId: String?,
+    firstSection:Int,
   ): NotebookMeta? = withContext(Dispatchers.IO) {
     val sections = context.contentResolver.openInputStream(uri)?.use { inp ->
-      OfficeAndEpubConverter.extractSectionsFromArchive(inp, extensionLower)
+      OfficeAndEpubConverter.extractSectionsFromArchive(inp, extensionLower).drop((firstSection-1).coerceAtLeast(0))
     }.orEmpty()
     if (sections.isEmpty()) return@withContext null
     val tmpPdf = File(context.cacheDir, "office_import_${System.currentTimeMillis()}.pdf")
@@ -3171,9 +3213,10 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
           }
         }
         doc.pages.forEachIndexed { pageIdx, p ->
+          kotlinx.coroutines.currentCoroutineContext().ensureActive()
           val objFile = objectsFile(meta.id, p.id)
           if (objFile.exists()) {
-            val objs = runCatching { json.decodeFromString<PageObjects>(objFile.readText()) }.getOrNull()
+            val objs = runCatching { readJson<PageObjects>(objFile) }.getOrNull()
             objs?.images?.forEach { img ->
               photos.add(SmartMediaItem(meta.id, meta.title, pageIdx, img.fileName))
             }
@@ -3195,10 +3238,9 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         }
       }
       SmartAccessBundle(
-        todos = todos.take(200),
-        photos = photos.take(200),
-        audios = audios.take(200),
-        bookmarks = bookmarks.take(200),
+        recent=activeMetas.sortedByDescending{it.updatedAtMs},
+        updated=activeMetas.associate{it.id to it.updatedAtMs},
+        todos=todos, photos=photos, audios=audios, bookmarks=bookmarks,
       )
     }
   }

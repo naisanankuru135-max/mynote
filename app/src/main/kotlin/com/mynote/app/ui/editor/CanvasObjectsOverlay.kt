@@ -225,6 +225,7 @@ fun CanvasObjectsOverlay(
   effectivePageHeightDp: Float = 1123f,
   rulerOriginXDp: Float = 0f,
   rulerAngleDeg: Float = 0f,
+  millimeterRuler:Boolean=false,
   onMoveRulerDelta: (Float, Float) -> Unit = { _, dy -> onMoveRuler(dy) },
   onRotateRuler: (Float) -> Unit = {},
   isProtractorVisible: Boolean = false,
@@ -1287,7 +1288,7 @@ fun CanvasObjectsOverlay(
       ) {
         Box(modifier = Modifier.fillMaxSize()) {
           Canvas(modifier = Modifier.fillMaxSize()) {
-            val step = 12.dp.toPx()
+            val step = ((if(millimeterRuler)160f/25.4f else 10f)*scale).coerceAtLeast(.5f)
             var x = step
             var idx = 1
             while (x < size.width) {
@@ -1297,7 +1298,7 @@ fun CanvasObjectsOverlay(
               idx++
             }
           }
-          Text(if (fixed) "🔒" else "↻", Modifier.align(Alignment.CenterStart).padding(start=8.dp),
+          Text((if(fixed)"🔒 " else "↻ ")+(if(millimeterRuler)"1 mm" else "10 dp"), Modifier.align(Alignment.CenterStart).padding(start=8.dp),
             color = Color(0xFF78350F),style = MaterialTheme.typography.titleLarge)
           Surface(
             color = Color(0xFF78350F),

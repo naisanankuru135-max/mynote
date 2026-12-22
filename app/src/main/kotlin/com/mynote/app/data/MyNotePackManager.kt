@@ -52,12 +52,14 @@ object MyNotePackManager {
 
   fun importPackZip(inputStream: InputStream): MyNotePackBundle? {
     ZipInputStream(inputStream.buffered()).use { zis ->
+      var budget=24*MIB
       var entry = zis.nextEntry
       while (entry != null) {
         if (entry.name == ENTRY_PACK_JSON) {
-          val text = zis.readBytes().toString(Charsets.UTF_8)
+          val text = zis.limitedBytes(minOf(budget,8*MIB)).toString(Charsets.UTF_8)
           return runCatching { decodePack(text) }.getOrNull()
         }
+        budget-=zis.limitedBytes(budget).size
         entry = zis.nextEntry
       }
     }

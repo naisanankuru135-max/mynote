@@ -1,5 +1,6 @@
 package com.mynote.app.data
 
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -71,7 +72,12 @@ object FreeMediaSearchClient {
       if (conn.responseCode !in 200..299) {
         return@withContext Result.failure(IOException("画像ダウンロード失敗 HTTP ${conn.responseCode}"))
       }
-      Result.success(conn.inputStream.use { it.readBytes() })
+      val ctx=kotlinx.coroutines.currentCoroutineContext()
+      val bytes=conn.inputStream.use { it.limitedBytes(16*MIB){ctx.ensureActive()} }
+      val opts=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
+      android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)
+      require(opts.outWidth.toLong()*opts.outHeight<=16_000_000L){"画像が大きすぎます。小さい画像を選んでください"}
+      Result.success(bytes)
     } catch (e: Exception) {
       Result.failure(e)
     } finally {

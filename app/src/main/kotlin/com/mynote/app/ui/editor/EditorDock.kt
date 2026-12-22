@@ -152,18 +152,23 @@ internal fun EditorWorkspace(
   }
 }
 
-private data class AccessRow(val type: String, val label: String, val title: String, val id: String, val page: Int)
+private data class AccessRow(val type: String, val label: String, val title: String, val id: String, val page: Int,val stable:String="")
 
 @Composable
 internal fun QuickAccessPanel(bundle: SmartAccessBundle?, failed: Boolean, retry: () -> Unit,
-  open: (String, Int) -> Unit, close: () -> Unit) {
-  val rows = remember(bundle) {
-    buildList {
-      bundle?.bookmarks?.forEach { add(AccessRow("しおり", it.bookmark.label, it.notebookTitle, it.notebookId, it.bookmark.pageIndex)) }
+  open: (String, Int) -> Unit, close: () -> Unit, allowed:Set<String>?=null) {
+  val context=LocalContext.current
+  val prefs=remember{context.getSharedPreferences("access_pins",0)}
+  var pins by remember{mutableStateOf(prefs.getString("order","").orEmpty().split("|").filter{it.isNotBlank()})}
+  fun pinId(item:AccessRow)=java.util.UUID.nameUUIDFromBytes((item.id+"|"+item.type+"|"+item.stable.ifEmpty{item.label+"|"+item.page}).toByteArray()).toString()
+  val rows = remember(bundle,allowed) {
+    buildList<AccessRow> {
+      bundle?.recent?.forEach{add(AccessRow("最近のページ","続きから",it.title,it.id,it.lastViewedPageIndex))}
+      bundle?.bookmarks?.forEach { add(AccessRow("しおり", it.bookmark.label, it.notebookTitle, it.notebookId, it.bookmark.pageIndex,it.bookmark.id)) }
       bundle?.todos?.forEach { add(AccessRow("未完了", it.text, it.notebookTitle, it.notebookId, it.pageIndex)) }
-      bundle?.photos?.forEach { add(AccessRow("画像", "画像のあるページ", it.notebookTitle, it.notebookId, it.pageIndex)) }
-      bundle?.audios?.forEach { add(AccessRow("録音", it.clip.title, it.notebookTitle, it.notebookId, it.clip.pageIndex)) }
-    }
+      bundle?.photos?.forEach { add(AccessRow("画像", it.fileName, it.notebookTitle, it.notebookId, it.pageIndex,it.fileName)) }
+      bundle?.audios?.forEach { add(AccessRow("録音", it.clip.title, it.notebookTitle, it.notebookId, it.clip.pageIndex,it.clip.id)) }
+    }.filter{allowed==null || it.id in allowed}
   }
   var search by rememberSaveable { mutableStateOf("") }
   Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
@@ -181,24 +186,37 @@ internal fun QuickAccessPanel(bundle: SmartAccessBundle?, failed: Boolean, retry
         singleLine = true, modifier = Modifier.fillMaxWidth())
       var type by rememberSaveable { mutableStateOf("") }
       Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        (listOf("") + rows.map { it.type }.distinct()).forEach { value ->
-          androidx.compose.material3.FilterChip(type == value, { type = value }, label = { Text(value.ifEmpty { "すべて" }) })
+        val counts=remember(rows){rows.groupingBy{it.type}.eachCount()}
+        (listOf("") + counts.keys).forEach { value ->
+          androidx.compose.material3.FilterChip(type == value, { type = value }, label = { Text(value.ifEmpty { "すべて" }+" "+(counts[value]?:rows.size)) })
         }
       }
-      val filtered = remember(rows, search, type) { rows.filter { (type.isEmpty() || type == it.type) &&
-        "${it.type} ${it.title} ${it.label}".contains(search.trim(), true) } }
+      val filtered = remember(rows, search, type,pins,allowed) { rows.filter { (allowed==null||it.id in allowed) && (type.isEmpty() || type == it.type) &&
+        "${it.type} ${it.title} ${it.label}".contains(search.trim(), true) }.let{list->if(pins.isEmpty())list else {val rank=pins.withIndex().associate{it.value to it.index}; list.map{(rank[pinId(it)]?:Int.MAX_VALUE) to it}.sortedBy{it.first}.map{it.second}}} }
       if (type.isNotBlank() || search.isNotBlank()) {
         TextButton({ type = ""; search = "" }) { Text("${type.ifEmpty { "すべて" }}　${filtered.size}件　条件を解除") }
       }
       if (filtered.isEmpty()) TextButton(onClick = { search = ""; type = "" }) { Text("一致する項目がありません。すべて表示") }
-      key(search) {
+      key(search,type) {
+        var limit by rememberSaveable{mutableIntStateOf(50)}
+        Text("${minOf(limit,filtered.size)} / ${filtered.size} 件　施錠中のノートは除外",style=MaterialTheme.typography.labelSmall)
         LazyColumn(Modifier.weight(1f)) {
-          items(filtered) { row ->
+          items(filtered.take(limit)) { row ->
             Surface(onClick = { close(); open(row.id, row.page) }) {
               ListItem(headlineContent = { Text(row.label.ifBlank { row.type }) },
-                supportingContent = { Text("${row.type} · ${row.title} · ${row.page + 1}ページ") })
+                supportingContent = {
+                  Text("${row.type} · ${row.title} · ${row.page + 1}ページ "+
+                    bundle?.updated?.get(row.id)?.let{java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it))}.orEmpty()) },
+                trailingContent={
+                  val id=pinId(row)
+                  TextButton({
+                    pins=if(id in pins)pins-id else pins+id
+                    prefs.edit().putString("order",pins.joinToString("|")).apply()
+                  }){Text(if(id in pins)"固定解除" else "固定")}
+                })
             }
           }
+          if(limit<filtered.size)item{TextButton({limit+=50}){Text("続きを表示（残り${filtered.size-limit}件）")}}
         }
       }
     }

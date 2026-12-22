@@ -541,9 +541,9 @@ class NotebookListViewModel(
     }
   }
 
-  suspend fun findForTextTab(query: String): List<NotebookMeta> {
-    val ids = repository.findMatchingNotebookIds(query)
-    return uiState.value.allActiveNotebooks.filter { !it.isLocked && it.id in ids }
+  suspend fun findForTextTab(query: String,source:String): List<NotebookMeta> {
+    val ids = repository.matchingPages(query,source)
+    return uiState.value.allActiveNotebooks.mapNotNull { b-> ids[b.id]?.takeUnless{b.isLocked}?.let{b.copy(lastViewedPageIndex=it)} }
   }
 
   fun onSearchQueryChange(query: String) {
@@ -600,6 +600,19 @@ class NotebookListViewModel(
     filterState.update { it.copy(selectedFolderId = folderId) }
   }
 
+  val newFolder=androidx.compose.runtime.mutableStateOf<NotebookFolder?>(null)
+  fun reviseNewFolder(original:NotebookFolder,parent:String?,remove:Boolean) {
+    newFolder.value=null
+    viewModelScope.launch {
+      try{
+        if(repository.reviseEmptyFolder(original,parent,remove))
+          reportStatus(if(remove)"空のフォルダの作成を取り消しました" else "フォルダを移動しました")
+        else reportStatus("内容か保存先が変わったため、操作を中止しました")
+      }catch(c:kotlinx.coroutines.CancellationException){throw c}
+      catch(_:Exception){reportStatus("フォルダを変更できません。保存先を確認してください")}
+    }
+  }
+
   fun createFolder(
     name: String,
     colorHex: Long = COVER_COLOR_PRESETS.first(),
@@ -607,8 +620,9 @@ class NotebookListViewModel(
     iconEmoji: String = "📁",
   ) {
     viewModelScope.launch {
-      val created = repository.createFolder(name, colorHex, parentId, iconEmoji)
-      reportStatus("フォルダ「${created.iconEmoji} ${created.name}」を作成しました")
+      try {newFolder.value=repository.createFolder(name, colorHex, parentId, iconEmoji)}
+      catch(c:kotlinx.coroutines.CancellationException){throw c}
+      catch(_:Exception){reportStatus("フォルダを作成できません。保存先を確認してください")}
     }
   }
 
@@ -996,7 +1010,7 @@ class NotebookListViewModel(
     }
   }
 
-  fun importImageAsNotebook(context: Context, uri: Uri, onCreated: (String) -> Unit, highContrast: Boolean = false) {
+  fun importImageAsNotebook(context: Context, uri: Uri, onCreated: (String) -> Unit, highContrast: Boolean = false, angle:Int=0, margin:Float=24f) {
     val targetFolderId = uiState.value.selectedFolderId
     viewModelScope.launch {
       var temp: java.io.File? = null
@@ -1030,21 +1044,22 @@ class NotebookListViewModel(
             BitmapFactory.decodeFile(dest.absolutePath, opts)
             opts.outWidth to opts.outHeight
           }
-          val maxW = PageMeta.DEFAULT_PAGE_WIDTH_DP - 48f
-          val maxH = PageMeta.DEFAULT_PAGE_HEIGHT_DP - 48f
+          val maxW = PageMeta.DEFAULT_PAGE_WIDTH_DP - 2*margin
+          val maxH = PageMeta.DEFAULT_PAGE_HEIGHT_DP - 2*margin
           val natW = imgDims.first.coerceAtLeast(1).toFloat()
           val natH = imgDims.second.coerceAtLeast(1).toFloat()
-          val scale = minOf(maxW / natW, maxH / natH)
-          val fitW = (natW * scale).coerceIn(120f, maxW)
-          val fitH = (natH * scale).coerceIn(120f, maxH)
-          val startX = ((PageMeta.DEFAULT_PAGE_WIDTH_DP - fitW) * 0.5f).coerceAtLeast(16f)
+          val scale = if(angle%180==0) minOf(maxW / natW, maxH / natH) else minOf(maxH/natW,maxW/natH)
+          val fitW = natW * scale
+          val fitH = natH * scale
+          val startX = (PageMeta.DEFAULT_PAGE_WIDTH_DP - fitW) * 0.5f
           repository.savePageObjects(
             created.id,
             firstPageId,
-            PageObjects(images = listOf(ImageItem(fileName = fileName, x = startX, y = 32f, widthDp = fitW, heightDp = fitH))),
+            PageObjects(images = listOf(ImageItem(fileName = fileName, x = startX, y = (PageMeta.DEFAULT_PAGE_HEIGHT_DP-fitH)/2, rotationDegrees=angle.toFloat(), widthDp = fitW, heightDp = fitH))),
           )
         }
       }
+      discardCapture(context,uri)
       onCreated(created.id)
       } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
       catch (_: OutOfMemoryError) { reportStatus("写真を処理するメモリが足りません。元の写真で試してください") }
@@ -1643,12 +1658,18 @@ class NotebookListViewModel(
     }
   }
 
-  fun importOfficeOrEpub(context: Context, uri: Uri, onOpenNotebook: (String) -> Unit) {
+  private var officeJob:kotlinx.coroutines.Job?=null
+  val preparingOffice=androidx.compose.runtime.mutableStateOf(false)
+  fun cancelOffice(){officeJob?.cancel()}
+
+  fun importOfficeOrEpub(context: Context, uri: Uri, onOpenNotebook: (String) -> Unit,firstSection:Int=1) {
     val fileName = resolveFileName(context, uri)
     val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
     val baseTitle = fileName.substringBeforeLast('.').ifBlank { "変換インポート" }
     val folderId = uiState.value.selectedFolderId
-    viewModelScope.launch {
+    if(officeJob?.isActive==true)return
+    officeJob=viewModelScope.launch {
+      preparingOffice.value=true
       remoteState.update { it.copy(isV35Busy = true) }
       val meta = try {
         repository.importOfficeOrEpubAsNotebook(
@@ -1656,14 +1677,21 @@ class NotebookListViewModel(
         uri = uri,
         title = baseTitle,
           extensionLower = ext,
+          firstSection=firstSection,
           folderId = folderId,
         )
       } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+      catch (_:OutOfMemoryError){reportStatus("資料を分割してから再試行してください");return@launch}
+      catch (_:IllegalArgumentException){reportStatus("資料が大きすぎるか形式が不正です。分割して再試行してください");return@launch}
       catch (_: Exception) {
         reportStatus("ファイルを読み込めません。接続と保存先を確認してください")
         return@launch
-      } finally { remoteState.update { it.copy(isV35Busy = false) } }
+      } finally { preparingOffice.value=false;remoteState.update { it.copy(isV35Busy = false) } }
       if (meta != null) {
+        runCatching {
+          context.contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          context.getSharedPreferences("import_sources",0).edit().putString(meta.id,uri.toString()).apply()
+        }
         reportStatus("「${meta.title}」を取り込みました")
         onOpenNotebook(meta.id)
       } else {

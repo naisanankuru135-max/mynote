@@ -217,6 +217,11 @@ import com.mynote.app.data.StylusButtonAction
 import com.mynote.app.data.TapeItem
 import com.mynote.app.data.ToolbarPosition
 import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.flow.first
+import com.mynote.app.data.canPreview
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.layout.BoxWithConstraints
 import android.net.Uri
 import com.mynote.app.data.CanvasSnapEngine
 import com.mynote.app.data.FsrsRating
@@ -242,7 +247,21 @@ fun EditorScreen(
       }
     }
   }
-  var splitSecondaryNotebookId by remember(notebookId) { mutableStateOf<String?>(null) }
+  val paneContext=androidx.compose.ui.platform.LocalContext.current
+  val panes=remember(notebookId){PaneSession(paneContext,notebookId)}
+  var splitSecondaryNotebookId by panes.secondary
+  LaunchedEffect(panes){
+    val requested=panes.requested ?:return@LaunchedEffect
+    panes.prefs.edit().remove("launch").apply()
+    repository.refreshNotebooks()
+    val folders=repository.folders.first().associateBy{it.id}
+    val second=requested.substringAfter('|')
+    if(second!=notebookId && repository.notebooks.first().any{it.id==second&&it.canPreview(folders)}){
+      panes.reversed=panes.prefs.getBoolean("reverse$requested",false)
+      panes.linked=panes.prefs.getBoolean("linked$requested",false)
+      splitSecondaryNotebookId=second
+    }
+  }
   var splitWarningMessage by remember { mutableStateOf<String?>(null) }
   val density = LocalDensity.current.density
   val isLandscape = (LocalWindowInfo.current.containerSize.width / density) >= 720f
@@ -264,6 +283,7 @@ fun EditorScreen(
         onBack = onBack,
         onOpenNotebook = onOpenNotebook,
         onRequestSplitNote = requestSplit,
+        panes=panes,
         paneKey = "primary",
         modifier = paneMod,
       )
@@ -281,6 +301,7 @@ fun EditorScreen(
           onBack = { splitSecondaryNotebookId = null },
           onOpenNotebook = onOpenNotebook,
           onRequestSplitNote = requestSplit,
+          panes=panes,
           paneKey = "secondary",
           modifier = paneMod,
         )
@@ -290,24 +311,26 @@ fun EditorScreen(
 
   Box(modifier = modifier.fillMaxSize()) {
     if (secondaryId != null && secondaryPane != null) {
+      val firstPane=if(panes.reversed)secondaryPane else primaryPane
+      val secondPane=if(panes.reversed)primaryPane else secondaryPane
       if (isLandscape) {
         Row(modifier = Modifier.fillMaxSize()) {
           Box(modifier = Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
-            primaryPane(Modifier.fillMaxSize().trackPane(false).border(2.dp,if (!secondaryActive) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(6.dp)))
+            firstPane(Modifier.fillMaxSize().trackPane(panes.reversed).border(2.dp,if (!secondaryActive) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(6.dp)))
           }
           Box(modifier = Modifier.width(2.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
           Box(modifier = Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
-            secondaryPane(Modifier.fillMaxSize().trackPane(true).border(2.dp, if (secondaryActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp)))
+            secondPane(Modifier.fillMaxSize().trackPane(!panes.reversed).border(2.dp, if (secondaryActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp)))
           }
         }
       } else {
         Column(modifier = Modifier.fillMaxSize()) {
           Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-            primaryPane(Modifier.fillMaxSize().trackPane(false).border(2.dp,if (!secondaryActive) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(6.dp)))
+            firstPane(Modifier.fillMaxSize().trackPane(panes.reversed).border(2.dp,if (!secondaryActive) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(6.dp)))
           }
           Box(modifier = Modifier.height(2.dp).fillMaxWidth().background(MaterialTheme.colorScheme.outlineVariant))
           Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-            secondaryPane(Modifier.fillMaxSize().trackPane(true).border(2.dp, if (secondaryActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp)))
+            secondPane(Modifier.fillMaxSize().trackPane(!panes.reversed).border(2.dp, if (secondaryActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp)))
           }
         }
       }
@@ -330,6 +353,7 @@ fun EditorScreen(
 
 @Composable
 private fun SingleEditorPane(
+  panes:PaneSession,
   notebookId: String,
   initialPageIndex: Int,
   repository: NotebookRepository,
@@ -367,6 +391,7 @@ private fun SingleEditorPane(
   )
 
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  TrackPanes(panes,notebookId,viewModel)
   val density = LocalDensity.current.density
   val snackbarHostState = remember { SnackbarHostState() }
 
@@ -386,7 +411,13 @@ private fun SingleEditorPane(
   val writingRail = remember(notebookId, density, viewportSize) { WritingRail(12f * density) }
   val onRailProximity: (Offset?) -> Unit = writingRail::move
   var showZoomControls by remember { mutableStateOf(false) }
+  var muteGuide by remember{mutableStateOf(false)}
+  var verticalGuide by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(false)}
+  var millimeterRuler by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(false)}
+  var guideWidth by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(76)}
+  LaunchedEffect(muteGuide){if(muteGuide){kotlinx.coroutines.delay(1600);muteGuide=false}}
   val onWritingStart: () -> Unit = {
+    if(uiState.settings.readingRulerEnabled)muteGuide=true
     showTabs = false
     showZoomControls = false
     showBrushQuickPanel = false
@@ -406,6 +437,7 @@ private fun SingleEditorPane(
   var showGeminiStudioSheet by remember { mutableStateOf(false) }
   var showTimelapseSheet by remember { mutableStateOf(false) }
   var showMoreMenuSheet by androidx.compose.runtime.saveable.rememberSaveable(notebookId) { mutableStateOf(false) }
+  var compareCovers by remember(notebookId){mutableStateOf(false)}
   var confirmCover by remember { mutableStateOf(false) }
   var returnToDirectory by androidx.compose.runtime.saveable.rememberSaveable(notebookId) { mutableStateOf<String?>(null) }
   var activeV35Dialog by androidx.compose.runtime.saveable.rememberSaveable(notebookId) { mutableStateOf<String?>(null) }
@@ -423,6 +455,14 @@ private fun SingleEditorPane(
         ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED,
     )
   }
+  var viewingAngle by androidx.compose.runtime.saveable.rememberSaveable(notebookId){mutableStateOf(0)}
+  var colorsDialog by remember{mutableStateOf(false)}
+  var inversePhoto by androidx.compose.runtime.saveable.rememberSaveable(notebookId){mutableStateOf(false)}
+  var inverseText by androidx.compose.runtime.saveable.rememberSaveable(notebookId){mutableStateOf(false)}
+  var showReferences by remember(notebookId){mutableStateOf(false)}
+  val webSession=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+  val studyHolder=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+  var showStudy by androidx.compose.runtime.saveable.rememberSaveable(notebookId){mutableStateOf(false)}
   var showSplitPicker by remember { mutableStateOf(false) }
   var showPaperStudioSheet by androidx.compose.runtime.saveable.rememberSaveable(notebookId) { mutableStateOf(false) }
   var showCopyPageNotebookDialog by remember { mutableStateOf(false) }
@@ -543,15 +583,9 @@ private fun SingleEditorPane(
     }
   }
 
-  var pendingImages by remember { mutableStateOf(emptyList<Uri>()) }
+  var pendingImages by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(emptyList<Uri>()) }
   var fixedImage by remember { mutableStateOf(false) }
-  if (pendingImages.isNotEmpty()) {
-    ImagePlacement(pendingImages, uiState.currentPageIndex + 1, fixedImage, uiState.meta?.mode == NotebookMode.PAGED, { pendingImages = emptyList() }, uiState.currentPage, viewportCenterWorld) { images, fixed, scale, shift, separate ->
-      pendingImages = emptyList()
-      if (fixed) viewModel.addBackgroundDecorFromUri(context, images.first())
-      else viewModel.insertImages(context, images, viewportCenterWorld + Offset(shift, 0f), scale, separate)
-    }
-  }
+
   val bgDecorImageLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.OpenDocument(),
   ) { uri ->
@@ -591,32 +625,44 @@ private fun SingleEditorPane(
   val audioImportLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.OpenDocument(),
   ) { uri ->
-    if (uri != null) viewModel.importAudioFile(context, uri)
+    if (uri != null) viewModel.importAudioFile(context, uri) else showMoreMenuSheet=true
   }
 
+  var replaceIndex by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf<Int?>(null)}
   val scanLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.StartIntentSenderForResult(),
   ) { res ->
     if (res.resultCode == Activity.RESULT_OK) {
       val scan = GmsDocumentScanningResult.fromActivityResultIntent(res.data)
       fixedImage = false
-      pendingImages = scan?.pages.orEmpty().map { it.imageUri }
-    }
+      val result=scan?.pages.orEmpty().map { it.imageUri }
+      val at=replaceIndex
+      if(at==null) pendingImages=result
+      else if(result.size==1 && at in pendingImages.indices) pendingImages=pendingImages.toMutableList().apply{set(at,result.first())}
+    }else if(replaceIndex==null)showInsertSheet=true
+    replaceIndex=null
   }
 
   fun launchEditorScan() {
     val act = context as? Activity ?: return
     val opts = GmsDocumentScannerOptions.Builder()
       .setGalleryImportAllowed(true)
-      .setPageLimit(3)
+      .setPageLimit(if(replaceIndex==null)12 else 1)
       .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
       .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
       .build()
     GmsDocumentScanning.getClient(opts).getStartScanIntent(act)
       .addOnSuccessListener { sender -> scanLauncher.launch(IntentSenderRequest.Builder(sender).build()) }
-      .addOnFailureListener { e -> viewModel.reportStatus("スキャン起動エラー: ${e.message}") }
+      .addOnFailureListener { e -> replaceIndex=null;viewModel.reportStatus("スキャン起動エラー: ${e.message}") }
   }
 
+  if (pendingImages.isNotEmpty()) {
+    ImagePlacement(pendingImages, uiState.currentPageIndex + 1, fixedImage, uiState.meta?.mode == NotebookMode.PAGED, { pendingImages = emptyList() }, uiState.currentPage, viewportCenterWorld,{order,i->pendingImages=order;replaceIndex=i;launchEditorScan()}) { images, fixed, scale, shift, separate, plan ->
+      pendingImages = emptyList()
+      if (fixed) viewModel.addBackgroundDecorFromUri(context, images.first(), plan)
+      else viewModel.insertImages(context, images, viewportCenterWorld + Offset(shift, 0f), scale, separate, plan)
+    }
+  }
   val pdfCreateLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("application/pdf"),
   ) { uri ->
@@ -633,6 +679,7 @@ private fun SingleEditorPane(
   val pngCreateLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("image/png"),
   ) { uri ->
+    if(uri==null) showExportSheet=true
     if (uri != null) {
       val stream = output(uri, "PNG")
       if (stream != null) {
@@ -647,6 +694,7 @@ private fun SingleEditorPane(
   val markdownCreateLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("text/markdown"),
   ) { uri ->
+    if(uri==null) showExportSheet=true
     if (uri != null) {
       output(uri, "Markdown")?.let { out ->
         viewModel.exportMarkdown(out) {}
@@ -673,8 +721,9 @@ private fun SingleEditorPane(
   val ankiCsvCreateLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("text/csv"),
   ) { uri ->
+    if(uri==null) showExportSheet=true
     if (uri != null) {
-      context.contentResolver.openOutputStream(uri)?.let { out ->
+      output(uri,"ファイル")?.let { out ->
         viewModel.exportAnkiCsv(out) {}
       }
     }
@@ -683,8 +732,9 @@ private fun SingleEditorPane(
   val gifCreateLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("image/gif"),
   ) { uri ->
+    if(uri==null) showExportSheet=true
     if (uri != null) {
-      context.contentResolver.openOutputStream(uri)?.let { out ->
+      output(uri,"ファイル")?.let { out ->
         viewModel.exportTimelapseGif(out) {}
       }
     }
@@ -693,6 +743,7 @@ private fun SingleEditorPane(
   val mp4CreateLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("video/mp4"),
   ) { uri ->
+    if(uri==null) showExportSheet=true
     if (uri != null) {
       viewModel.exportTimelapseMp4(uri) {}
     }
@@ -701,8 +752,9 @@ private fun SingleEditorPane(
   val backupCreateLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("application/zip"),
   ) { uri ->
+    if(uri==null) showExportSheet=true
     if (uri != null) {
-      val stream = context.contentResolver.openOutputStream(uri)
+      val stream = output(uri,"ファイル")
       if (stream != null) viewModel.exportBackupZip(stream) {}
     }
   }
@@ -710,12 +762,14 @@ private fun SingleEditorPane(
   val mergePdfLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.OpenDocument(),
   ) { uri ->
+    if(uri==null) showMoreMenuSheet=true
     if (uri != null) viewModel.mergeExternalPdfIntoNotebook(context, uri)
   }
 
   val extractPdfCreateLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("application/pdf"),
   ) { uri ->
+    if(uri==null) showExportSheet=true
     if (uri != null) {
       viewModel.extractPagesToPdf(context, pendingExtractPages, uri)
     }
@@ -724,8 +778,9 @@ private fun SingleEditorPane(
   val audioZipCreateLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("application/zip"),
   ) { uri ->
+    if(uri==null) showExportSheet=true
     if (uri != null) {
-      context.contentResolver.openOutputStream(uri)?.let { out ->
+      output(uri,"ファイル")?.let { out ->
         viewModel.exportAllAudioZip(out)
       }
     }
@@ -734,50 +789,59 @@ private fun SingleEditorPane(
   val fontPickerLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocument(),
   ) { uri ->
+    if(uri==null) showMoreMenuSheet=true
     if (uri != null) viewModel.importCustomFontFile(context, uri)
   }
   val mdImportLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocument(),
   ) { uri ->
+    if(uri==null) showMoreMenuSheet=true
     if (uri != null) viewModel.importDocumentMarkdown(context, uri)
   }
   val mdExportLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("text/markdown"),
   ) { uri ->
-    if (uri != null) context.contentResolver.openOutputStream(uri)?.let { viewModel.exportDocumentMarkdown(it) }
+    if(uri==null) showExportSheet=true
+    if (uri != null) output(uri,"ファイル")?.let { viewModel.exportDocumentMarkdown(it) }
   }
   val docxExportLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
   ) { uri ->
-    if (uri != null) runCatching { context.contentResolver.openOutputStream(uri) }.getOrNull()
+    if(uri==null) showExportSheet=true
+    if (uri != null) runCatching { output(uri,"ファイル") }.getOrNull()
       ?.let { viewModel.exportNotebookDocx(it) } ?: viewModel.reportStatus("保存先を開けません。別の場所を選択してください")
   }
   val pptxExportLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.presentationml.presentation"),
   ) { uri ->
-    if (uri != null) runCatching { context.contentResolver.openOutputStream(uri) }.getOrNull()
+    if(uri==null) showExportSheet=true
+    if (uri != null) runCatching { output(uri,"ファイル") }.getOrNull()
       ?.let { viewModel.exportNotebookPptx(it) } ?: viewModel.reportStatus("保存先を開けません。別の場所を選択してください")
   }
   val dxfExportLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("application/dxf"),
   ) { uri ->
-    if (uri != null) context.contentResolver.openOutputStream(uri)?.let { viewModel.exportCurrentPageDxf(it) }
+    if(uri==null) showExportSheet=true
+    if (uri != null) output(uri,"ファイル")?.let { viewModel.exportCurrentPageDxf(it) }
   }
   val psdExportLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("image/vnd.adobe.photoshop"),
   ) { uri ->
-    if (uri != null) context.contentResolver.openOutputStream(uri)?.let { viewModel.exportCurrentPagePsd(it) }
+    if(uri==null) showExportSheet=true
+    if (uri != null) output(uri,"ファイル")?.let { viewModel.exportCurrentPagePsd(it) }
   }
   val cleanSvgExportLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("image/svg+xml"),
   ) { uri ->
-    if (uri != null) context.contentResolver.openOutputStream(uri)?.let { viewModel.exportCurrentPageCleanSvg(it) }
+    if(uri==null) showExportSheet=true
+    if (uri != null) output(uri,"ファイル")?.let { viewModel.exportCurrentPageCleanSvg(it) }
   }
   val tiledPdfExportLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("application/pdf"),
   ) { uri ->
+    if(uri==null) showExportSheet=true
     if (uri != null) {
-      context.contentResolver.openOutputStream(uri)?.let {
+      output(uri,"ファイル")?.let {
         viewModel.exportInfiniteTiledPdf(context, pendingExportTileSize, it)
       }
     }
@@ -785,13 +849,15 @@ private fun SingleEditorPane(
   val ankiApkgExportLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
   ) { uri ->
+    if(uri==null) showExportSheet=true
     if (uri != null) {
-      context.contentResolver.openOutputStream(uri)?.let { viewModel.exportNotebookAnkiApkg(context, it) }
+      output(uri,"ファイル")?.let { viewModel.exportNotebookAnkiApkg(context, it) }
     }
   }
   val editableDiagramPptxLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.presentationml.presentation"),
   ) { uri ->
+    if(uri==null) showExportSheet=true
     if (uri != null) {
       viewModel.exportEditableDiagramPptx(uri)
     }
@@ -799,6 +865,7 @@ private fun SingleEditorPane(
   val videoPickerLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocument(),
   ) { uri ->
+    if(uri==null) showMoreMenuSheet=true
     if (uri != null) {
       runCatching {
         context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -1227,15 +1294,18 @@ private fun SingleEditorPane(
         }
 
         uiState.webSearchInitialQuery?.let { query ->
+          webSession.SaveableStateProvider(query) {
           InAppGoogleSearchPanel(
             initialQuery = query,
+            onQuote={viewModel.addTextBox(it,viewportCenterWorld)},
             onInsertLinkBookmark = { title, url ->
               viewModel.addBookmark(title.take(40).ifBlank { url.take(40) }, viewportCenterWorld, webUrl = url)
             },
-            onInsertScreenClip = { bmp -> viewModel.insertCapturedBitmap(bmp, viewportCenterWorld) },
+            onInsertScreenClip = { bmp,source -> viewModel.insertCapturedBitmap(bmp, viewportCenterWorld,source) },
             onClose = viewModel::clearWebSearchQuery,
             modifier = Modifier.fillMaxSize(),
           )
+          }
         }
 
         // 8a-2. C-36: Dedicated Non-Modal Wikipedia Sidebar
@@ -1306,7 +1376,13 @@ private fun SingleEditorPane(
         }
 
         if (uiState.showQuickAccessDrawer) {
-          QuickAccessPanel(uiState.smartAccessBundle, uiState.quickAccessFailed, viewModel::refreshSmartAccessBundle,
+          val library by repository.notebooks.collectAsStateWithLifecycle(initialValue=emptyList())
+          val directories by repository.folders.collectAsStateWithLifecycle(initialValue=emptyList())
+          val allowed=remember(library,directories){
+            val tree=directories.associateBy{it.id}
+            library.filter{it.canPreview(tree)}.mapTo(hashSetOf()){it.id}
+          }
+          QuickAccessPanel(uiState.smartAccessBundle, uiState.quickAccessFailed, viewModel::refreshSmartAccessBundle, allowed=allowed,
             open = { id, index -> if (id == notebookId) viewModel.selectPage(index) else onOpenNotebook(id, index) },
             close = viewModel::closeDock)
         }
@@ -1443,6 +1519,11 @@ private fun SingleEditorPane(
       // Keep canvas, reading aids and controls in separate Compose restart scopes.
       // Inlining them all into Scaffold's content exceeds the JVM method size limit.
       EditorOverlay(meta.mode != NotebookMode.DOCUMENT) {
+      androidx.compose.runtime.CompositionLocalProvider(PhotoNegative provides inversePhoto,TextNegative provides inverseText){
+      BoxWithConstraints(Modifier.fillMaxSize()){
+      val angle=if(uiState.isReadingMode)viewingAngle else 0
+      val fit=if(angle%180==0)1f else minOf(maxWidth.value/maxHeight.value.coerceAtLeast(1f),maxHeight.value/maxWidth.value.coerceAtLeast(1f))
+      Box(Modifier.fillMaxSize().graphicsLayer{rotationZ=angle.toFloat();scaleX=fit;scaleY=fit}){
       // 1. Vector Paper / PDF / Infinite Canvas / Vertical Strip / 2-Page Spread / 4-Page Grid / Fold Compare
       val renderObjectsOverlay: @Composable (PageMeta, PageObjects, CanvasCamera, Boolean) -> Unit =
         { targetPage, targetObjects, targetCamera, isActivePage ->
@@ -1547,6 +1628,7 @@ private fun SingleEditorPane(
             effectivePageHeightDp = targetPage.effectiveHeightDp,
             rulerOriginXDp = uiState.rulerOriginXDp,
             rulerAngleDeg = uiState.rulerAngleDeg,
+            millimeterRuler=millimeterRuler,
             onMoveRulerDelta = viewModel::moveRuler,
             onRotateRuler = viewModel::rotateRuler,
             isProtractorVisible = isActivePage && uiState.isProtractorVisible,
@@ -2319,6 +2401,7 @@ private fun SingleEditorPane(
       }
       }
 
+      } } }
       // 3c. Eye-Care Warm Tint & Draggable 1-Line Reading Ruler Mask (Items 30, 31)
       if (uiState.settings.eyeCareFilterEnabled) {
         Box(
@@ -2327,7 +2410,34 @@ private fun SingleEditorPane(
             .background(Color(0xFFFFB74D).copy(alpha = uiState.settings.eyeCareStrength)),
         )
       }
-      EditorOverlay(uiState.settings.readingRulerEnabled) {
+      if((uiState.isRulerVisible || uiState.settings.readingRulerEnabled)&&!muteGuide&&!uiState.isFocusMode) {
+        Surface(Modifier.align(Alignment.CenterEnd),shape=RoundedCornerShape(14.dp)){
+          Column{
+            if(uiState.isRulerVisible){
+              TextButton(viewModel::setRulerLock){Text(if(uiState.angleLocked)"固定中" else "角度固定")}
+              TextButton(viewModel::setSnap){Text(if(uiState.rulerSnap)"吸着中" else "自由")}
+              TextButton({millimeterRuler=!millimeterRuler}){Text(if(millimeterRuler)"目盛 1mm" else "目盛 10dp")}
+            }
+            if(uiState.settings.readingRulerEnabled){
+              TextButton({verticalGuide=!verticalGuide}){Text(if(verticalGuide)"縦書き" else "横書き")}
+              TextButton({guideWidth=when(guideWidth){76->36;36->52;else->76}}){Text("幅 $guideWidth")}
+              TextButton({viewModel.moveReadingRuler((if(verticalGuide)-1f else 1f)*guideWidth*density/
+                (if(verticalGuide)viewportSize.width else viewportSize.height).coerceAtLeast(1))}){Text("次の行")}
+            }
+          }
+        }
+      }
+      EditorOverlay(uiState.settings.readingRulerEnabled&&!muteGuide&&verticalGuide){
+        val frac=uiState.readingRulerOverlayYFraction.coerceIn(0.12f,0.85f)
+        Row(Modifier.fillMaxSize()){
+          Box(Modifier.weight(frac).fillMaxHeight().background(Color.Black.copy(alpha=.36f)))
+          Box(Modifier.width(guideWidth.dp).fillMaxHeight().border(2.dp,Color(0xff38bdf8)).pointerInput(Unit){
+            detectHorizontalDragGestures{_,dx->viewModel.moveReadingRuler(dx/viewportSize.width.coerceAtLeast(1))}
+          })
+          Box(Modifier.weight(1-frac).fillMaxHeight().background(Color.Black.copy(alpha=.36f)))
+        }
+      }
+      EditorOverlay(uiState.settings.readingRulerEnabled&&!muteGuide&&!verticalGuide) {
         val frac = uiState.readingRulerOverlayYFraction.coerceIn(0.12f, 0.85f)
         Column(modifier = Modifier.fillMaxSize()) {
           Box(
@@ -2339,7 +2449,7 @@ private fun SingleEditorPane(
           Row(
             modifier = Modifier
               .fillMaxWidth()
-              .height(76.dp)
+              .height(guideWidth.dp)
               .border(2.dp, Color(0xFF38BDF8)),
             verticalAlignment = Alignment.CenterVertically,
           ) {
@@ -2455,9 +2565,9 @@ private fun SingleEditorPane(
 
           if (temporaryInk) TextButton({temporaryInk=false;viewModel.toggleReadingMode()}) {Text("閲覧に戻る")}
           if (meta.mode != NotebookMode.DOCUMENT) EditorModes(page.id,page.pdfPageIndex != null,
-            uiState.activeTool,viewModel::selectTool,{viewModel.addTextBox(it,viewportCenterWorld)},
+            uiState.activeTool,viewModel::modeTool,{viewModel.addTextBox(it,viewportCenterWorld)},
             {viewModel.loadCurrentPageFormFields(); activeV35Dialog="form_sig"},
-            meta.mode==NotebookMode.PAGED && uiState.currentPageIndex==uiState.pages.lastIndex,viewModel::addPage)
+            meta.mode==NotebookMode.PAGED && uiState.currentPageIndex==uiState.pages.lastIndex,viewModel::addPage,if(page.pdfPageIndex!=null || page.memoFor!=null) ({showStudy=true}) else null)
           if (if (simple) showTabs else uiState.openTabMetas.size > 1) {
             Row(
               modifier = Modifier
@@ -2643,6 +2753,7 @@ private fun SingleEditorPane(
           shadowElevation = 4.dp,
         ) {
           Row(Modifier.horizontalScroll(rememberScrollState())) {
+            TextButton({viewingAngle=(viewingAngle+90)%360}){Text("表示だけ回転 ${viewingAngle}°")}
             TextButton({annotate=!annotate;readingPrefs.edit().putBoolean("pen",annotate).apply()}) {
               Text(if(annotate) "ペンタップで追記" else "ペン入力オフ")
             }
@@ -3118,11 +3229,16 @@ private fun SingleEditorPane(
         )
       }
 
-      if (spotlight != null || uiState.isZoomBoxVisible && !uiState.isReadingMode) {
+      if (uiState.quotation!=null || spotlight != null || uiState.isZoomBoxVisible && !uiState.isReadingMode) {
         val anchor = if (isContinuousStrip) stripMetrics.getOrNull(uiState.currentPageIndex)?.origin ?: Offset.Zero else Offset.Zero
         val accent = MaterialTheme.colorScheme.primary
         androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
           fun screen(x: Float, y: Float) = uiState.camera.worldToScreenPoint(anchor + Offset(x, y), density)
+          uiState.quotation?.takeIf{it.first==uiState.currentPage?.id}?.second?.let { area->
+            val tl=screen(area.left,area.top)
+            val br=screen(area.right,area.bottom)
+            drawRect(accent,tl,androidx.compose.ui.geometry.Size(br.x-tl.x,br.y-tl.y),style=androidx.compose.ui.graphics.drawscope.Stroke(3.dp.toPx()))
+          }
           spotlight?.takeIf { it.first == uiState.currentPageIndex }?.let { (_, y) ->
             val top = screen(0f, y).y
             drawRect(accent.copy(alpha = .2f), Offset(0f, top), androidx.compose.ui.geometry.Size(size.width, 32.dp.toPx()))
@@ -3145,6 +3261,7 @@ private fun SingleEditorPane(
           strokeRenderer = strokeRenderer,
           onStrokesFinished = { strokes -> viewModel.onStrokesFinished(strokes, isPageLocalCoordinates = true) },
           onAdvanceRight = { viewModel.advanceZoomBox(carriageReturn = false) },
+          margin=uiState.marginForZoom,changeMargin=viewModel::nextZoomMargin,
           onCarriageReturn = { viewModel.advanceZoomBox(carriageReturn = true) },
           onMoveTarget = viewModel::moveZoomBox,
           onClose = viewModel::toggleZoomBox,
@@ -3406,6 +3523,7 @@ private fun SingleEditorPane(
 
   if (showLayerSheet) {
     LayerManagerSheet(
+      previews=uiState.layerStrokes,
       layers = page.layers,
       activeLayerId = uiState.activeLayerId,
       canRestoreLayer = uiState.canRestoreLayer,
@@ -3670,6 +3788,20 @@ private fun SingleEditorPane(
     )
   }
 
+  if(colorsDialog) AlertDialog({colorsDialog=false},title={Text("画面のみ反転")},text={
+    Column {
+      Text("書き出しは元の色です")
+      TextButton(viewModel::toggleSmartInversion){Text("紙・PDF "+if(uiState.smartInversion)"反転中" else "原色")}
+      TextButton({inverseText=!inverseText}){Text("配置した文字 "+if(inverseText)"反転中" else "標準")}
+      TextButton({inversePhoto=!inversePhoto}){Text("写真 "+if(inversePhoto)"反転中" else "原色")}
+    }
+  },confirmButton={TextButton({colorsDialog=false}){Text("閉じる")}})
+  if(showReferences) References(repository,uiState,viewModel,onOpenNotebook){showReferences=false}
+  if(showStudy) studyHolder.SaveableStateProvider(notebookId){StudyPages(uiState,viewModel,{ selection ->
+    pendingPdfExportOpts=com.mynote.app.data.PdfExportOptions(pageSelection=selection)
+    pdfCreateLauncher.launch("${meta.title}_教材.pdf")
+  }){showStudy=false}}
+
   if (showSplitPicker) {
     SplitNotebookPickerDialog(
       notebooks = uiState.otherNotebooks,
@@ -3681,6 +3813,29 @@ private fun SingleEditorPane(
     )
   }
 
+  if(compareCovers) AlertDialog({compareCovers=false},title={Text("表紙を選択")},text={
+    Row(Modifier.horizontalScroll(rememberScrollState())){
+      for(option in listOf("先頭","現在のページ","自作表紙")){
+        val sample=when(option){
+          "先頭"->uiState.pages.firstOrNull()
+          "現在のページ"->uiState.currentPage
+          else->uiState.pages.firstOrNull{it.isCoverPage}
+        }
+        Column(horizontalAlignment=Alignment.CenterHorizontally){
+          if(sample!=null) MiniPage(repository,meta,sample)
+          else Box(Modifier.size(88.dp),contentAlignment=Alignment.Center){Text("＋")}
+          TextButton({
+            compareCovers=false
+            when(option){
+              "先頭"->viewModel.useFirstPageCover()
+              "現在のページ"->viewModel.coverFromPage()
+              else->if(sample==null)confirmCover=true else viewModel.coverFromPage(sample.id)
+            }
+          }){Text(option)}
+        }
+      }
+    }
+  },confirmButton={TextButton({compareCovers=false}){Text("閉じる")}})
   if (confirmCover) ConfirmCover({ confirmCover = false }, viewModel::openOrAddCoverPage, viewModel::useFirstPageCover) {
     uiState.pages.firstOrNull()?.let { MiniPage(repository,meta,it) }
   }
@@ -3704,6 +3859,7 @@ private fun SingleEditorPane(
             if (page.pdfPageIndex != null) viewModel.selectTool(EditorTool.PDF_TEXT_EDIT)
             else android.widget.Toast.makeText(context,"PDFのページを開いてください",android.widget.Toast.LENGTH_LONG).show()
           })
+          if(uiState.pages.any{it.pdfPageIndex!=null}) action("表示・移動","教材＋メモ",true){showStudy=true}
           action("編集・挿入", "挿入・余白・表", !meta.hasPdf) { showInsertSheet = true }
           action("編集・挿入", "元に戻す", run = viewModel::undo)
           action("編集・挿入", "やり直し", run = viewModel::redo)
@@ -3712,10 +3868,27 @@ private fun SingleEditorPane(
         if (meta.mode == NotebookMode.PAGED) action("表示・移動","左へ90°回転",run = viewModel::rotateBack)
         if (meta.mode == NotebookMode.PAGED) action("表示・移動", "ページ一覧・目次・しおり") { showPageOverviewSheet = true }
         action("表示・移動", "閲覧モード", meta.hasPdf, viewModel::toggleReadingMode)
+        context.getSharedPreferences("import_sources",0).getString(notebookId,null)?.let { source ->
+          action("表示・移動","取り込み元の資料を開く"){
+            runCatching {
+              context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(source)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            }.onFailure{viewModel.reportStatus("原本を開けません。保存場所と対応アプリを確認してください")}
+          }
+        }
+        action("表示・移動","移動履歴とリンク",true){showReferences=true}
         action("表示・移動", "ジャンプ元へ戻る", uiState.jumpBackStack.isNotEmpty(), viewModel::navigateBackFromJump)
         action("表示・移動", "ジャンプ先へ進む", uiState.jumpForwardStack.isNotEmpty(), viewModel::navigateForwardFromJump)
         if (drawing) {
+          action("表示・移動","反転プレビュー・文字と写真"){colorsDialog=true}
+          action("表示・移動","閲覧だけ90°回転"){viewingAngle=(viewingAngle+90)%360;viewModel.toggleReadingMode()}
           action("表示・移動", if (uiState.smartInversion) "スマート反転を解除" else "スマート反転", run = viewModel::toggleSmartInversion)
+          if(panes.right!=null){
+            action("表示・移動","作業セットをホームに固定",true){panes.save();viewModel.reportStatus("両方の位置をホームに保存しました")}
+            action("表示・移動","分割を入れ替える"){panes.reversed=!panes.reversed}
+            action("表示・移動",if(panes.linked)"連動送りを解除" else "ページ送りを連動"){panes.linked=!panes.linked}
+          }
+          action("ノート・用紙","このページを表紙にする"){viewModel.coverFromPage()}
+          action("ノート・用紙","表紙を比較して選択"){compareCovers=true}
           action("ノート・用紙", "用紙と背景の編集") { showPaperStudioSheet = true }
           action("ノート・用紙", "背景画像を追加") { bgDecorImageLauncher.launch(arrayOf("image/*", "image/svg+xml")) }
         }
@@ -3798,6 +3971,9 @@ private fun SingleEditorPane(
       onInsertImage = { imageInsertLauncher.launch(arrayOf("image/*", "image/svg+xml")) },
       onInsertScan = { launchEditorScan() },
       onImportAudio = { audioImportLauncher.launch(arrayOf("audio/*")) },
+      onPinMaterial=viewModel::pinMaterial,
+      onReuseMaterial=viewModel::reuseMaterial,
+      onRepeatPlacement=viewModel::repeatPlacement,
       onInsertStamp = { stamp -> viewModel.insertCustomStamp(stamp, viewportCenterWorld) },
       onRemoveClipboard = viewModel::removeClipboard,
       onPasteClipboard = { entry -> viewModel.addTextBox(entry.text, viewportCenterWorld) },
@@ -4227,9 +4403,9 @@ private fun SingleEditorPane(
       },
     )
     "ask_latex" -> AskNotesAndLatexDialog(
-      localSearch = { words ->
-        val ids = repository.findMatchingNotebookIds(words)
-        (listOf(meta) + uiState.otherNotebooks).filter { !it.isLocked && it.deletedAtMs == null && it.id in ids }
+      localSearch = { words,source ->
+        val ids = repository.matchingPages(words,source)
+        (listOf(meta) + uiState.otherNotebooks).mapNotNull { b-> ids[b.id]?.takeUnless{b.isLocked||b.deletedAtMs!=null}?.let{b.copy(lastViewedPageIndex=it)} }
       },
       initialLatex = uiState.extractedLatexCode.orEmpty(),
       isBusy = uiState.aiBusy,

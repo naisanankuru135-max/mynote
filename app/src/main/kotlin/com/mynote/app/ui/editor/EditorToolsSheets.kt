@@ -387,6 +387,7 @@ fun PenCustomizerSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LayerManagerSheet(
+  previews:Map<String,List<com.mynote.app.data.TimedStroke>> = emptyMap(),
   layers: List<LayerMeta>,
   activeLayerId: String,
   canRestoreLayer: Boolean,
@@ -406,6 +407,16 @@ fun LayerManagerSheet(
         .padding(horizontal = 20.dp, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+      var batch by remember{mutableStateOf(setOf<String>())}
+      if(batch.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())){
+        for(label in listOf("保護","解除","非表示","表示"))TextButton({
+          for(l in layers.filter{it.id in batch}) when(label){
+            "保護","解除"->if(l.isLocked!=(label=="保護"))onToggleLock(l.id)
+            else->if(l.isVisible!=(label=="表示"))onToggleVisibility(l.id)
+          }
+          batch=emptySet()
+        }){Text(label)}
+      }
       Column(Modifier.fillMaxWidth()) {
         Text(
           text = "レイヤー (${layers.size} / ${PageMeta.MAX_LAYERS})",
@@ -455,6 +466,20 @@ fun LayerManagerSheet(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
+                androidx.compose.material3.Checkbox(layer.id in batch,{batch=if(it)batch+layer.id else batch-layer.id})
+                val lines=previews[layer.id].orEmpty()
+                val tint=MaterialTheme.colorScheme.primary
+                androidx.compose.foundation.Canvas(Modifier.size(38.dp)){
+                  for(line in lines.takeLast(64)){
+                    val inputs=line.stroke.inputs
+                    if(inputs.size>1) {
+                      val a=androidx.ink.strokes.StrokeInput();val b=androidx.ink.strokes.StrokeInput()
+                      inputs.populate(0,a);inputs.populate(inputs.size-1,b)
+                      drawLine(tint,androidx.compose.ui.geometry.Offset(a.x*size.width/800f,a.y*size.height/1100f),
+                        androidx.compose.ui.geometry.Offset(b.x*size.width/800f,b.y*size.height/1100f),1.5f)
+                    }
+                  }
+                }
                 Text(
                   text = layer.name,
                   style = MaterialTheme.typography.bodyMedium,

@@ -10,6 +10,7 @@ import android.graphics.pdf.PdfDocument
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
@@ -152,57 +153,68 @@ object OfficeAndEpubConverter {
   ): List<ExtractedSection> = withContext(Dispatchers.IO) {
     val format = extensionLower.lowercase().removePrefix(".")
     var skipped = 0
-    val entries = linkedMapOf<String, ByteArray>()
-    ZipInputStream(inputStream).use { zis ->
-      while (true) {
-        val entry = zis.nextEntry ?: break
-        if (!entry.isDirectory) {
-          val name = entry.name.lowercase()
-          val used = when (format) {
-            "docx" -> name == "word/document.xml"
-            "pptx" -> (name.startsWith("ppt/slides/slide") || name.startsWith("ppt/notesslides/notesslide")) && name.endsWith(".xml")
-            "epub" -> name.endsWith(".xhtml") || name.endsWith(".html") || name.endsWith(".htm")
-            else -> true
-          }
-          if (used) entries[entry.name] = zis.readBytes()
-          else if ("/media/" in name || "/charts/chart" in name ||
-            name.substringAfterLast('.') in setOf("jpg","jpeg","png","gif","svg","webp","mp4","mp3","bmp")) skipped++
+    val slides=sortedMapOf<Int,Pair<String,String>>()
+    val chapters=sortedMapOf<String,List<String>>()
+    var document=emptyList<ExtractedSection>()
+    var expanded=0L
+    var retained=0
+    var count=0
+    val slide=Regex("ppt/(slides/slide|notesslides/notesslide)([0-9]+)[.]xml")
+    val ctx=kotlinx.coroutines.currentCoroutineContext()
+    ZipInputStream(inputStream).use { zip ->
+      while(true){
+        ctx.ensureActive()
+        val entry=zip.nextEntry ?: break
+        require(++count<=12000){"項目数が多すぎます"}
+        val name=entry.name.lowercase()
+        val part=slide.matchEntire(name)
+        val use=when(format) {
+          "docx" -> name=="word/document.xml"
+          "pptx" -> part!=null
+          "epub" -> name.substringAfterLast('.') in setOf("htm","html","xhtml")
+          else -> false
         }
-        zis.closeEntry()
+        if(use){
+          val bytes=zip.limitedBytes(8*MIB){ctx.ensureActive()}
+          retained+=bytes.size
+          expanded+=bytes.size
+          require(retained<=24*MIB){"本文の上限を超えました。ファイルを分けてください"}
+          val text=bytes.toString(Charsets.UTF_8)
+          when(format){
+            "docx"-> document=parseDocxXml(text)
+            "pptx"->{
+              val id=part!!.groupValues[2].toInt()
+              val old=slides[id] ?: ("" to "")
+              slides[id]=if(name.startsWith("ppt/slides/")) text to old.second else old.first to text
+            }
+            "epub" -> chapters[entry.name]=stripHtmlToParagraphs(text)
+          }
+        }else{
+          if("/media/" in name || "/charts/chart" in name || name.substringAfterLast('.') in setOf("jpg","jpeg","png","gif","svg","webp","mp4","mp3","bmp"))skipped++
+          val buffer=ByteArray(16384)
+          while(true){
+            ctx.ensureActive()
+            val n=zip.read(buffer)
+            if(n<0)break
+            expanded+=n
+            require(expanded<=256L*MIB){"展開上限を超えました"}
+          }
+        }
+        require(expanded<=256L*MIB)
       }
     }
     onSkippedMedia(skipped)
-    when (format) {
-      "docx" -> {
-        val docXml = entries["word/document.xml"]?.toString(Charsets.UTF_8).orEmpty()
-        parseDocxXml(docXml)
+    when(format) {
+      "docx"->document
+      "pptx"->slides.keys.toList().mapNotNull{ num ->
+        ctx.ensureActive()
+        val (xml,notes)=slides.remove(num)!!
+        if(xml.isBlank()) null else parsePptxSlideXml(num,xml,notes)
       }
-      "pptx" -> {
-        val slideRegex = Regex("^ppt/slides/slide(\\d+)\\.xml$")
-        val slidePairs = entries.keys.mapNotNull { name ->
-          val m = slideRegex.matchEntire(name) ?: return@mapNotNull null
-          m.groupValues[1].toInt() to name
-        }.sortedBy { it.first }
-        slidePairs.map { (num, name) ->
-          val slideXml = entries[name]?.toString(Charsets.UTF_8).orEmpty()
-          val notesXml = entries["ppt/notesSlides/notesSlide$num.xml"]?.toString(Charsets.UTF_8).orEmpty()
-          parsePptxSlideXml(num, slideXml, notesXml)
-        }
+      "epub"->chapters.entries.mapIndexedNotNull{ index,(name,paras)->
+        if(paras.isEmpty())null else ExtractedSection("Chapter ${index+1}: ${name.substringAfterLast('/')}",paras)
       }
-      "epub" -> {
-        val xhtmlFiles = entries.entries
-          .filter { (k, _) ->
-            val l = k.lowercase()
-            l.endsWith(".xhtml") || l.endsWith(".html") || l.endsWith(".htm")
-          }
-          .sortedBy { it.key }
-        xhtmlFiles.mapIndexedNotNull { idx, (name, bytes) ->
-          val paras = stripHtmlToParagraphs(bytes.toString(Charsets.UTF_8))
-          if (paras.isEmpty()) null
-          else ExtractedSection("Chapter ${idx + 1}: ${name.substringAfterLast('/')}", paras)
-        }
-      }
-      else -> emptyList()
+      else ->emptyList()
     }
   }
 
@@ -237,6 +249,8 @@ object OfficeAndEpubConverter {
 
     fun startNewPage(): Canvas {
       currentPage?.let { pdf.finishPage(it) }
+      currentPage=null
+      require(pageCount<2000){"ページ数の上限を超えました"}
       pageCount++
       val info = PdfDocument.PageInfo.Builder(pageW, pageH, pageCount).create()
       val newPage = pdf.startPage(info)
@@ -245,8 +259,10 @@ object OfficeAndEpubConverter {
       return newPage.canvas.also { it.drawColor(Color.WHITE) }
     }
 
+    try {
     var activeCanvas = startNewPage()
     for (section in safeSections) {
+      kotlinx.coroutines.currentCoroutineContext().ensureActive()
       if (landscapeSlides && cursorY > margin + 20f) {
         activeCanvas = startNewPage()
       }
@@ -264,6 +280,7 @@ object OfficeAndEpubConverter {
       cursorY += hLayout.height + 10f
 
       for (para in section.bodyParagraphs) {
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
         val pLayout = StaticLayout.Builder.obtain(para, 0, para.length, bodyPaint, contentW)
           .setAlignment(Layout.Alignment.ALIGN_NORMAL)
           .setLineSpacing(2f, 1.2f)
@@ -280,10 +297,14 @@ object OfficeAndEpubConverter {
       cursorY += 12f
     }
     currentPage?.let { pdf.finishPage(it) }
+    currentPage=null
     outPdfFile.parentFile?.mkdirs()
     FileOutputStream(outPdfFile).use { fos -> pdf.writeTo(fos) }
-    pdf.close()
     pageCount
+    } finally {
+      currentPage?.let{pdf.finishPage(it)}
+      pdf.close()
+    }
   }
 
   /**

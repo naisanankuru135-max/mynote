@@ -61,7 +61,7 @@ fun WebClipperDialog(
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val host = android.net.Uri.parse(urlInput.trim()).host
-        if (!host.isNullOrBlank()) Text("出典　$host · このURLの本文のみ（リンク先は除外）")
+        if (!host.isNullOrBlank()) Text("出典　$host · 参照日 ${java.time.LocalDate.now()} ・ 本文のみ保存。画像とリンク先は未取得")
         Text("保存先　$destination\n記事本文から新しいPDFノートを作ります。URLだけを貼る場合は編集画面のブラウザを使えます。", style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(
           value = urlInput,

@@ -12,7 +12,7 @@ import androidx.compose.ui.semantics.*
 
 @Composable
 internal fun EditorModes(page: String, pdf: Boolean, tool: EditorTool, select: (EditorTool)->Unit,
-  write: (String)->Unit, sign: ()->Unit, last: Boolean, append: ()->Unit) {
+  write: (String)->Unit, sign: ()->Unit, last: Boolean, append: ()->Unit, study:(()->Unit)?=null) {
   val drafts = rememberSaveableStateHolder()
   drafts.SaveableStateProvider(page) {
     var text by rememberSaveable { mutableStateOf("") }
@@ -35,6 +35,7 @@ internal fun EditorModes(page: String, pdf: Boolean, tool: EditorTool, select: (
             typing=false
             select(EditorTool.PDF_TEXT_EDIT)
           }
+          if(study!=null) TextButton(study){Text("教材＋メモ")}
           if(last && !typing && tool!=EditorTool.PDF_TEXT_EDIT) TextButton(append){Text("次の用紙")}
         }
         if(typing && tool==EditorTool.PAN) {

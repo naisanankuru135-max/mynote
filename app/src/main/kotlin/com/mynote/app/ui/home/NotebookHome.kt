@@ -107,6 +107,7 @@ internal fun NotebookHome(
         else -> "ホームの項目は右上の設定から再表示できます。"
       }, Modifier.padding(vertical = 16.dp))
     }
+    if(ordered.isNotEmpty())item("smart-folders"){com.mynote.app.ui.editor.SavedWorkSets(ordered,open);SmartShelves(ordered,open)}
     for (section in sections) when (section) {
       "続きから" -> if (latest != null) item("resume") {
         Column {
@@ -229,11 +230,15 @@ private fun Cover(note: NotebookMeta, modifier: Modifier, preview: suspend (Note
   if (note.coverStyle == CoverStyle.FIRST_PAGE_THUMBNAIL) {
     key(note.id, note.updatedAtMs, note.isLocked) {
       var pending by remember { mutableStateOf(true) }
-      val sample by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null) {
-        if (!note.isLocked) value = preview(note)
+      var attempt by remember{mutableIntStateOf(0)}
+      val sample by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null,attempt) {
+        pending=true
+        if (!note.isLocked) value = runCatching{preview(note)}.getOrNull()
         pending = false
       }
-      PageCover(sample, modifier, note.isLocked, pending)
+      if(sample==null&&!note.isLocked&&!pending) Box(modifier,contentAlignment=Alignment.Center){
+        androidx.compose.material3.TextButton({attempt++}){Text("表紙を再読込")}
+      } else PageCover(sample, modifier, note.isLocked, pending)
     }
     return
   }
