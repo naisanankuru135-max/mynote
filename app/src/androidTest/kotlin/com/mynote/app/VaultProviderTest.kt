@@ -16,6 +16,27 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class VaultProviderTest {
+  @Test fun officeStreaming() = runBlocking {
+    for(slides in listOf(true,false)) {
+      val out=java.io.ByteArrayOutputStream()
+      var last:android.graphics.Bitmap?=null
+      var count=0
+      val render:suspend (Int)->android.graphics.Bitmap = { i ->
+        assertEquals(count++,i)
+        assertTrue(last?.isRecycled != false)
+        android.graphics.Bitmap.createBitmap(40,60,android.graphics.Bitmap.Config.ARGB_8888).also{last=it}
+      }
+      val texts=List(200){"p$it"}
+      if(slides) OfficeAndEpubConverter.exportNotebookToPptx("test",texts,emptyList(),out,render)
+      else OfficeAndEpubConverter.exportNotebookToDocx("test",texts,emptyList(),out,render)
+      assertEquals(200,count)
+      assertTrue(last!!.isRecycled)
+      java.util.zip.ZipInputStream(out.toByteArray().inputStream()).use { zip ->
+        assertEquals(200,generateSequence { zip.nextEntry }.count { it.name.contains("/media/") })
+      }
+    }
+  }
+
   @Test fun offlineAfterVerifiedCleanupOnAndroid() = runBlocking {
     if (android.os.Build.VERSION.SDK_INT < 29) return@runBlocking
     val context = ApplicationProvider.getApplicationContext<Context>()

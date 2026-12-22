@@ -206,6 +206,7 @@ data class PomodoroState(
 )
 
 data class EditorUiState(
+  val officeProgress: String? = null,
   val isLoading: Boolean = true,
   val meta: NotebookMeta? = null,
   val pages: List<PageMeta> = emptyList(),
@@ -230,7 +231,6 @@ data class EditorUiState(
   val activeTool: EditorTool = EditorTool.PEN,
   val selectedShapeType: ShapeType = ShapeType.RECTANGLE,
   val eraserMode: EraserMode = EraserMode.PARTIAL_SEGMENT,
-  val isConvertToTextPenActive: Boolean = false,
   val isZoomLocked: Boolean = false,
   val isCanvasLocked: Boolean = false,
   val isRulerVisible: Boolean = false,
@@ -439,7 +439,6 @@ class EditorViewModel(
   private var transcribeAudioJob: Job? = null
   private val stripLoadMutex = Mutex()
   private var lastViewportMetrics: Triple<Float, Float, Float>? = null
-  private var convertToTextJob: Job? = null
   private var deferredMetaFlushJob: Job? = null
   @Volatile private var pendingStudyStrokes: Int = 0
   private var suppressMicroStrokeUntilMs: Long = 0L
@@ -488,6 +487,12 @@ class EditorViewModel(
     }
   }
 
+  fun damagedNumber():Int? = _uiState.value.pages.indexOfFirst { it.id==repository.damagedPage(notebookId) }
+    .takeIf { it>=0 }?.plus(1)
+  val damagedBooks get() = repository.damagedBooks
+  fun recoverBook(done: (Boolean) -> Unit) {
+    viewModelScope.launch { done(runCatching { repository.salvage(notebookId) != null }.getOrDefault(false)) }
+  }
   private fun startPersistenceWorker() {
     MyNotePersistenceScope.scope.launch {
       for (task in persistenceQueue) {
@@ -772,9 +777,7 @@ class EditorViewModel(
     val prev = _uiState.value.activeTool
     if (tool != prev) previousTool = prev
     if (tool != EditorTool.LASSO) clearLassoSelection()
-    if (prev == EditorTool.PDF_TEXT_EDIT && tool != EditorTool.PDF_TEXT_EDIT) {
-      _uiState.update { it.copy(activePdfEditSession = null) }
-    }
+
     _uiState.update { it.copy(activeTool = tool) }
     if (tool == EditorTool.PDF_TEXT_EDIT) {
       ensureExtractedPdfParagraphsForVisiblePages()
@@ -1131,17 +1134,6 @@ class EditorViewModel(
     _uiState.update { it.copy(eraserMode = mode, activeTool = EditorTool.ERASER) }
   }
 
-  fun toggleConvertToTextPen() {
-    val next = !_uiState.value.isConvertToTextPenActive
-    _uiState.update {
-      it.copy(
-        isConvertToTextPenActive = next,
-        activeTool = EditorTool.PEN,
-        statusMessage = if (next) "文字変換ペンON（描き終えて1秒で活字化）" else "文字変換ペンOFF",
-      )
-    }
-  }
-
   fun toggleCanvasLock() {
     val next = !_uiState.value.isCanvasLocked
     _uiState.update {
@@ -1152,7 +1144,11 @@ class EditorViewModel(
     }
   }
 
+  private var lastPenButton: Pair<StylusButtonAction,Long>?=null
   fun onStylusButtonAction(action: StylusButtonAction) {
+    val time=android.os.SystemClock.elapsedRealtime()
+    if(lastPenButton?.let { it.first==action && time-it.second in 0..85 }==true) return
+    lastPenButton=action to time
     when (action) {
       StylusButtonAction.PREVIOUS_TOOL -> selectTool(previousTool)
       StylusButtonAction.LASSO -> selectTool(EditorTool.LASSO)
@@ -1318,6 +1314,7 @@ class EditorViewModel(
     }
   }
 
+  private val layoutCameras = mutableMapOf<PageLayoutMode, Pair<String?,CanvasCamera>>()
   fun setPageLayoutMode(mode: PageLayoutMode) {
     val state = _uiState.value
     val prevMode = state.pageLayoutMode
@@ -1325,7 +1322,9 @@ class EditorViewModel(
     val density = lastViewportMetrics?.third ?: 2.5f
     val origin = stripOrigin(state)
     val fitted = if (state.meta?.mode == NotebookMode.PAGED) state.currentPage?.let(::fitDisplayPage) else null
-    val localCamera = fitted ?: VerticalStripLayout.pageCameraFor(state.camera, origin.y, density, origin.x)
+    layoutCameras[prevMode] = state.currentPage?.id to VerticalStripLayout.pageCameraFor(state.camera,origin.y,density,origin.x)
+    val localCamera = layoutCameras[mode]?.takeIf { it.first==state.currentPage?.id }?.second
+      ?: fitted ?: VerticalStripLayout.pageCameraFor(state.camera, origin.y, density, origin.x)
     val nextCamera = if (mode.isContinuous && state.meta?.mode == NotebookMode.PAGED) {
       localCamera.inStrip(metricsFor(state.pages, mode).getOrNull(state.currentPageIndex), density)
     } else localCamera
@@ -1404,13 +1403,23 @@ class EditorViewModel(
     }
   }
 
+  fun setAllPaper(template:PaperTemplate) {
+    _uiState.update { state ->
+      state.copy(meta=state.meta?.copy(template=template,nextPaper=null),
+        pages=state.pages.map { p ->
+          if(p.pdfPageIndex!=null || p.isCoverPage) p else p.copy(templateOverride=null,customSvgTemplate=null,showTemplateLines=true)
+        },statusMessage="表紙・PDF以外の全ページの罫線を変更しました")
+    }
+    persistDocument()
+  }
+
   fun setPageTemplate(template: PaperTemplate, currentPageOnly: Boolean) {
     val state = _uiState.value
     if (currentPageOnly) {
       val idx = state.currentPageIndex
       val page = state.currentPage ?: return
       val updatedPages = state.pages.toMutableList().apply {
-        set(idx, page.copy(templateOverride = template, customSvgTemplate = null))
+        set(idx, page.copy(templateOverride = template, customSvgTemplate = null, showTemplateLines = true))
       }
       _uiState.update { it.copy(pages = updatedPages, statusMessage = "このページのテンプレートを変更しました") }
       pushCurrentPageSnapshot()
@@ -1421,7 +1430,7 @@ class EditorViewModel(
       val updatedPages = if (page != null) {
         state.pages.toMutableList().apply { set(idx, page.copy(templateOverride = null, customSvgTemplate = null)) }
       } else state.pages
-      _uiState.update { it.copy(meta = currentMeta.copy(template = template), pages = updatedPages, statusMessage = "ノートの標準テンプレートを変更しました") }
+      _uiState.update { it.copy(meta = currentMeta.copy(template = template, nextPaper = null), pages = updatedPages, statusMessage = "ノートの標準テンプレートを変更しました") }
       pushCurrentPageSnapshot()
     }
     persistDocument()
@@ -2159,7 +2168,7 @@ class EditorViewModel(
     }
 
     // 2. Hold-to-Shape automatic shape recognition (Spec Item 9)
-    if (state.settings.holdToShapeEnabled && localizedStrokes.size == 1 && !state.isConvertToTextPenActive) {
+    if (state.settings.holdToShapeEnabled && localizedStrokes.size == 1) {
       val s = localizedStrokes.first()
       if (ShapeRecognizer.detectDwellHold(s)) {
         val recognized = ShapeRecognizer.recognizeStroke(s)
@@ -2214,7 +2223,7 @@ class EditorViewModel(
     }
 
     // 3b. Zero-Switch Pen Gestures (`G-09`)
-    if (state.settings.zeroSwitchPenGesturesEnabled && timed.size == 1 && !state.isConvertToTextPenActive) {
+    if (state.settings.zeroSwitchPenGesturesEnabled && timed.size == 1) {
       val pts = ShapeRecognizer.extractPoints(timed.first().stroke)
       val gesture = PenGestureAnalyzer.detectGesture(pts)
       if (gesture != null) {
@@ -2320,7 +2329,7 @@ class EditorViewModel(
     pendingStudyStrokes += timed.size
 
     // 4. Debounced Live Math Solver when user writes an equation ending in `=` (Item 02)
-    if (!state.isConvertToTextPenActive) {
+    run {
       liveMathJob?.cancel()
       liveMathJob = viewModelScope.launch {
         delay(680L)
@@ -2387,59 +2396,6 @@ class EditorViewModel(
       }
     }
 
-    // 4. Dedicated Convert-to-Text Pen auto-flush after ~1.1s pause (Spec Item 21)
-    if (state.isConvertToTextPenActive) {
-      val targetTimestamps = timed.map { it.timestampMs }.toSet()
-      convertToTextJob?.cancel()
-      convertToTextJob = viewModelScope.launch {
-        delay(1100L)
-        val latestState = _uiState.value
-        val curPage = latestState.currentPage ?: return@launch
-        val layerList = latestState.layerStrokes[layerId].orEmpty()
-        val recentGroup = layerList.filter { it.timestampMs in targetTimestamps }
-        if (recentGroup.isEmpty()) return@launch
-        val textRes = HandwritingRecognizer.recognizeStrokes(recentGroup)
-        textRes.onSuccess { text ->
-          var minX = Float.POSITIVE_INFINITY
-          var minY = Float.POSITIVE_INFINITY
-          recentGroup.forEach { t ->
-            val b = t.stroke.shape.computeBoundingBox()
-            if (b != null) {
-              minX = minOf(minX, b.xMin)
-              minY = minOf(minY, b.yMin)
-            }
-          }
-          val remaining = layerList.filterNot { it.timestampMs in targetTimestamps }
-          val defaultFont = latestState.meta?.defaultHandwritingFontFileName
-            ?: latestState.settings.defaultHandwritingFontFileName
-          val newTb = TextBoxItem(
-            x = if (minX.isFinite()) minX else 80f,
-            y = if (minY.isFinite()) minY else 80f,
-            text = text,
-            textColorHex = latestState.currentSlot.colorHex,
-            customFontFileName = defaultFont,
-          )
-          val nextObjects = latestState.pageObjects.copy(textBoxes = latestState.pageObjects.textBoxes + newTb)
-          val updatedPages = latestState.pages.toMutableList().apply {
-            val mergedIdx = (curPage.recognizedHandwritingText + "\n" + text).trim()
-            set(latestState.currentPageIndex, curPage.copy(recognizedHandwritingText = mergedIdx))
-          }
-          _uiState.update { cur ->
-            val nextLayerMap = cur.layerStrokes + (layerId to remaining)
-            cur.copy(
-              pages = updatedPages,
-              layerStrokes = nextLayerMap,
-              stripLayerStrokes = cur.stripLayerStrokes + (curPage.id to nextLayerMap),
-              pageObjects = nextObjects,
-              stripPageObjects = cur.stripPageObjects + (curPage.id to nextObjects),
-            )
-          }
-          pushCurrentPageSnapshot()
-          persistLayer(curPage.id, layerId, remaining)
-          persistObjects(curPage.id, nextObjects)
-        }
-      }
-    }
   }
 
   fun startErase() {
@@ -2560,11 +2516,13 @@ class EditorViewModel(
   }
 
   fun undo() {
+    if (historyManager.current()?.pageId != _uiState.value.currentPage?.id) return
     val snapshot = historyManager.undo() ?: return
     applyHistorySnapshot(snapshot)
   }
 
   fun redo() {
+    if (historyManager.current()?.pageId != _uiState.value.currentPage?.id) return
     val snapshot = historyManager.redo() ?: return
     applyHistorySnapshot(snapshot)
   }
@@ -3100,64 +3058,6 @@ class EditorViewModel(
     pushCurrentPageSnapshot()
     if (indices.isNotEmpty()) persistLayer(pageId, layerId, nextStrokes)
     if (objIds.isNotEmpty()) persistObjects(pageId, nextObjects)
-  }
-
-  /**
-   * ML Kit offline Handwriting-to-Text in-place replacement (Spec Item 21).
-   */
-  fun convertLassoToTextMlKit() {
-    val state = _uiState.value
-    val indices = state.selectedStrokeIndices
-    val bounds = state.selectedStrokeBoundsWorld
-    val page = state.currentPage ?: return
-    val layerId = state.activeLayerId
-    if (indices.isEmpty() || bounds == null) return
-
-    val activeStrokes = state.layerStrokes[layerId].orEmpty()
-    val selected = indices.sorted().mapNotNull { activeStrokes.getOrNull(it) }
-    if (selected.isEmpty()) return
-
-    viewModelScope.launch {
-      _uiState.update { it.copy(aiBusy = true) }
-      HandwritingRecognizer.recognizeStrokes(selected, languageTag = "ja")
-        .onSuccess { text ->
-          val remaining = activeStrokes.filterIndexed { idx, _ -> idx !in indices }
-          val defaultFont = state.meta?.defaultHandwritingFontFileName
-            ?: state.settings.defaultHandwritingFontFileName
-          val newTb = TextBoxItem(
-            x = bounds.left,
-            y = bounds.top,
-            widthDp = bounds.width.coerceIn(140f, 520f),
-            text = text,
-            fontSizeSp = (bounds.height * 0.55f).coerceIn(14f, 34f),
-            textColorHex = state.currentSlot.colorHex,
-            customFontFileName = defaultFont,
-          )
-          val nextObjects = state.pageObjects.copy(textBoxes = state.pageObjects.textBoxes + newTb)
-          val updatedPages = state.pages.toMutableList().apply {
-            val nextRecognized = (page.recognizedHandwritingText + "\n" + text).trim()
-            set(state.currentPageIndex, page.copy(recognizedHandwritingText = nextRecognized))
-          }
-          _uiState.update {
-            it.copy(
-              aiBusy = false,
-              pages = updatedPages,
-              layerStrokes = it.layerStrokes + (layerId to remaining),
-              pageObjects = nextObjects,
-              selectedStrokeIndices = emptySet(),
-              selectedStrokeBoundsWorld = null,
-              statusMessage = "手書きを活字化しました: $text",
-            )
-          }
-          pushCurrentPageSnapshot()
-          persistLayer(page.id, layerId, remaining)
-          persistObjects(page.id, nextObjects)
-          persistenceQueue.trySend { repository.pushClipboardEntry(text) }
-        }
-        .onFailure { err ->
-          _uiState.update { it.copy(aiBusy = false, statusMessage = err.message) }
-        }
-    }
   }
 
   /**
@@ -4619,75 +4519,18 @@ class EditorViewModel(
     persistDocument()
   }
 
+  private var lastAddedAt = 0L
   fun addPage() {
-    val state = _uiState.value
-    if (state.pageLayoutMode == PageLayoutMode.TWO_PAGE_SPREAD && state.foldComparePageIndex == null) {
-      insertPageAt(afterCurrent = true)
-      return
-    }
-    val meta = state.meta
-    val baseW = if (meta?.paperOrientation == com.mynote.app.data.PaperOrientation.LANDSCAPE) {
-      meta.paperSize.heightDp
-    } else {
-      meta?.paperSize?.widthDp ?: PageMeta.DEFAULT_PAGE_WIDTH_DP
-    }
-    val baseH = if (meta?.paperOrientation == com.mynote.app.data.PaperOrientation.LANDSCAPE) {
-      meta.paperSize.widthDp
-    } else {
-      meta?.paperSize?.heightDp ?: PageMeta.DEFAULT_PAGE_HEIGHT_DP
-    }
-    val newPage = PageMeta(
-      id = UUID.randomUUID().toString(),
-      widthDp = baseW,
-      heightDp = baseH,
-      layers = listOf(LayerMeta(name = "レイヤー 1")),
-    )
-    val insertIndex = (state.currentPageIndex + 1).coerceAtMost(state.pages.size)
-    val updatedPages = state.pages.toMutableList().apply { add(insertIndex, newPage) }
-    val shiftedBookmarks = state.bookmarks.map { bm ->
-      if (bm.pageIndex >= insertIndex) bm.copy(pageIndex = bm.pageIndex + 1) else bm
-    }
-    val shiftedClips = state.audioClips.map { clip ->
-      if (clip.pageIndex >= insertIndex) clip.copy(pageIndex = clip.pageIndex + 1) else clip
-    }
-    val shiftedJumpBack = state.jumpBackStack.map { origin ->
-      if (origin.pageIndex >= insertIndex) origin.copy(pageIndex = origin.pageIndex + 1) else origin
-    }
-    val layerId = newPage.layers.first().id
-    val emptyStrokes = mapOf(layerId to emptyList<TimedStroke>())
-    val emptyObjects = PageObjects()
+    val now = android.os.SystemClock.elapsedRealtime()
+    if (lastAddedAt > 0 && now-lastAddedAt in 0..350) return
+    lastAddedAt = now
+    insertPageAt(true)
+  }
 
-    val isStrip = isContinuousStrip(state)
-    val metrics = if (isStrip) metricsFor(updatedPages, state.pageLayoutMode) else emptyList()
-    val density = lastViewportMetrics?.third ?: 2.5f
-    val nextCamera = if (isStrip) {
-      cameraForPage(state.camera, metrics[insertIndex], density)
-    } else state.camera
-    val visRange = if (isStrip) {
-      (insertIndex - 1).coerceAtLeast(0)..(insertIndex + 1).coerceAtMost(updatedPages.lastIndex)
-    } else state.visibleStripRange
-
-    _uiState.update {
-      it.copy(
-        pages = updatedPages,
-        bookmarks = shiftedBookmarks,
-        audioClips = shiftedClips,
-        jumpBackStack = shiftedJumpBack,
-        currentPageIndex = insertIndex,
-        activeLayerId = layerId,
-        layerStrokes = emptyStrokes,
-        stripLayerStrokes = it.stripLayerStrokes + (newPage.id to emptyStrokes),
-        pageObjects = emptyObjects,
-        stripPageObjects = it.stripPageObjects + (newPage.id to emptyObjects),
-        visibleStripRange = visRange,
-        camera = nextCamera,
-        pdfBitmap = null,
-      )
-    }
-    clearLassoSelection()
-    resetPageHistory(newPage, layerId, emptyStrokes, emptyObjects)
+  fun setNextPaper(template: PaperTemplate?) {
+    _uiState.update { it.copy(meta = it.meta?.copy(nextPaper = template),
+      statusMessage = template?.let { t -> "次から「${t.displayName}」を使用" } ?: "現在の用紙を引き継ぎます") }
     persistDocument()
-    if (isStrip) updateVerticalViewportIfKnown()
   }
 
   /**
@@ -4699,6 +4542,7 @@ class EditorViewModel(
     oldToNew: Map<Int, Int?>,
   ): EditorUiState {
     val remappedBookmarks = state.bookmarks.mapNotNull { bm ->
+      if (!bm.targetNotebookId.isNullOrBlank() && bm.targetNotebookId!=notebookId) return@mapNotNull bm
       val nextIdx = oldToNew[bm.pageIndex] ?: return@mapNotNull null
       bm.copy(pageIndex = nextIdx)
     }
@@ -4708,7 +4552,7 @@ class EditorViewModel(
     }
     val remappedNodes = state.mindMapNodes.map { node ->
       val mapped = oldToNew[node.sourcePageIndex]
-      if (mapped != null) node.copy(sourcePageIndex = mapped) else node.copy(sourcePageIndex = 0)
+      if (mapped != null) node.copy(sourcePageIndex = mapped) else node.copy(sourcePageIndex = -1)
     }
     val remappedBack = state.jumpBackStack.mapNotNull { j ->
       oldToNew[j.pageIndex]?.let { j.copy(pageIndex = it) }
@@ -4802,7 +4646,9 @@ class EditorViewModel(
     val next = state.pages.filterNot { it.id in ids }
     if (next.isEmpty() || ids.isEmpty() || ids.size > 20 || next.size + ids.size != state.pages.size) return
     val removed = state.pages.mapIndexedNotNull { i, page ->
-      if (page.id in ids) page.copy(removedFrom = i, removedAt = System.currentTimeMillis()) else null
+      if (page.id in ids) page.copy(removedFrom = i, removedAt = System.currentTimeMillis(),
+        removedLinks = com.mynote.app.data.RemovedLinks(state.bookmarks.filter { it.pageIndex == i && (it.targetNotebookId.isNullOrBlank() || it.targetNotebookId==notebookId) },
+          state.audioClips.filter { it.pageIndex == i }, state.mindMapNodes.filter { it.sourcePageIndex == i }.map { it.id })) else null
     }
     val positions = next.mapIndexed { i, page -> page.id to i }.toMap()
     val mapping = state.pages.indices.associateWith { positions[state.pages[it].id] }
@@ -4823,11 +4669,16 @@ class EditorViewModel(
     val state = _uiState.value
     val batch = state.deletedPages.filter { it.id in ids }
     if (batch.isEmpty() || batch.size != ids.size || state.pages.any { it.id in ids }) return
-    val pages = com.mynote.app.data.restoreBatch(state.pages, batch)
+    val pages = com.mynote.app.data.restoreBatch(state.pages, batch).map { it.copy(removedLinks = null) }
     val positions = pages.mapIndexed { index, page -> page.id to index }.toMap()
     val mapping = state.pages.indices.associateWith { positions[state.pages[it].id] }
     _uiState.update { cur ->
-      remapPageIndicesInState(cur, mapping).copy(
+      val remapped = remapPageIndicesInState(cur, mapping)
+      val targets = batch.flatMap { p -> p.removedLinks?.nodes.orEmpty().map { it to positions.getValue(p.id) } }.toMap()
+      remapped.copy(
+        bookmarks = (remapped.bookmarks + batch.flatMap { p -> p.removedLinks?.bookmarks.orEmpty().map { it.copy(pageIndex = positions.getValue(p.id)) } }).distinctBy { it.id },
+        audioClips = (remapped.audioClips + batch.flatMap { p -> p.removedLinks?.clips.orEmpty().map { it.copy(pageIndex = positions.getValue(p.id)) } }).distinctBy { it.id },
+        mindMapNodes = remapped.mindMapNodes.map { node -> targets[node.id]?.let { node.copy(sourcePageIndex = it) } ?: node },
         pages = pages, deletedPages = cur.deletedPages.filterNot { it.id in ids },
         statusMessage = "${batch.size}ページを復元しました",
       )
@@ -4836,11 +4687,19 @@ class EditorViewModel(
     selectPage(pages.indexOfFirst { it.id in ids }, forceReload = true)
   }
 
+  private suspend fun waitForPageWrites() {
+    val done=CompletableDeferred<Unit>()
+    check(persistenceQueue.trySend { done.complete(Unit) }.isSuccess)
+    done.await()
+    repository.flushInk()
+  }
+
   fun duplicatePages(ids: Set<String>) {
     val sources = _uiState.value.pages.filter { it.id in ids }
     if (sources.isEmpty()) return
     viewModelScope.launch {
       try {
+        waitForPageWrites()
         val copies = sources.map { src ->
           val copy = src.copy(id = UUID.randomUUID().toString(), isCoverPage = false,
             layers = src.layers.map { it.copy(id = UUID.randomUUID().toString()) })
@@ -4868,7 +4727,11 @@ class EditorViewModel(
     }
     val copyPage = src.copy(id = UUID.randomUUID().toString(), layers = newLayers)
     viewModelScope.launch {
-      repository.copyPageAssets(notebookId, src, copyPage)
+      try {
+        waitForPageWrites()
+        repository.copyPageAssets(notebookId, src, copyPage)
+      } catch(cancel:kotlinx.coroutines.CancellationException) {throw cancel}
+        catch(_:Exception){reportStatus("ページを複製できません。原本は変更していません");return@launch}
       val live = _uiState.value.pages
       val anchor = live.indexOfFirst { it.id == src.id }
       if (anchor < 0) return@launch
@@ -5683,41 +5546,15 @@ class EditorViewModel(
   }
 
   fun insertExternalPdfAtCurrent(context: Context, uri: Uri) {
-    val state = _uiState.value
-    val insertPos = (state.currentPageIndex + 1).coerceIn(0, state.pages.size)
+    val anchor=_uiState.value.currentPage?.id ?: return
     viewModelScope.launch {
-      val pdfFileName = "ext_${UUID.randomUUID()}.pdf"
-      val destFile = repository.getPdfSourceFile(notebookId, pdfFileName)
-      val newPages = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        context.contentResolver.openInputStream(uri)?.use { inp ->
-          destFile.outputStream().use { out -> inp.copyTo(out) }
-        }
-        if (!destFile.exists() || destFile.length() == 0L) return@withContext emptyList<PageMeta>()
-        val created = mutableListOf<PageMeta>()
-        ParcelFileDescriptor.open(destFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-          PdfRenderer(pfd).use { renderer ->
-            for (pIdx in 0 until renderer.pageCount) {
-              renderer.openPage(pIdx).use { pg ->
-                val aspect = (pg.height.toFloat() / pg.width.toFloat().coerceAtLeast(1f)).coerceIn(0.4f, 3.0f)
-                created.add(
-                  PageMeta(
-                    widthDp = PageMeta.DEFAULT_PAGE_WIDTH_DP,
-                    heightDp = PageMeta.DEFAULT_PAGE_WIDTH_DP * aspect,
-                    pdfPageIndex = pIdx,
-                    pdfSourceFileName = pdfFileName,
-                  ),
-                )
-              }
-            }
-          }
-        }
-        created
-      }
-      if (newPages.isEmpty()) {
-        _uiState.update { it.copy(statusMessage = "PDFを読み込めませんでした") }
-        return@launch
-      }
+      val dest=repository.getPdfSourceFile(notebookId,"ext_${UUID.randomUUID()}.pdf")
+      val newPages=try { importPdfPages(context,uri,dest) }
+        catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:Exception){reportStatus("PDFを開けません。原稿は変更していません");return@launch}
       val latest = _uiState.value
+      val insertPos=latest.pages.indexOfFirst { it.id==anchor } + 1
+      if(insertPos==0) { reportStatus("挿入先が削除されました");return@launch }
       val oldToNew = latest.pages.indices.associateWith { oldIdx ->
         if (oldIdx < insertPos) oldIdx else oldIdx + newPages.size
       }
@@ -5736,7 +5573,7 @@ class EditorViewModel(
 
   fun insertExternalImageAtCurrent(context: Context, uri: Uri) {
     val state = _uiState.value
-    val insertPos = (state.currentPageIndex + 1).coerceIn(0, state.pages.size)
+    val anchor=state.currentPage?.id ?: return
     viewModelScope.launch {
       val origName = resolveUriFileName(context, uri)
       val ext = File(origName).extension.ifBlank { "jpg" }
@@ -5777,6 +5614,8 @@ class EditorViewModel(
         ),
       )
       val latest = _uiState.value
+      val insertPos=latest.pages.indexOfFirst { it.id==anchor }+1
+      if(insertPos==0) return@launch
       val oldToNew = latest.pages.indices.associateWith { oldIdx ->
         if (oldIdx < insertPos) oldIdx else oldIdx + 1
       }
@@ -6476,7 +6315,7 @@ class EditorViewModel(
   }
 
   fun toggleLeftHandedMode() {
-    updateSettingsInline { it.copy(leftHandedMode = !it.leftHandedMode) }
+    updateSettingsInline { it.copy(leftHandedMode = !it.leftHandedMode,oneHandedBarOnRight = !it.oneHandedBarOnRight) }
   }
 
   fun toggleShowPageNumberHud() {
@@ -6892,7 +6731,7 @@ class EditorViewModel(
       backgroundDecors = preset.backgroundDecors.map { it.copy(id = UUID.randomUUID().toString()) },
     )
     _uiState.update {
-      it.copy(
+      it.shiftAfterInsert(insertIndex,1).copy(
         pages = updatedPages,
         currentPageIndex = insertIndex,
         activeLayerId = layerId,
@@ -7180,34 +7019,20 @@ class EditorViewModel(
     updateAndPersistObjects(pageId, _uiState.value.pageObjects.copy(tables = _uiState.value.pageObjects.tables + table), selectObjectId = table.id)
   }
 
-  fun insertPageAt(afterCurrent: Boolean, templateOverride: PaperTemplate? = null) {
+  fun insertPageAt(afterCurrent: Boolean, templateOverride: PaperTemplate? = null, standard: Boolean = false, count: Int = 1) {
+    require(count in 1..500)
     val state = _uiState.value
     val meta = state.meta
-    val baseW = if (meta?.paperOrientation == com.mynote.app.data.PaperOrientation.LANDSCAPE) {
-      meta.paperSize.heightDp
-    } else {
-      meta?.paperSize?.widthDp ?: PageMeta.DEFAULT_PAGE_WIDTH_DP
-    }
-    val baseH = if (meta?.paperOrientation == com.mynote.app.data.PaperOrientation.LANDSCAPE) {
-      meta.paperSize.widthDp
-    } else {
-      meta?.paperSize?.heightDp ?: PageMeta.DEFAULT_PAGE_HEIGHT_DP
-    }
-    val newPage = PageMeta(
-      id = UUID.randomUUID().toString(),
-      widthDp = baseW,
-      heightDp = baseH,
-      templateOverride = templateOverride,
-      layers = listOf(LayerMeta(name = "レイヤー 1")),
-    )
+    val additions = List(count) { newSheet(meta,state.currentPage,templateOverride,standard) }
+    val newPage = additions.first()
     val spread = state.pageLayoutMode == PageLayoutMode.TWO_PAGE_SPREAD && state.foldComparePageIndex == null
     if (spread && afterCurrent && state.startIndex == state.pages.lastIndex && !(state.joined && state.startIndex == 0 && meta?.coverAlone == true)) {
       // Filling the empty half must not move the new page to the left.
       val left = state.currentPage ?: return
-      val right = newPage.copy(widthDp = left.widthDp, heightDp = left.heightDp)
+      val right = newPage
       val empty = mapOf(right.layers.first().id to emptyList<TimedStroke>())
       _uiState.update { cur ->
-        cur.copy(pages = cur.pages + right, spreadNextPageId = right.id, spreadNextPdfBitmap = null,
+        cur.copy(pages = cur.pages + additions, spreadNextPageId = right.id, spreadNextPdfBitmap = null,
           stripLayerStrokes = cur.stripLayerStrokes + (right.id to empty),
           stripPageObjects = cur.stripPageObjects + (right.id to PageObjects()))
       }
@@ -7219,17 +7044,13 @@ class EditorViewModel(
     } else {
       state.startIndex.coerceIn(0, state.pages.size)
     }
-    val updatedPages = state.pages.toMutableList().apply { add(insertIndex, newPage) }
-    val shiftedBookmarks = state.bookmarks.map { if (it.pageIndex >= insertIndex) it.copy(pageIndex = it.pageIndex + 1) else it }
-    val shiftedClips = state.audioClips.map { if (it.pageIndex >= insertIndex) it.copy(pageIndex = it.pageIndex + 1) else it }
+    val updatedPages = state.pages.toMutableList().apply { addAll(insertIndex, additions) }
     val layerId = newPage.layers.first().id
     val emptyStrokes = mapOf(layerId to emptyList<TimedStroke>())
     val emptyObjects = PageObjects()
     _uiState.update {
-      it.copy(
+      it.shiftAfterInsert(insertIndex,count).copy(
         pages = updatedPages,
-        bookmarks = shiftedBookmarks,
-        audioClips = shiftedClips,
         currentPageIndex = insertIndex,
         activeLayerId = layerId,
         layerStrokes = emptyStrokes,
@@ -7243,7 +7064,7 @@ class EditorViewModel(
         camera = if (isContinuousStrip(state) && !spread) {
           cameraForPage(state.camera, metricsFor(updatedPages, state.pageLayoutMode)[insertIndex], lastViewportMetrics?.third ?: 1f)
         } else fitDisplayPage(newPage) ?: state.camera,
-        statusMessage = "P.${insertIndex + 1} に新規ページを挿入しました",
+        statusMessage = "P.${insertIndex + 1} に${count}枚を追加しました",
       )
     }
     clearLassoSelection()
@@ -7642,49 +7463,21 @@ class EditorViewModel(
 
   fun mergeExternalPdfIntoNotebook(context: Context, uri: Uri) {
     val st = _uiState.value
-    val meta = st.meta ?: return
+    if (st.meta == null) return
     viewModelScope.launch {
-      val extPdfName = "merge_src_${System.currentTimeMillis()}.pdf"
+      val extPdfName = "merge_src_${UUID.randomUUID()}.pdf"
       val extFile = repository.getPdfSourceFile(notebookId, extPdfName)
-      withContext(Dispatchers.IO) {
-        context.contentResolver.openInputStream(uri)?.use { inp ->
-          extFile.outputStream().use { out -> inp.copyTo(out) }
+      val addedPages = try { importPdfPages(context,uri,extFile) } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+        catch (_: Exception) {
+          extFile.delete()
+          reportStatus("PDFを追加できません。原稿は変更していません。空き容量とファイルを確認してください")
+          return@launch
         }
-      }
-      if (!extFile.exists() || extFile.length() == 0L) {
-        reportStatus("結合するPDFを読み込めませんでした")
-        return@launch
-      }
-      val basePdf = repository.getPdfFile(notebookId)
-      val addedPages = withContext(Dispatchers.IO) {
-        val count = ParcelFileDescriptor.open(extFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-          PdfRenderer(pfd).use { r -> r.pageCount }
-        }
-        val outList = mutableListOf<PageMeta>()
-        for (i in 0 until count) {
-          outList += PageMeta(
-            pdfPageIndex = i,
-            pdfSourceFileName = extPdfName,
-            widthDp = PageMeta.DEFAULT_PAGE_WIDTH_DP,
-            heightDp = PageMeta.DEFAULT_PAGE_HEIGHT_DP,
-          )
-        }
-        if (basePdf.exists() && basePdf.length() > 0L) {
-          val mergedTmp = File(extFile.parentFile, "merged_tmp_${System.currentTimeMillis()}.pdf")
-          PdfAdvancedHelper.mergePdfFiles(listOf(basePdf, extFile), mergedTmp)
-          if (mergedTmp.exists() && mergedTmp.length() > 0L) {
-            mergedTmp.copyTo(basePdf, overwrite = true)
-            mergedTmp.delete()
-          }
-        }
-        outList
-      }
       if (addedPages.isEmpty()) {
         reportStatus("結合PDFにページがありませんでした")
         return@launch
       }
-      val nextPages = st.pages + addedPages
-      _uiState.update { it.copy(pages = nextPages, statusMessage = "PDF ${addedPages.size}ページを結合追加しました") }
+      _uiState.update { it.copy(pages = it.pages + addedPages, statusMessage = "PDF ${addedPages.size}ページを結合追加しました") }
       persistDocument()
     }
   }
@@ -8293,29 +8086,18 @@ class EditorViewModel(
     persistDocument()
   }
 
-  fun insertMultipleBlankPages(count: Int, template: PaperTemplate? = null) {
-    val safeCount = count.coerceIn(1, 50)
-    val st = _uiState.value
-    val refPage = st.currentPage
-    val newPages = List(safeCount) {
-      PageMeta(
-        widthDp = refPage?.widthDp ?: PageMeta.DEFAULT_PAGE_WIDTH_DP,
-        heightDp = refPage?.heightDp ?: PageMeta.DEFAULT_PAGE_HEIGHT_DP,
-        templateOverride = template,
-        layers = listOf(LayerMeta(name = "基本レイヤー")),
-      )
-    }
-    val insertPos = (st.currentPageIndex + 1).coerceIn(0, st.pages.size)
-    val nextPages = st.pages.toMutableList().apply { addAll(insertPos, newPages) }
-    _uiState.update { it.copy(pages = nextPages, statusMessage = "${safeCount}ページの空白ページを追加しました") }
-    persistDocument()
-  }
+  fun insertMultipleBlankPages(count: Int, template: PaperTemplate? = null) =
+    insertPageAt(true,template,count = count.coerceIn(1,500))
 
   fun copyCurrentPageToNotebook(targetNotebookId: String) {
     val st = _uiState.value
     val page = st.currentPage ?: return
     viewModelScope.launch {
-      val ok = repository.copyPageToNotebook(notebookId, page.id, targetNotebookId)
+      val ok = try {
+        waitForPageWrites()
+        repository.copyPageToNotebook(notebookId, page.id, targetNotebookId)
+      } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+        catch (_: Exception) { false }
       reportStatus(if (ok) "別ノートへ現在ページをコピーしました" else "ページコピーに失敗しました")
     }
   }
@@ -8807,7 +8589,14 @@ class EditorViewModel(
   ) {
     val st = _uiState.value
     val page = st.currentPage ?: return
+    viewModelScope.launch {
+    val target = if (targetNotebookId.isNullOrBlank() || targetNotebookId == notebookId) st.pages
+      else repository.loadNotebookDocument(targetNotebookId)?.pages
+    val dest = target?.getOrNull(targetPageIndex) ?: run { reportStatus("リンク先のページを確認してください"); return@launch }
+    val current = _uiState.value
+    if (current.currentPage?.id != page.id) return@launch
     val link = InternalLinkItem(
+      targetPageId = dest.id,
       label = label,
       sourcePageIndex = st.currentPageIndex,
       sourceWorldX = 64f,
@@ -8816,8 +8605,28 @@ class EditorViewModel(
       targetPageIndex = targetPageIndex,
       targetTitle = targetTitle,
     )
-    updateAndPersistObjects(page.id, st.pageObjects.copy(internalLinks = st.pageObjects.internalLinks + link))
-    reportStatus("双方向内部リンクを追加しました")
+    updateAndPersistObjects(page.id, current.pageObjects.copy(internalLinks = current.pageObjects.internalLinks + link))
+    reportStatus("内部リンクを追加しました")
+    }
+  }
+
+  fun followLink(link: InternalLinkItem, open: (String,Int) -> Unit, reconnect:Boolean=false) {
+    val source=_uiState.value.currentPage?.id ?: return
+    if(link.targetPageId==null && !reconnect) return
+    viewModelScope.launch {
+      val target = link.targetNotebookId?.takeIf { it.isNotBlank() && it != notebookId }
+      val pages = if (target == null) _uiState.value.pages else repository.loadNotebookDocument(target)?.pages.orEmpty()
+      val index = link.targetPageId?.let { id -> pages.indexOfFirst { it.id == id } } ?: link.targetPageIndex
+      val state=_uiState.value
+      if(state.currentPage?.id!=source) return@launch
+      if(reconnect && link.targetPageId==null && index in pages.indices) {
+        updateAndPersistObjects(source,state.pageObjects.copy(internalLinks=state.pageObjects.internalLinks.map {
+          if(it.id==link.id) it.copy(targetPageId=pages[index].id) else it
+        }))
+      }
+      if (index !in pages.indices) reportStatus("リンク先が見つかりません。ページのゴミ箱を確認してください")
+      else if (target != null) open(target,index) else selectPage(index)
+    }
   }
 
   fun deleteInternalLink(linkId: String) {
@@ -9348,52 +9157,35 @@ class EditorViewModel(
     }
   }
 
-  fun exportNotebookDocx(outputStream: OutputStream) {
-    val st = _uiState.value
-    val doc = snapshotCurrentDocument() ?: return
-    viewModelScope.launch {
-      val bitmaps = mutableListOf<Bitmap>()
-      try {
-        val pageTexts = st.pages.mapIndexed { idx, p ->
-          val objs = if (idx == st.currentPageIndex) st.pageObjects else repository.loadPageObjects(notebookId, p.id)
-          val bmp = PdfHelper.renderPageToBitmap(repository, notebookId, doc.meta, p, scalePxPerDp = 1.1f)
-          bitmaps += bmp
-          buildString {
-            if (p.recognizedHandwritingText.isNotBlank()) appendLine(p.recognizedHandwritingText)
-            objs.textBoxes.forEach { appendLine(it.text) }
-            objs.stickyNotes.forEach { appendLine("${it.title}: ${it.body}") }
-          }.trim()
-        }
-        OfficeAndEpubConverter.exportNotebookToDocx(doc.meta.title, pageTexts, bitmaps, outputStream)
-        reportStatus("Word (.docx) を書き出しました")
-      } finally {
-        bitmaps.forEach { it.recycle() }
-        runCatching { outputStream.close() }
-      }
-    }
-  }
+  fun exportNotebookDocx(outputStream: OutputStream) = exportOffice(outputStream,false)
+  fun exportNotebookPptx(outputStream: OutputStream) = exportOffice(outputStream,true)
+  private var officeJob: Job? = null
+  fun stopOfficeExport() { officeJob?.cancel() }
 
-  fun exportNotebookPptx(outputStream: OutputStream) {
-    val st = _uiState.value
-    val doc = snapshotCurrentDocument() ?: return
-    viewModelScope.launch {
-      val bitmaps = mutableListOf<Bitmap>()
+  private fun exportOffice(output: OutputStream, slides: Boolean) {
+    val doc = snapshotCurrentDocument()
+    if (doc == null || officeJob?.isActive == true) {
+      runCatching { output.close() }
+      reportStatus("他の書き出しや読み込みが終わってから再試行してください")
+      return
+    }
+    officeJob = viewModelScope.launch {
       try {
-        val pageTexts = st.pages.mapIndexed { idx, p ->
-          val objs = if (idx == st.currentPageIndex) st.pageObjects else repository.loadPageObjects(notebookId, p.id)
-          val bmp = PdfHelper.renderPageToBitmap(repository, notebookId, doc.meta, p, scalePxPerDp = 1.1f)
-          bitmaps += bmp
-          buildString {
-            if (p.recognizedHandwritingText.isNotBlank()) appendLine(p.recognizedHandwritingText)
-            objs.textBoxes.forEach { appendLine(it.text) }
-          }.trim()
+        output.use {
+          waitForPageWrites()
+          writeOffice(repository,doc,it,slides) { page ->
+            _uiState.update { state -> state.copy(officeProgress = "$page / ${doc.pages.size}") }
+          }
         }
-        OfficeAndEpubConverter.exportNotebookToPptx(doc.meta.title, pageTexts, bitmaps, outputStream)
-        reportStatus("PowerPoint (.pptx) スライドを書き出しました")
-      } finally {
-        bitmaps.forEach { it.recycle() }
-        runCatching { outputStream.close() }
-      }
+        reportStatus(if (slides) "PowerPointを保存しました" else "Wordを保存しました")
+      } catch (cancel: kotlinx.coroutines.CancellationException) {
+        reportStatus("書き出しを中止しました。未完成のファイルは使わないでください")
+        throw cancel
+      } catch (_: Exception) {
+        reportStatus("書き出しに失敗しました。空き容量を確認し、別名で再試行してください")
+      } catch (_: OutOfMemoryError) {
+        reportStatus("メモリが不足しました。アプリを開き直して再試行してください")
+      } finally { _uiState.update { it.copy(officeProgress = null) } }
     }
   }
 
@@ -9921,7 +9713,6 @@ class EditorViewModel(
     transcribeAudioJob?.cancel()
     timerJob?.cancel()
     laserTickerJob?.cancel()
-    convertToTextJob?.cancel()
     _uiState.update {
       it.copy(
         pdfBitmap = null,

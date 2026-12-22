@@ -99,8 +99,10 @@ internal fun NotebookHome(
   LazyColumn(Modifier.fillMaxSize().testTag("drive_shelf_grid"),
     contentPadding = PaddingValues(bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
     if (latest == null || sections.none { it != "お知らせ" }) item {
+      if (notes.isEmpty()) com.mynote.app.ui.editor.PaperSample(com.mynote.app.data.PaperTemplate.GRID,
+        com.mynote.app.data.PaperTexture.PLAIN,0xffffffffL)
       Text(when {
-        notes.isEmpty() -> "右下の＋から最初のノートを作成するか、PDFを取り込めます。"
+        notes.isEmpty() -> "右下の＋ → 方眼にすぐ書く\n資料を使う場合は ＋ → PDFを取り込む"
         latest == null -> "ロックしたノートはライブラリから開けます。"
         else -> "ホームの項目は右上の設定から再表示できます。"
       }, Modifier.padding(vertical = 16.dp))

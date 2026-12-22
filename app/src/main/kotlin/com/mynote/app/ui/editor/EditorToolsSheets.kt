@@ -530,6 +530,7 @@ fun InsertAndPageToolsSheet(
   onTranslatePdfPage: (Boolean) -> Unit = {},
   onToggleTranslationOverlay: () -> Unit = {},
   onTogglePageOrientation: () -> Unit = {},
+  pageActions: Map<String, () -> Unit> = emptyMap(),
   onInsertMultipleBlankPages: (Int) -> Unit = {},
   onCopyPageToNotebook: () -> Unit = {},
   onOpenImmersiveReader: () -> Unit = {},
@@ -562,6 +563,22 @@ fun InsertAndPageToolsSheet(
         actions[label]?.invoke()
       }
       Text("挿入・ページの編集", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+      if (pageActions.isNotEmpty()) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          pageActions.entries.first().let { (name, action) -> Button({onDismiss(); action()}) { Text(name) } }
+        var morePages by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+        OutlinedButton(onClick = { morePages = true }) { Text("枚数を指定して追加",style = MaterialTheme.typography.labelSmall) }
+        if (morePages) {
+          var count by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("5") }
+          AlertDialog({ morePages = false }, title = { Text("次にページを追加") },
+            text = { Column { com.mynote.app.ui.PageCountInput(count,{count=it},"追加する枚数") } },
+            confirmButton = { TextButton({ count.toIntOrNull()?.let { morePages = false; onDismiss(); onInsertMultipleBlankPages(it) } },
+              enabled = (count.toIntOrNull() ?: 0) in 1..500) { Text("追加") } },
+            dismissButton = { TextButton({ morePages = false }) { Text("キャンセル") } })
+        }
+          pageActions.entries.drop(1).forEach { (name, action) -> OutlinedButton({onDismiss(); action()}) {Text(name)} }
+        }
+      }
       if (last in actions) TextButton({ onDismiss(); insert(last) }) { Text("前回の挿入　$last") }
       var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(suggestedTab) }
       Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -703,7 +720,7 @@ fun InsertAndPageToolsSheet(
 
       } else if (tab == 2) {
       // Margin Expansion & Trimming
-      Text("ページ余白調整（プラスで拡張／マイナスでトリミング）", style = MaterialTheme.typography.labelLarge)
+      Text("このページの余白調整（プラスで拡張／マイナスでトリミング）", style = MaterialTheme.typography.labelLarge)
       MarginSliderRow("左", left) { left = it }
       MarginSliderRow("上", top) { top = it }
       MarginSliderRow("右", right) { right = it }
@@ -746,7 +763,6 @@ fun InsertAndPageToolsSheet(
         OutlinedButton(onClick = onImportPdfAnnotations) { Text("他PDF注釈取込", style = MaterialTheme.typography.labelSmall) }
         OutlinedButton(onClick = onMergePdf) { Text("PDF結合", style = MaterialTheme.typography.labelSmall) }
         OutlinedButton(onClick = onTogglePageOrientation) { Text("縦横切替", style = MaterialTheme.typography.labelSmall) }
-        OutlinedButton(onClick = { onInsertMultipleBlankPages(5) }) { Text("+5ページ追加", style = MaterialTheme.typography.labelSmall) }
         OutlinedButton(onClick = onCopyPageToNotebook) { Text("他ノートへコピー", style = MaterialTheme.typography.labelSmall) }
       }
 

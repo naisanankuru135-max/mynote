@@ -16,6 +16,22 @@ import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class PdfRegionRenderTest {
+  @Test fun fiveHundredPageImport() = runBlocking {
+    val context=ApplicationProvider.getApplicationContext<Context>()
+    val file=File.createTempFile("sample",".pdf",context.cacheDir)
+    val target=File(file.parentFile,file.name+".import")
+    try {
+      val pdf=PdfDocument()
+      try {
+        repeat(500){pdf.finishPage(pdf.startPage(PdfDocument.PageInfo.Builder(400,600,it+1).create()))}
+        file.outputStream().use { pdf.writeTo(it) }
+      } finally {pdf.close()}
+      val pages=com.mynote.app.ui.editor.importPdfPages(context,android.net.Uri.fromFile(file),target)
+      assertEquals(500,pages.size)
+      assertEquals(499,pages.last().pdfPageIndex)
+      assertEquals(file.length(),target.length())
+    } finally {file.delete();target.delete()}
+  }
   @Test fun partialRenderingPreservesRotatedQuadrants() = runBlocking {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val file = File.createTempFile("region", ".pdf", context.cacheDir)

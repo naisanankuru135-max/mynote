@@ -41,6 +41,31 @@ class InkTileTest {
     return TimedStroke(Stroke(brush = pens[i % 3], inputs = input), i.toLong())
   }
 
+  @Test fun replayTenThousandAndReopen() = kotlinx.coroutines.runBlocking {
+    val ctx=androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+    val root=java.io.File(ctx.cacheDir,java.util.UUID.randomUUID().toString())
+    try {
+      val repo=FileNotebookRepository(root)
+      val book=repo.createNotebook("bench",NotebookMode.PAGED,PaperTemplate.GRID,0xff123456L,pageCount=500)
+      val page=repo.loadNotebookDocument(book.id)!!.pages.first()
+      val timings=ArrayList<Long>()
+      val ink=List(10000) { index ->
+        val start=System.nanoTime()
+        line(index,(index%560).toFloat(),(index%780).toFloat()).also { timings.add(System.nanoTime()-start) }
+      }
+      repo.saveLayerStrokes(book.id,page.id,page.layers.first().id,ink)
+      repo.flushInk()
+      assertEquals(10000,repo.loadLayerStrokes(book.id,page.id,page.layers.first().id).size)
+      val times=List(30) {
+        val start=System.nanoTime()
+        assertEquals(500,repo.loadNotebookDocument(book.id)!!.pages.size)
+        System.nanoTime()-start
+      }
+      println("ink_create_p95_ns=${timings.sorted()[9499]} reopen_metadata_p95_ns=${times.sorted()[28]} pss_kb=${android.os.Debug.getPss()}")
+    } finally { root.deleteRecursively() }
+    Unit
+  }
+
   @Test fun cachedAndDirectPixelsMatchAcrossTileEdgesAndZoom() {
     val ink = List(128) { line(it, (it * 37 % 760).toFloat(), (it * 11 % 1240).toFloat()) }
     val block = (prepareInk(ink) as InkChunks<TimedStroke>).blocks.single()

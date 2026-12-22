@@ -356,6 +356,7 @@ data class PageMeta(
   val scaleConfig: PageScaleConfig = PageScaleConfig(),
   val removedFrom: Int? = null,
   val removedAt: Long? = null,
+  val removedLinks: RemovedLinks? = null,
 ) {
   val effectiveWidthDp: Float
     get() = if ((rotationDegrees % 180) != 0) heightDp else widthDp
@@ -655,6 +656,13 @@ data class PdfDirectEditRecord(
 )
 
 @Serializable
+data class RemovedLinks(
+  val bookmarks: List<ExcerptBookmark> = emptyList(),
+  val clips: List<AudioClipMeta> = emptyList(),
+  val nodes: List<String> = emptyList(),
+)
+
+@Serializable
 data class InternalLinkItem(
   val id: String = UUID.randomUUID().toString(),
   val label: String,
@@ -665,6 +673,7 @@ data class InternalLinkItem(
   val heightDp: Float = 36f,
   val targetNotebookId: String? = null,
   val targetPageIndex: Int = 0,
+  val targetPageId: String? = null,
   val targetTitle: String = "",
   val createdAtMs: Long = System.currentTimeMillis(),
 )
@@ -973,6 +982,7 @@ data class NotebookMeta(
   val localPenBox: List<PenSlot>? = null,
   val lastPageLayout: PageLayoutMode = PageLayoutMode.VERTICAL_CONTINUOUS,
   val driveSyncedAtMs: Long = 0L,
+  val nextPaper: PaperTemplate? = null,
 )
 
 /**

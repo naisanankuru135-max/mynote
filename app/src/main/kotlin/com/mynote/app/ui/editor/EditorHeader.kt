@@ -192,7 +192,7 @@ internal fun EditorTopBar(
         if (drawing && room >= 200.dp) {
           HintButton("元に戻す　$undoHint", onClick = onUndo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "元に戻す") }
           if ((simple && headerWidth >= 300.dp) || (!simple && room >= 258.dp)) {
-            HintButton("やり直し　$redoHint", onClick = onRedo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "やり直し") }
+            HintButton("やり直し　$redoHint（新しい編集で消えます）", onClick = onRedo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "やり直し") }
           }
         }
         if ((!simple && room >= 332.dp) || (!drawing && room >= 220.dp)) {
@@ -205,13 +205,9 @@ internal fun EditorTopBar(
         }
         if (!simple && room >= 500.dp && paged) {
           HintButton("ページ一覧", onClick = onOpenPageOverview) { Icon(Icons.Default.GridView, "ページ一覧") }
-          HintButton("ページを追加", onClick = onAddPage) { Icon(Icons.Default.Add, "ページを追加") }
         }
         if (!simple && room >= 590.dp) {
           HintButton("書き出し", onClick = onOpenExport) { Icon(Icons.Default.FileDownload, "書き出し") }
-        }
-        if (!simple && room >= 700.dp && drawing) {
-          HintButton("挿入", onClick = onOpenInsert) { Icon(Icons.Default.AddBox, "挿入") }
         }
         HintButton("機能と設定", onClick = onOpenMoreMenu) { Icon(Icons.Default.MoreVert, "機能と設定") }
       }

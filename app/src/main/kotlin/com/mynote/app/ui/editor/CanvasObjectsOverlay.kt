@@ -177,7 +177,6 @@ fun CanvasObjectsOverlay(
   onDeleteImage: (String) -> Unit = {},
   onMovePolygonVertex: (shapeId: String, vertexIdx: Int, newNormX: Float, newNormY: Float) -> Unit = { _, _, _, _ -> },
   onMovePolygonVertexEnd: () -> Unit = {},
-  onConvertLassoToText: () -> Unit = {},
   onAnalyzeLassoWithAi: (String) -> Unit = {},
   onSearchLassoInGoogle: () -> Unit = {},
   onSaveLassoAsStamp: () -> Unit = {},
@@ -1124,11 +1123,6 @@ fun CanvasObjectsOverlay(
           }
           IconButton(onClick = onRestyleLasso, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Default.Brush, contentDescription = "選択ペン色で変更", modifier = Modifier.size(18.dp))
-          }
-          TextButton(onClick = onConvertLassoToText) {
-            Icon(Icons.Default.TextFields, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(3.dp))
-            Text("活字化", style = MaterialTheme.typography.labelSmall)
           }
           Box {
             TextButton(onClick = { showAiMenu = true }) {

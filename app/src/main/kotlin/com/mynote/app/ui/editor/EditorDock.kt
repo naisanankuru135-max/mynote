@@ -54,7 +54,7 @@ internal fun DockTools(close: () -> Unit) {
 /** Keep the same canvas and WebView instances when moving between split, maximized and minimized. */
 @Composable
 internal fun EditorWorkspace(
-  name: String?, close: () -> Unit, modifier: Modifier = Modifier,
+  name: String?, close: () -> Unit, modifier: Modifier = Modifier, left: Boolean = false,
   panel: @Composable () -> Unit,
   content: @Composable () -> Unit,
 ) {
@@ -73,7 +73,7 @@ internal fun EditorWorkspace(
     val gutter = if (split) 20.dp else 0.dp
     val reserved = if (split) side.dp + gutter else 0.dp
     val covered = name != null && !split && !minimized
-    Box(Modifier.fillMaxSize().padding(end = reserved).clipToBounds().testTag("workspace_note")
+    Box(Modifier.fillMaxSize().padding(start=if(left) reserved else 0.dp,end=if(left) 0.dp else reserved).clipToBounds().testTag("workspace_note")
       .then(if (covered) Modifier.clearAndSetSemantics { } else Modifier)) {
       content()
     }
@@ -90,12 +90,12 @@ internal fun EditorWorkspace(
         if (wide && expanded) expanded = false else minimize()
       }
       if (split) {
-        Box(Modifier.align(Alignment.CenterEnd).padding(end = side.dp).fillMaxHeight().width(gutter)
+        Box(Modifier.align(if(left) Alignment.CenterStart else Alignment.CenterEnd).padding(start=if(left) side.dp else 0.dp,end=if(left) 0.dp else side.dp).fillMaxHeight().width(gutter)
           .background(MaterialTheme.colorScheme.surfaceContainer)
           .pointerInput(width) {
             detectTapGestures(onDoubleTap = { resize(width * 0.44f); persist() })
           }
-          .draggable(rememberDraggableState { delta -> resize(dockWidth(width, ratio, false) - delta / density) },
+          .draggable(rememberDraggableState { delta -> resize(dockWidth(width, ratio, false) + (if(left) delta else -delta) / density) },
             Orientation.Horizontal, onDragStopped = { persist() })
           .semantics {
             contentDescription = "パネルの幅を調整"
@@ -128,7 +128,7 @@ internal fun EditorWorkspace(
       }
       // Do not place the minimized subtree. Local drafts, page state and scroll positions survive.
       androidx.compose.ui.layout.Layout(
-        modifier = Modifier.align(Alignment.CenterEnd).width(side.dp).fillMaxHeight(),
+        modifier = Modifier.align(if(left) Alignment.CenterStart else Alignment.CenterEnd).width(side.dp).fillMaxHeight(),
         content = {
           Surface(Modifier.fillMaxSize().clipToBounds().testTag("workspace_panel")
             .semantics { paneTitle = name }) {

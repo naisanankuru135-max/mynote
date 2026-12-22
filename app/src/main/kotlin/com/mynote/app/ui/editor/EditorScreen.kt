@@ -397,19 +397,19 @@ private fun SingleEditorPane(
   var isEyedropperActive by remember { mutableStateOf(false) }
   var showLayerSheet by remember { mutableStateOf(false) }
 
-  var showInsertSheet by remember { mutableStateOf(false) }
+  var showInsertSheet by androidx.compose.runtime.saveable.rememberSaveable(notebookId) { mutableStateOf(false) }
   var showAudioAiSheet by remember { mutableStateOf(false) }
   var exportIds by remember(notebookId) { mutableStateOf(emptySet<String>()) }
-  var showExportSheet by remember { mutableStateOf(false) }
+  var showExportSheet by androidx.compose.runtime.saveable.rememberSaveable(notebookId) { mutableStateOf(false) }
   var showPageOverviewSheet by remember { mutableStateOf(false) }
   var showSearchSheet by remember { mutableStateOf(false) }
   var showGeminiStudioSheet by remember { mutableStateOf(false) }
   var showTimelapseSheet by remember { mutableStateOf(false) }
   var showMoreMenuSheet by androidx.compose.runtime.saveable.rememberSaveable(notebookId) { mutableStateOf(false) }
   var confirmCover by remember { mutableStateOf(false) }
-  var returnToDirectory by remember(notebookId) { mutableStateOf<String?>(null) }
-  var activeV35Dialog by remember { mutableStateOf<String?>(null) }
-  var activeV40Dialog by remember { mutableStateOf<String?>(null) }
+  var returnToDirectory by androidx.compose.runtime.saveable.rememberSaveable(notebookId) { mutableStateOf<String?>(null) }
+  var activeV35Dialog by androidx.compose.runtime.saveable.rememberSaveable(notebookId) { mutableStateOf<String?>(null) }
+  var activeV40Dialog by androidx.compose.runtime.saveable.rememberSaveable(notebookId) { mutableStateOf<String?>(null) }
   LaunchedEffect(activeV35Dialog,activeV40Dialog) {
     if (activeV35Dialog == null && activeV40Dialog == null) returnToDirectory = null
   }
@@ -424,7 +424,7 @@ private fun SingleEditorPane(
     )
   }
   var showSplitPicker by remember { mutableStateOf(false) }
-  var showPaperStudioSheet by remember { mutableStateOf(false) }
+  var showPaperStudioSheet by androidx.compose.runtime.saveable.rememberSaveable(notebookId) { mutableStateOf(false) }
   var showCopyPageNotebookDialog by remember { mutableStateOf(false) }
   var choosePolygon by remember { mutableStateOf(false) }
   var showExtractPdfDialog by remember { mutableStateOf(false) }
@@ -579,13 +579,13 @@ private fun SingleEditorPane(
   val externalPdfInsertLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.OpenDocument(),
   ) { uri ->
-    if (uri != null) viewModel.insertExternalPdfAtCurrent(context, uri)
+    if (uri != null) viewModel.insertExternalPdfAtCurrent(context, uri) else showInsertSheet=true
   }
 
   val externalImageInsertLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.OpenDocument(),
   ) { uri ->
-    if (uri != null) viewModel.insertExternalImageAtCurrent(context, uri)
+    if (uri != null) viewModel.insertExternalImageAtCurrent(context, uri) else showInsertSheet=true
   }
 
   val audioImportLauncher = rememberLauncherForActivityResult(
@@ -620,7 +620,7 @@ private fun SingleEditorPane(
   val pdfCreateLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("application/pdf"),
   ) { uri ->
-    if (uri != null) {
+    if (uri == null) showExportSheet=true else {
       val stream = output(uri, "PDF")
       if (stream != null) {
         viewModel.exportNotebookPdf(stream, pendingPdfExportOpts) {}
@@ -749,12 +749,14 @@ private fun SingleEditorPane(
   val docxExportLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
   ) { uri ->
-    if (uri != null) context.contentResolver.openOutputStream(uri)?.let { viewModel.exportNotebookDocx(it) }
+    if (uri != null) runCatching { context.contentResolver.openOutputStream(uri) }.getOrNull()
+      ?.let { viewModel.exportNotebookDocx(it) } ?: viewModel.reportStatus("保存先を開けません。別の場所を選択してください")
   }
   val pptxExportLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.presentationml.presentation"),
   ) { uri ->
-    if (uri != null) context.contentResolver.openOutputStream(uri)?.let { viewModel.exportNotebookPptx(it) }
+    if (uri != null) runCatching { context.contentResolver.openOutputStream(uri) }.getOrNull()
+      ?.let { viewModel.exportNotebookPptx(it) } ?: viewModel.reportStatus("保存先を開けません。別の場所を選択してください")
   }
   val dxfExportLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.CreateDocument("application/dxf"),
@@ -876,6 +878,34 @@ private fun SingleEditorPane(
 
   val meta = uiState.meta
   val page = uiState.currentPage
+  var oldLink by remember(notebookId,page?.id){mutableStateOf<com.mynote.app.data.InternalLinkItem?>(null)}
+  fun visit(link:com.mynote.app.data.InternalLinkItem){
+    if(link.targetPageId==null) oldLink=link else viewModel.followLink(link,onOpenNotebook)
+  }
+  oldLink?.let { link ->
+    AlertDialog({oldLink=null},title={Text("以前のリンクを接続し直しますか？")},
+      text={Text("「${link.targetTitle}」の ${link.targetPageIndex+1} ページ目に接続します。ページを並べ替えた場合は内容が異なることがあります。")},
+      confirmButton={TextButton({oldLink=null;viewModel.followLink(link,onOpenNotebook,true)}){Text("接続して開く")}},
+      dismissButton={TextButton({oldLink=null}){Text("キャンセル")}})
+  }
+  val readingPrefs=remember {context.getSharedPreferences("reading",0)}
+  var annotate by remember {mutableStateOf(readingPrefs.getBoolean("pen",false))}
+  var temporaryInk by androidx.compose.runtime.saveable.rememberSaveable(notebookId){mutableStateOf(false)}
+  val protectedBooks by viewModel.damagedBooks.collectAsStateWithLifecycle(initialValue=emptySet())
+  if (notebookId in protectedBooks) {
+    var working by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    AlertDialog(onDismissRequest={ if (!working) onBack() },
+      title={Text(viewModel.damagedNumber()?.let{"${it}ページ目を完全に読み込めません"} ?: "読み込めない部分があります")},
+      text={Text("原本の編集と同期を停止しました。読める線とページを「救出・」で始まる別冊に保存できます。救出後も原本は保管してください。原本をゴミ箱へ移すと同期を再開できます。" +
+        if(failed) "コピーできませんでした。空き容量を確認してください。" else "")},
+      confirmButton={ TextButton({ working=true; viewModel.recoverBook { ok ->
+        working=false
+        if(ok) onBack() else failed=true
+      } },enabled=!working){Text(if(working) "救出中…" else "別冊に救出")} },
+      dismissButton={TextButton(onBack,enabled=!working){Text("一覧へ")}})
+    return
+  }
   if (meta == null || page == null) {
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
       Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1168,6 +1198,7 @@ private fun SingleEditorPane(
       }
     }
     EditorWorkspace(
+      left = uiState.settings.leftHandedMode,
       name = uiState.dockName(),
       close = viewModel::closeDock,
       modifier = modifier.fillMaxSize().padding(innerPadding),
@@ -1285,6 +1316,21 @@ private fun SingleEditorPane(
       modifier = Modifier
         .fillMaxSize()
         .onSizeChanged { viewportSize = it }
+        .then(if (!uiState.isReadingMode || !annotate) Modifier else Modifier.pointerInput(annotate) {
+          awaitPointerEventScope {
+            while(true) {
+              val event=awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+              if(event.type==androidx.compose.ui.input.pointer.PointerEventType.Press &&
+                event.changes.any { it.type==androidx.compose.ui.input.pointer.PointerType.Stylus &&
+                  it.position.y in 90.dp.toPx()..size.height-90.dp.toPx() }) {
+                temporaryInk=true
+                viewModel.toggleReadingMode()
+                viewModel.selectTool(EditorTool.PEN)
+                break
+              }
+            }
+          }
+        })
         .then(if (blockedLayer == null) Modifier else Modifier.pointerInput(blockedLayer.id) {
           awaitPointerEventScope {
             while (true) {
@@ -1316,7 +1362,7 @@ private fun SingleEditorPane(
             val slot = keyEvent.nativeKeyEvent.keyCode - android.view.KeyEvent.KEYCODE_1
             if (slot in 0..8 && slot in uiState.settings.favoriteTools.indices && !uiState.isReadingMode) {
               val favorite = EditorTool.entries.firstOrNull { it.name == uiState.settings.favoriteTools[slot] }
-              if (favorite != null && (favorite != EditorTool.PDF_TEXT_EDIT || meta.hasPdf)) {
+              if (favorite != null && (favorite != EditorTool.PDF_TEXT_EDIT || page.pdfPageIndex != null)) {
                 viewModel.selectTool(favorite)
                 return@onPreviewKeyEvent true
               }
@@ -1446,7 +1492,6 @@ private fun SingleEditorPane(
             onMoveLassoSelectionEnd = viewModel::commitLassoMove,
             onDuplicateLassoSelection = viewModel::duplicateLassoSelection,
             onDeleteLassoSelection = viewModel::deleteLassoSelection,
-            onConvertLassoToText = viewModel::convertLassoToTextMlKit,
             onAnalyzeLassoWithAi = { prompt ->
               viewModel.analyzeLassoWithAi(prompt) { showAudioAiSheet = true }
             },
@@ -1533,11 +1578,7 @@ private fun SingleEditorPane(
             onGroupObject = viewModel::groupSingleObjectWithNearby,
             onGenerateLassoQuiz = { viewModel.generateInteractiveQuizFromCurrentPage(fromLasso = true) },
             onTapInternalLink = { link ->
-              if (!link.targetNotebookId.isNullOrBlank() && link.targetNotebookId != notebookId) {
-                onOpenNotebook(link.targetNotebookId, link.targetPageIndex)
-              } else {
-                viewModel.selectPage(link.targetPageIndex)
-              }
+              visit(link)
             },
             onOpenLinkedVideoFrame = { videoUri, seekMs ->
               activeVideoUri = videoUri
@@ -2034,7 +2075,7 @@ private fun SingleEditorPane(
           if (nextPage == null) {
             Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
               if (!uiState.isReadingMode && !uiState.isFocusMode) {
-                TextButton(onClick = { viewModel.insertPageAt(afterCurrent = true) }) { Text("＋ ページを追加") }
+                TextButton(onClick = viewModel::addPage) { Text("＋ ページを追加") }
               } else Text("最終ページ", style = MaterialTheme.typography.labelMedium)
             }
           } else if (uiState.spreadNextPageId != nextPage.id) {
@@ -2252,7 +2293,7 @@ private fun SingleEditorPane(
 
       // 3b. Acrobat-Style Direct PDF Inline Text Editor Overlay (Spec B)
       if (meta.hasPdf || uiState.pages.any { it.pdfPageIndex != null }) {
-        val activeSession = uiState.activePdfEditSession
+        val activeSession = uiState.activePdfEditSession?.takeIf { uiState.activeTool == EditorTool.PDF_TEXT_EDIT }
         val activeSessionPage = activeSession?.let { s -> uiState.pages.getOrNull(s.pageIndex) }
         val activeSessionTopDp = activeSession?.let { s ->
           if (isContinuousStrip) stripMetrics.getOrNull(s.pageIndex)?.topYDp ?: 0f else 0f
@@ -2412,6 +2453,11 @@ private fun SingleEditorPane(
             onOpenMoreMenu = { showMoreMenuSheet = true },
           )
 
+          if (temporaryInk) TextButton({temporaryInk=false;viewModel.toggleReadingMode()}) {Text("閲覧に戻る")}
+          if (meta.mode != NotebookMode.DOCUMENT) EditorModes(page.id,page.pdfPageIndex != null,
+            uiState.activeTool,viewModel::selectTool,{viewModel.addTextBox(it,viewportCenterWorld)},
+            {viewModel.loadCurrentPageFormFields(); activeV35Dialog="form_sig"},
+            meta.mode==NotebookMode.PAGED && uiState.currentPageIndex==uiState.pages.lastIndex,viewModel::addPage)
           if (if (simple) showTabs else uiState.openTabMetas.size > 1) {
             Row(
               modifier = Modifier
@@ -2486,7 +2532,8 @@ private fun SingleEditorPane(
               onDiameter = { value -> viewModel.updateSettingsInline { it.copy(customEraserDiameter = value) } },
               onEraserSize = viewModel::setEraserSize,
               onEraserMode = viewModel::setEraserMode,
-              hasPdf = meta.hasPdf,
+              hasPdf = page.pdfPageIndex != null,
+              onInsert = { showInsertSheet = true },
               activeLayerLocked = uiState.activeLayer?.isLocked == true,
               showLabels = uiState.settings.showToolLabels,
               editLayerMode = uiState.editLayerMode,
@@ -2588,16 +2635,21 @@ private fun SingleEditorPane(
         }
         Surface(
           modifier = Modifier
-            .align(Alignment.TopEnd)
+            .align(if(uiState.settings.leftHandedMode) Alignment.TopStart else Alignment.TopEnd)
             .statusBarsPadding()
             .padding(16.dp),
           shape = CircleShape,
           tonalElevation = 6.dp,
           shadowElevation = 4.dp,
         ) {
+          Row(Modifier.horizontalScroll(rememberScrollState())) {
+            TextButton({annotate=!annotate;readingPrefs.edit().putBoolean("pen",annotate).apply()}) {
+              Text(if(annotate) "ペンタップで追記" else "ペン入力オフ")
+            }
           androidx.compose.material3.TextButton(onClick = viewModel::toggleReadingMode) {
             Icon(Icons.Default.Edit, contentDescription = "閲覧モードを終了")
             Text("書き込みに戻る")
+          }
           }
         }
       }
@@ -2679,7 +2731,8 @@ private fun SingleEditorPane(
               onDiameter = { value -> viewModel.updateSettingsInline { it.copy(customEraserDiameter = value) } },
               onEraserSize = viewModel::setEraserSize,
               onEraserMode = viewModel::setEraserMode,
-              hasPdf = meta.hasPdf,
+              hasPdf = page.pdfPageIndex != null,
+              onInsert = { showInsertSheet = true },
               activeLayerLocked = uiState.activeLayer?.isLocked == true,
               showLabels = false,
               vertical = true,
@@ -2725,7 +2778,6 @@ private fun SingleEditorPane(
               quickUndo = if (uiState.canUndo) viewModel::undo else null,
               marker = uiState.currentSlot.toolType == PenToolType.HIGHLIGHTER,
               onToggleZoom = { showBrushQuickPanel = false; showZoomControls = !showZoomControls },
-              onInsert = { showInsertSheet = true },
               onMarker = { marker ->
                 val preferred = if (marker) lastMarkerId else lastPenId
                 val index = uiState.penBox.indexOfFirst {
@@ -2754,7 +2806,8 @@ private fun SingleEditorPane(
               onDiameter = { value -> viewModel.updateSettingsInline { it.copy(customEraserDiameter = value) } },
               onEraserSize = viewModel::setEraserSize,
               onEraserMode = viewModel::setEraserMode,
-              hasPdf = meta.hasPdf,
+              hasPdf = page.pdfPageIndex != null,
+              onInsert = { showInsertSheet = true },
               activeLayerLocked = uiState.activeLayer?.isLocked == true,
               showLabels = uiState.settings.showToolLabels,
               editLayerMode = uiState.editLayerMode,
@@ -2780,25 +2833,6 @@ private fun SingleEditorPane(
         }
       }
 
-      // 4d. Pull-to-Add-Page trigger at bottom of last page
-      if (!uiState.isReadingMode && !uiState.isFocusMode && meta.mode == NotebookMode.PAGED && uiState.currentPageIndex == uiState.pages.lastIndex && !isBottomToolbar) {
-        Surface(
-          onClick = viewModel::addPage,
-          shape = RoundedCornerShape(16.dp),
-          color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
-          modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .navigationBarsPadding()
-            .padding(bottom = 14.dp),
-        ) {
-          Text(
-            "＋ 最終ページの次に新規ページを追加",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-          )
-        }
-      }
 
       // 4e. Floating Live Math Solver Chip & Spellcheck Banner (Items 02, 04)
       uiState.liveMathResult?.let { mathRes ->
@@ -2965,26 +2999,27 @@ private fun SingleEditorPane(
 
       // 6. Persistent Edge Prev/Next Page Navigation Buttons (C-21) & Bottom-Right Zoom HUD (C-17)
       if (!uiState.isReadingMode && !uiState.isFocusMode && meta.mode == NotebookMode.PAGED && uiState.settings.showPersistentPageNavButtons) {
+        val reverseEdges = (joined && meta.rightBinding) xor uiState.settings.leftHandedMode
         if (uiState.startIndex > 0) {
           FilledTonalIconButton(
             onClick = { viewModel.selectPage(uiState.previousIndex) },
             modifier = Modifier
-              .align(if (joined && meta.rightBinding) Alignment.CenterEnd else Alignment.CenterStart)
-              .padding(start = if (joined && meta.rightBinding) 0.dp else edgeInset(false), end = if (joined && meta.rightBinding) edgeInset(true) else 0.dp)
+              .align(if (reverseEdges) Alignment.CenterEnd else Alignment.CenterStart)
+              .padding(start = if (reverseEdges) 0.dp else edgeInset(false), end = if (reverseEdges) edgeInset(true) else 0.dp)
               .size(48.dp),
           ) {
-            Icon(if (joined && meta.rightBinding) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "前のページへ")
+            Icon(if (reverseEdges) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "前のページへ")
           }
         }
         if (uiState.nextIndex < uiState.pages.size) {
           FilledTonalIconButton(
             onClick = { viewModel.selectPage(uiState.nextIndex) },
             modifier = Modifier
-              .align(if (joined && meta.rightBinding) Alignment.CenterStart else Alignment.CenterEnd)
-              .padding(end = if (joined && meta.rightBinding) 0.dp else edgeInset(true), start = if (joined && meta.rightBinding) edgeInset(false) else 0.dp)
+              .align(if (reverseEdges) Alignment.CenterStart else Alignment.CenterEnd)
+              .padding(end = if (reverseEdges) 0.dp else edgeInset(true), start = if (reverseEdges) edgeInset(false) else 0.dp)
               .size(48.dp),
           ) {
-            Icon(if (joined && meta.rightBinding) Icons.AutoMirrored.Filled.KeyboardArrowLeft else Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "次のページへ")
+            Icon(if (reverseEdges) Icons.AutoMirrored.Filled.KeyboardArrowLeft else Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "次のページへ")
           }
         }
       }
@@ -3230,7 +3265,10 @@ private fun SingleEditorPane(
             .navigationBarsPadding()
             .padding(10.dp),
         ) {
-          Text("道具を表示", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp))
+          Row(verticalAlignment=Alignment.CenterVertically) {
+            HintButton("ペンの色・太さ",{ showPenCustomizerSheet=true }) { Icon(Icons.Default.Edit,"ペンの色・太さ") }
+            Text("道具を表示", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp))
+          }
         }
       }
 
@@ -3322,6 +3360,8 @@ private fun SingleEditorPane(
 
   if (showPaperStudioSheet) {
     PaperBackgroundStudioSheet(
+      onNextTemplate=viewModel::setNextPaper,
+      onDefaultTemplate=viewModel::setTemplate,
       meta = meta,
       currentPage = page,
       editLayerMode = uiState.editLayerMode,
@@ -3433,6 +3473,12 @@ private fun SingleEditorPane(
       onTranslatePdfPage = { all -> if (all) viewModel.translateAllPdfPagesOverlay() else viewModel.translateCurrentPdfPageOverlay() },
       onToggleTranslationOverlay = viewModel::toggleTranslationOverlayVisible,
       onTogglePageOrientation = viewModel::toggleCurrentPageOrientation,
+      pageActions = if (meta.mode == NotebookMode.PAGED) linkedMapOf(
+        "次にページを追加" to viewModel::addPage,
+        "ノート標準" to { viewModel.insertPageAt(true, standard=true) },
+        "白紙" to { viewModel.insertPageAt(true, PaperTemplate.BLANK) },
+        "用紙を選ぶ" to { showPaperStudioSheet=true }
+      ) else emptyMap(),
       onInsertMultipleBlankPages = { n -> viewModel.insertMultipleBlankPages(n) },
       onCopyPageToNotebook = { showCopyPageNotebookDialog = true },
       onOpenImmersiveReader = viewModel::openImmersiveReader,
@@ -3653,6 +3699,11 @@ private fun SingleEditorPane(
             showMoreMenuSheet = false
             showPenCustomizerSheet = true
           })
+          add(PanelAction("編集・挿入", "PDF編集", keywords="PDF修正 PDF文字 文字修正 Acrobat 記入 署名") {
+            showMoreMenuSheet=false
+            if (page.pdfPageIndex != null) viewModel.selectTool(EditorTool.PDF_TEXT_EDIT)
+            else android.widget.Toast.makeText(context,"PDFのページを開いてください",android.widget.Toast.LENGTH_LONG).show()
+          })
           action("編集・挿入", "挿入・余白・表", !meta.hasPdf) { showInsertSheet = true }
           action("編集・挿入", "元に戻す", run = viewModel::undo)
           action("編集・挿入", "やり直し", run = viewModel::redo)
@@ -3694,10 +3745,11 @@ private fun SingleEditorPane(
       onSetPageLayout = viewModel::setPageLayoutMode,
       onToggleZoomBox = viewModel::toggleZoomBox,
       onToggleRuler = viewModel::toggleRulerVisible,
-      onToggleConvertPen = viewModel::toggleConvertToTextPen,
       onToggleAllTapes = viewModel::toggleAllTapesReveal,
       onEditTitle = viewModel::updateNotebookTitle,
       onEditTags = viewModel::updateNotebookTags,
+      onNextPaper = viewModel::setNextPaper,
+      onAllPaper = viewModel::setAllPaper,
       onSetTemplateCurrentOnly = { t -> viewModel.setPageTemplate(t, currentPageOnly = true) },
       onSetTemplateDefault = { t -> viewModel.setPageTemplate(t, currentPageOnly = false) },
       onSetPaperStyle = viewModel::setPaperTextureAndBg,
@@ -3808,6 +3860,12 @@ private fun SingleEditorPane(
       },
     )
   }
+  }
+
+  uiState.officeProgress?.let { progress ->
+    AlertDialog(onDismissRequest = {}, title = { Text("書き出し中　$progress") },
+      text = { androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth()) },
+      confirmButton = { TextButton(onClick = viewModel::stopOfficeExport) { Text("中止") } })
   }
 
   editingTextBox?.let { tb ->
@@ -4213,11 +4271,7 @@ private fun SingleEditorPane(
       },
       onJumpLink = { link ->
         activeV35Dialog = null
-        if (!link.targetNotebookId.isNullOrBlank() && link.targetNotebookId != notebookId) {
-          onOpenNotebook(link.targetNotebookId, link.targetPageIndex)
-        } else {
-          viewModel.selectPage(link.targetPageIndex)
-        }
+        visit(link)
       },
       onDeleteLink = viewModel::deleteInternalLink,
       onDismiss = {
@@ -4572,9 +4626,7 @@ internal fun EditorToolBar(
                   if (more > 0) Text("+$more",Modifier.align(Alignment.TopEnd),style = MaterialTheme.typography.labelSmall)
                 }
               }
-              HintButton("元に戻す", enabled = quickUndo != null, onClick = { quickUndo?.invoke() }) {
-                Icon(Icons.AutoMirrored.Filled.Undo, "元に戻す")
-              }
+
             }
             val limit = penLimit
             visiblePens(pens, limit, pickedId).forEach { slot ->
@@ -4684,8 +4736,6 @@ internal fun EditorToolBar(
             }
         }
         "menu" -> if (!mini) {
-          val directInsert = simple && !vertical && pens.isNotEmpty() && (!compact || slots >= pens.size + 4)
-          if (directInsert) HintButton("挿入",onInsert) { Icon(Icons.Default.Add,"挿入") }
           Box {
             if (simple) HintButton("道具と挿入", onClick = { menu = true }) {
               Box {
@@ -4701,7 +4751,7 @@ internal fun EditorToolBar(
                 FilterChip(options, { options = true }, label = { Text("操作設定") })
               }
               if (!simple || !options) {
-              if (simple && !directInsert) DropdownMenuItem(leadingIcon = { Icon(Icons.Default.Add,null) },text = { Text("挿入") }, onClick = { menu = false; onInsert() })
+              if(simple) DropdownMenuItem(text={Text("挿入")},leadingIcon={Icon(Icons.Default.Add,null)},onClick={menu=false;onInsert()})
               Text("道具を選ぶ", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelMedium)
               tools.forEach { (tool, icon, label) ->
                 DropdownMenuItem(
@@ -4772,7 +4822,12 @@ internal fun EditorToolBar(
       }
       Unit
     }
-    if (mini) return@content
+    if (mini) {
+      HintButton("元に戻す", enabled = quickUndo != null, onClick = { quickUndo?.invoke() }) {
+        Icon(Icons.AutoMirrored.Filled.Undo, "元に戻す")
+      }
+      return@content
+    }
     if (!simple) {
       FilterChip(
         selected = !stylusOnlyDrawing,
@@ -4841,25 +4896,24 @@ internal fun EditorToolBar(
     tonalElevation = if (toolbarSkin == ToolbarSkin.MINIMAL) 1.dp else 4.dp,
     shadowElevation = if (toolbarSkin == ToolbarSkin.MINIMAL) 1.dp else 4.dp,
   ) {
+    @Composable fun plus() {
+      Box(Modifier.size(48.dp).clickable(role=androidx.compose.ui.semantics.Role.Button,onClick=onInsert)
+        .semantics { contentDescription="挿入" },contentAlignment=Alignment.Center) {
+        Icon(Icons.Default.Add,null)
+      }
+    }
     if (vertical) {
-      Column(
-        modifier = Modifier
-          .verticalScroll(rememberScrollState())
-          .padding(horizontal = 6.dp, vertical = 10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        content()
+      Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.weight(1f,false).verticalScroll(rememberScrollState()).padding(6.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(6.dp)) { content() }
+        plus()
       }
     } else {
-      Row(
-        modifier = Modifier
-          .horizontalScroll(rememberScrollState())
-          .padding(horizontal = if (mini || narrowRail) 2.dp else 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (simple) 1.dp else 6.dp),
-      ) {
-        content()
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f,false).horizontalScroll(rememberScrollState())
+            .padding(horizontal = if (mini || narrowRail) 1.dp else 8.dp,vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(if(simple) 1.dp else 6.dp)) { content() }
+        plus()
       }
     }
   }

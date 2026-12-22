@@ -854,6 +854,8 @@ class NotebookListViewModel(
     tags: List<String> = emptyList(),
     coverPhotoUri: Uri? = null,
     aiGeneratedCoverBytes: ByteArray? = null,
+    pageCount: Int = 1,
+    includeCover: Boolean = false,
     context: Context? = null,
     onCreated: (String) -> Unit,
   ) {
@@ -875,6 +877,7 @@ class NotebookListViewModel(
           paperOrientation = paperOrientation,
           paperBackgroundColorHex = paperBackgroundColorHex,
           paperTexture = paperTexture,
+          pageCount = pageCount, includeCover = includeCover,
           coverStyle = if (coverPhotoUri != null || aiGeneratedCoverBytes != null) CoverStyle.PHOTO else coverStyle,
           tags = tags,
         )

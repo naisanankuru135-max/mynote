@@ -294,6 +294,7 @@ object OfficeAndEpubConverter {
     pageTexts: List<String>,
     pageBitmaps: List<Bitmap>,
     outputStream: OutputStream,
+    render: (suspend (Int) -> Bitmap)? = null,
   ) = withContext(Dispatchers.IO) {
     ZipOutputStream(outputStream).use { zos ->
       fun writeEntry(name: String, bytes: ByteArray) {
@@ -302,7 +303,7 @@ object OfficeAndEpubConverter {
         zos.closeEntry()
       }
 
-      val mediaCount = pageBitmaps.size
+      val mediaCount = if (render != null) pageTexts.size else pageBitmaps.size
       val contentTypes = buildString {
         append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         append("""<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">""")
@@ -330,10 +331,13 @@ object OfficeAndEpubConverter {
       }
       writeEntry("word/_rels/document.xml.rels", docRels.toByteArray(Charsets.UTF_8))
 
-      pageBitmaps.forEachIndexed { idx, bmp ->
-        val baos = ByteArrayOutputStream()
-        bmp.compress(Bitmap.CompressFormat.JPEG, 86, baos)
-        writeEntry("word/media/page_${idx + 1}.jpg", baos.toByteArray())
+      repeat(mediaCount) { idx ->
+        val bmp = render?.invoke(idx) ?: pageBitmaps[idx]
+        try {
+          zos.putNextEntry(ZipEntry("word/media/page_${idx + 1}.jpg"))
+          check(bmp.compress(Bitmap.CompressFormat.JPEG,86,zos))
+          zos.closeEntry()
+        } finally { if (render != null) bmp.recycle() }
       }
 
       val docXml = buildDocxDocumentXml(title, pageTexts, mediaCount)
@@ -384,6 +388,7 @@ object OfficeAndEpubConverter {
     pageTexts: List<String>,
     pageBitmaps: List<Bitmap>,
     outputStream: OutputStream,
+    render: (suspend (Int) -> Bitmap)? = null,
   ) = withContext(Dispatchers.IO) {
     val slideCount = maxOf(pageTexts.size, pageBitmaps.size).coerceAtLeast(1)
     ZipOutputStream(outputStream).use { zos ->
@@ -459,11 +464,14 @@ object OfficeAndEpubConverter {
 
       for (i in 0 until slideCount) {
         val slideNum = i + 1
-        val hasImg = i < pageBitmaps.size
+        val hasImg = render != null && i in pageTexts.indices || i < pageBitmaps.size
         if (hasImg) {
-          val baos = ByteArrayOutputStream()
-          pageBitmaps[i].compress(Bitmap.CompressFormat.JPEG, 88, baos)
-          writeEntry("ppt/media/slide_img_$slideNum.jpg", baos.toByteArray())
+          val bmp = render?.invoke(i) ?: pageBitmaps[i]
+          try {
+            zos.putNextEntry(ZipEntry("ppt/media/slide_img_$slideNum.jpg"))
+            check(bmp.compress(Bitmap.CompressFormat.JPEG,88,zos))
+            zos.closeEntry()
+          } finally { if (render != null) bmp.recycle() }
         }
         val slideRels = buildString {
           append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")

@@ -251,12 +251,12 @@ fun PdfMindMapSidePanel(
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
               .fillMaxWidth()
-              .clickable { selectedNode = node.id; onJumpToSource(node.sourcePageIndex, node.sourceWorldY) },
+              .clickable { selectedNode = node.id; if(node.sourcePageIndex>=0) onJumpToSource(node.sourcePageIndex, node.sourceWorldY) },
           ) {
             Column(modifier = Modifier.padding(10.dp)) {
               Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                  "P.${node.sourcePageIndex + 1}" + (if (currentPageIndex == node.sourcePageIndex) " · 表示中" else "") + (if (node.id == selectedNode) " ✓" else ""),
+                  (if (node.sourcePageIndex < 0) "参照元を削除済み" else "P.${node.sourcePageIndex + 1}") + (if (currentPageIndex == node.sourcePageIndex) " · 表示中" else "") + (if (node.id == selectedNode) " ✓" else ""),
                   style = MaterialTheme.typography.labelSmall,
                   fontWeight = FontWeight.Bold,
                   color = MaterialTheme.colorScheme.primary,

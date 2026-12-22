@@ -1052,6 +1052,7 @@ fun NotebookListScreen(
         showCreateDialog = false
         viewModel.createNotebook(
           title = req.title,
+          pageCount = req.pageCount, includeCover = req.includeCover,
           mode = req.mode,
           template = req.template,
           coverColorHex = req.coverColorHex,
@@ -3109,7 +3110,7 @@ internal fun BackupSheet(
     text = {
       Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("機種変更には全冊をまとめたZIPを使います。", style = MaterialTheme.typography.bodySmall)
+        MigrationCheck(uiState.allActiveNotebooks)
         Button(onClick = onSaveBundleSaf, modifier = Modifier.fillMaxWidth()) {
           Text("一括保存先を選択")
         }
@@ -3133,6 +3134,8 @@ internal fun BackupSheet(
 }
 
 private data class CreateNotebookRequest(
+  val includeCover:Boolean,
+  val pageCount: Int,
   val title: String,
   val mode: NotebookMode,
   val template: PaperTemplate,
@@ -3161,6 +3164,9 @@ private fun CreateNotebookDialog(
   val paperPrefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("new_paper", 0)
   val recentPaper = remember { PaperTemplate.entries.find { it.name == paperPrefs.getString("template", "") } }
   var template by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(recentPaper ?: PaperTemplate.GRID) }
+  var includeCover by androidx.compose.runtime.saveable.rememberSaveable {mutableStateOf(false)}
+  var countText by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("1") }
+  val count = if (mode == NotebookMode.PAGED) countText.toIntOrNull()?.takeIf { it in 1..500 } else 1
   var paperSize by remember { mutableStateOf(PaperSize.A4) }
   var orientation by remember { mutableStateOf(PaperOrientation.PORTRAIT) }
   var paperBgColor by remember { mutableLongStateOf(PAPER_BG_COLOR_PRESETS.first()) }
@@ -3217,6 +3223,14 @@ private fun CreateNotebookDialog(
           }
         }
 
+        if (mode == NotebookMode.PAGED) {
+          com.mynote.app.ui.PageCountInput(countText, { countText = it }, "最初のページ数")
+          Row(verticalAlignment=Alignment.CenterVertically) {
+            androidx.compose.material3.Checkbox(includeCover,{includeCover=it})
+            Text("書き込める表紙を1枚追加")
+          }
+          Text("用紙 ${count ?: "—"} 枚 ＋ 表紙 ${if(includeCover) 1 else 0} 枚 ＝ 合計 ${count?.plus(if(includeCover) 1 else 0) ?: "—"} 枚",style=MaterialTheme.typography.bodySmall)
+        }
         OptionSection("用紙", "${paperSize.displayName}・${orientation.displayName}・${template.displayName}") {
           Text("用紙サイズ・向き", style = MaterialTheme.typography.labelLarge)
           Row(
@@ -3359,11 +3373,13 @@ private fun CreateNotebookDialog(
     confirmButton = {
       val parsedTags = tagsCsv.split(",", "、", " ").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
       TextButton(
-        enabled = coverStyle != CoverStyle.PHOTO || coverPhotoUri != null || aiCoverBytes != null,
+        enabled = count != null && (coverStyle != CoverStyle.PHOTO || coverPhotoUri != null || aiCoverBytes != null),
         onClick = {
           paperPrefs.edit().putString("template", template.name).apply()
           onCreate(
             CreateNotebookRequest(
+              pageCount = count ?: return@TextButton,
+              includeCover = includeCover && mode==NotebookMode.PAGED,
               title = title.trim().ifEmpty { "新しいノート" },
               mode = mode,
               template = template,

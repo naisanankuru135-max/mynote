@@ -13,7 +13,7 @@ on:
       previous:
         description: Base release to update
         type: choice
-        options: ['6.9.5', '6.9.4', '6.9.3', '6.9.2', '6.9.1', '6.9.0', '6.8.1', '6.8.0', '6.7.0', '6.6.0', '6.5.1', '6.5.0', '6.4.1', '6.3.0', '6.2.0', '6.1.0', '6.0.1', '6.0.0', '5.5.3', '5.5.0']
+        options: ['6.9.6', '6.9.5', '6.9.4', '6.9.3', '6.9.2', '6.9.1', '6.9.0', '6.8.1', '6.8.0', '6.7.0', '6.6.0', '6.5.1', '6.5.0', '6.4.1', '6.3.0', '6.2.0', '6.1.0', '6.0.1', '6.0.0', '5.5.3', '5.5.0']
         default: '6.3.0'
       api:
         description: Android API level
@@ -96,13 +96,26 @@ jobs:
             fi
           }
           adb shell input keyevent 82
+          measure() {
+            local version=$1
+            for i in 1 2 3 4 5; do
+              adb shell am force-stop com.mynote.app
+              adb shell am start -W -n com.mynote.app/.MainActivity -a android.intent.action.MAIN -c android.intent.category.LAUNCHER > start.txt
+              sleep 3
+              adb shell pidof com.mynote.app >/dev/null
+              adb shell dumpsys meminfo com.mynote.app > mem.txt
+              echo "build=$version trial=$i $(grep TotalTime start.txt | tr -d '\r') $(grep 'TOTAL PSS:' mem.txt | head -1)"
+            done
+          }
           if [[ -f previous.apk ]]; then
             adb install previous.apk
             adb shell am start -W -n com.mynote.app/.MainActivity -a android.intent.action.MAIN -c android.intent.category.LAUNCHER || true
             sleep 12
+            measure "$PREVIOUS"
             adb shell am force-stop com.mynote.app
           fi
           adb install -r app.apk
+          if [[ -f previous.apk ]]; then measure "$VERSION"; fi
           adb logcat -c
           for attempt in 1 2; do
             adb shell am force-stop com.mynote.app

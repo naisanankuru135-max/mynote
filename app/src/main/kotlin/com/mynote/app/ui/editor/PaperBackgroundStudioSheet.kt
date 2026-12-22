@@ -117,6 +117,8 @@ fun PaperBackgroundStudioSheet(
   onApplyPreset: (PaperStylePreset) -> Unit,
   onInsertPresetPage: (PaperStylePreset) -> Unit,
   onDeletePreset: (String) -> Unit,
+  onNextTemplate:(PaperTemplate?)->Unit = {},
+  onDefaultTemplate:(PaperTemplate)->Unit = {},
   onDismiss: () -> Unit,
 ) {
   var selectedTab by remember { mutableIntStateOf(0) }
@@ -205,6 +207,12 @@ fun PaperBackgroundStudioSheet(
       ) {
         when (selectedTab) {
           0 -> {
+            Text("このページの変更は自動保存されます。罫線の適用先を追加できます。",style=MaterialTheme.typography.bodySmall)
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+              androidx.compose.material3.TextButton({onNextTemplate(effectiveTemplate)}) { Text("次からも${effectiveTemplate.displayName}") }
+              androidx.compose.material3.TextButton({onDefaultTemplate(effectiveTemplate)}) { Text("ノートの標準にする") }
+              if(meta.nextPaper!=null) androidx.compose.material3.TextButton({onNextTemplate(null)}) { Text("次からの指定を解除") }
+            }
             Text("このページの下地カラー", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
             Row(
               modifier = Modifier.horizontalScroll(rememberScrollState()),

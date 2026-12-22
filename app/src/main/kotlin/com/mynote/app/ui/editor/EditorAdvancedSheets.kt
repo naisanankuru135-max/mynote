@@ -779,7 +779,8 @@ internal fun EditorMoreMenuSheet(
   onSetPageLayout: (PageLayoutMode) -> Unit,
   onToggleZoomBox: () -> Unit,
   onToggleRuler: () -> Unit,
-  onToggleConvertPen: () -> Unit,
+  onAllPaper:(PaperTemplate)->Unit = {},
+  onNextPaper: (PaperTemplate?) -> Unit = {},
   onToggleAllTapes: () -> Unit,
   onEditTitle: (String) -> Unit,
   onEditTags: (String) -> Unit,
@@ -838,7 +839,8 @@ internal fun EditorMoreMenuSheet(
   val tags = uiState.meta?.tags?.joinToString(", ").orEmpty()
   var titleEdit by androidx.compose.runtime.saveable.rememberSaveable(title) { mutableStateOf(title) }
   var tagsEdit by androidx.compose.runtime.saveable.rememberSaveable(tags) { mutableStateOf(tags) }
-  var applyTemplateCurrentOnly by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
+  var scopeIndex by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+  val applyTemplateCurrentOnly = scopeIndex == 0
 
   var tag by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
   var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
@@ -879,11 +881,11 @@ internal fun EditorMoreMenuSheet(
         tool("表示・移動", "集中モード", true, "フォーカス 全画面", onToggleFocusMode)
         addAll(extraActions)
         setting("タイトル・タグ", "ノート名 名前 変更", true)
-        setting("用紙・質感", "テンプレート 背景")
+        setting("用紙・質感", "テンプレート 背景 横罫 方眼 無地")
         setting("スタンプ・貼り付け", "図形 クリップボード 履歴")
         setting("消しゴム", "部分消し 線全体 スライス 消去幅 消し幅 消す幅 太さ 感度 筆圧 対象 フィルタ こすって ペンに戻る")
         setting("ページ表示", "横向き 横送り 見開き スクロール 1ページ 縦 横 単ページ レイアウト 右開き 表紙 見開き 中央 綴じ A3")
-        setting("ペン・指・ページ表示", "ペンと指 タッチ パン 移動 なげなわ 文字変換 無効 指で描く")
+        setting("ペン・指・ページ表示", "ペンと指 タッチ パン 移動 なげなわ 無効 指で描く")
         setting("ツールバー・操作設定", "位置 横向き 縦向き 片手 ミニバー 向き ラベル 外観 スキン 筆記 隠す 時間 自動 ガイド 初心者 上級者", true)
         setting("利き手・画面表示", "左利き HUD 白紙 ページ番号 ダーク ズーム ページ送り 前へ 次へ")
         setting("感度・温色・音量", "消しゴム 環境音 アイケア ボリューム 目に優しい 温色 フィルタ 強さ")
@@ -973,8 +975,8 @@ internal fun EditorMoreMenuSheet(
         if (section == "ペン・指・ページ表示") {
 
         // Stylus / Finger Touch Mode & Dedicated Text-Conversion Pen & Eraser Mode
-        DefaultSwitch("文字変換ペン（書いて1秒で活字化）", uiState.isConvertToTextPenActive, false, onToggleConvertPen)
 
+        InputPractice(uiState.settings)
         Text("指で触れたときの動作", Modifier.anchor("タッチ パン 移動 なげなわ 無効 指で描く"), style = MaterialTheme.typography.labelLarge)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           FingerTouchMode.entries.forEach { m ->
@@ -1027,6 +1029,7 @@ internal fun EditorMoreMenuSheet(
           Text("消す幅　${diameter.toInt()} dp", Modifier.anchor("消去幅 消し幅 消す幅 太さ"))
           Slider(value = diameter.coerceIn(1f, 60f), onValueChange = { diameter = kotlin.math.round(it) }, valueRange = com.mynote.app.data.ERASER_WIDTH,
             onValueChangeFinished = { onWritingOptions { it.copy(customEraserDiameter = diameter) } })
+          InputPractice(uiState.settings,diameter)
           ResetSetting("消す幅", uiState.settings.customEraserDiameter > 0) { onWritingOptions { it.copy(customEraserDiameter = 0f) } }
         }
         HorizontalDivider()
@@ -1165,9 +1168,11 @@ internal fun EditorMoreMenuSheet(
         Text(if (uiState.settings.leftHandedMode) "ズーム　　｜　用紙　｜　　ペン色" else "ペン色　　｜　用紙　｜　　ズーム",
           modifier = Modifier.padding(12.dp), color = MaterialTheme.colorScheme.primary)
         Text("画面の色",Modifier.anchor("目に優しい 温色 アイケア フィルタ 強さ"))
+        HorizontalDivider()
+        Text("画面の色")
         SettingLevel("目に優しい温色フィルタの強さ", uiState.settings.eyeCareStrength, 0.05f..0.55f, defaults.eyeCareStrength, onSetEyeCareStrength)
         Text("操作する手と表示", Modifier.anchor("左利き HUD 白紙 ページ番号 ダーク ズーム"))
-        DefaultSwitch("左利き用にペン色とズームの位置を入れ替える", uiState.settings.leftHandedMode, defaults.leftHandedMode, onToggleLeftHandedMode)
+        DefaultSwitch("左利き用にペン色・ズーム・片手バー・ページ送り・パネルを左右反転", uiState.settings.leftHandedMode, defaults.leftHandedMode, onToggleLeftHandedMode)
         DefaultSwitch("ダークUIでも白紙キャンバスを維持", uiState.settings.keepPaperWhiteInDarkMode, defaults.keepPaperWhiteInDarkMode, onToggleKeepPaperWhiteInDarkMode)
         DefaultSwitch("ページ番号を表示", uiState.settings.showPageNumberHud, defaults.showPageNumberHud, onToggleShowPageNumberHud)
         if (!uiState.settings.simpleToolbar) DefaultSwitch("ズームとロックのボタンを表示", uiState.settings.showQuickHud, defaults.showQuickHud, onToggleShowQuickHud)
@@ -1179,12 +1184,14 @@ internal fun EditorMoreMenuSheet(
         DefaultSwitch("温色フィルタを適用", uiState.settings.eyeCareFilterEnabled, defaults.eyeCareFilterEnabled) {
           onWritingOptions { it.copy(eyeCareFilterEnabled = !it.eyeCareFilterEnabled) }
         }
+        HorizontalDivider()
         Text("環境音",Modifier.anchor("環境音 音量 ボリューム"))
         SettingLevel("環境音の音量", uiState.settings.ambientSoundVolume, 0.05f..1f, defaults.ambientSoundVolume, onSetAmbientVolume)
       } else if (section == "ペンのボタン割り当て") {
         Text("下の枠にペン先を近づけてボタンを押すと番号を確認できます。")
         var pressed by remember { mutableStateOf(0) }
         StylusCheck { pressed = it }
+        if (pressed == 0) Text("反応しない場合は、端末のペン設定でボタン操作をアプリに渡せるか確認してください。",style=MaterialTheme.typography.bodySmall)
         Text("スタイラス第1ボタン割当", Modifier.anchor("第1ボタン").background(if (pressed == 1) matchHighlight else Color.Transparent), style = MaterialTheme.typography.labelMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           ResetSetting("第1ボタン", uiState.settings.stylusPrimaryButtonAction != defaults.stylusPrimaryButtonAction) {
@@ -1252,35 +1259,51 @@ internal fun EditorMoreMenuSheet(
           singleLine = true, modifier = Modifier.fillMaxWidth())
         ResetSetting("タグ", tagsEdit != tags) { tagsEdit = tags }
       } else if (section == "用紙・質感") {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-          Text(
-            text = if (applyTemplateCurrentOnly) "テンプレート変更対象：このページのみ" else "テンプレート変更対象：ノートの標準",
-            style = MaterialTheme.typography.labelLarge,
-            modifier = Modifier.weight(1f),
-          )
-          Switch(checked = applyTemplateCurrentOnly, onCheckedChange = { applyTemplateCurrentOnly = it })
+        Text("罫線を変更する範囲", Modifier.anchor("横罫 方眼 無地"),style = MaterialTheme.typography.labelLarge)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          listOf("このページ","次から","ノートの標準","全ページ").forEachIndexed { i,t ->
+            FilterChip(scopeIndex == i,{ scopeIndex = i },{ Text(t) })
+          }
         }
-        val currentT = if (applyTemplateCurrentOnly) uiState.currentPage?.templateOverride ?: uiState.meta?.template else uiState.meta?.template
+        val currentT = when (scopeIndex) {
+          0 -> uiState.currentPage?.templateOverride ?: uiState.meta?.template
+          1 -> uiState.meta?.nextPaper ?: uiState.currentPage?.templateOverride ?: uiState.meta?.template
+          else -> uiState.meta?.template
+        }
+        var confirmPaper by remember {mutableStateOf<PaperTemplate?>(null)}
+        confirmPaper?.let { t ->
+          val affected=uiState.pages.count { !it.isCoverPage && it.pdfPageIndex==null }
+          AlertDialog({confirmPaper=null},title={Text("全ページを「${t.displayName}」に変更？")},
+            text={Text("表紙・PDFを除く $affected 枚の個別の罫線・SVG用紙も置き換えます。元に戻せません。")},
+            confirmButton={TextButton({confirmPaper=null;onAllPaper(t)}){Text("変更")}},
+            dismissButton={TextButton({confirmPaper=null}){Text("キャンセル")}})
+        }
+        fun applyPaper(t: PaperTemplate) {
+          if(scopeIndex==3) { confirmPaper=t; return }
+          when (scopeIndex) { 0 -> onSetTemplateCurrentOnly(t); 1 -> onNextPaper(t); else -> onSetTemplateDefault(t) }
+        }
+        if (uiState.meta?.nextPaper != null) TextButton({ onNextPaper(null) }) { Text("次からの指定を解除して、今の紙を引き継ぐ") }
+        Text("PDF原稿は変更しません。PDFページ ${uiState.pages.count { it.pdfPageIndex != null }} 枚",style = MaterialTheme.typography.bodySmall)
         val texture = uiState.currentPage?.paperTexture ?: uiState.meta?.paperTexture ?: PaperTexture.PLAIN
         val bg = uiState.currentPage?.backgroundColorHex ?: uiState.meta?.paperBackgroundColorHex ?: PAPER_BG_COLOR_PRESETS.first()
         TextButton({ onAutomaticCover(); onDismiss() }) { Text("表紙を1ページ目の自動表示に戻す") }
         TextButton({ onDismiss(); onPaperStudio() }) { Text("背景色・罫線・グラデーションを詳しく編集") }
-        if (!applyTemplateCurrentOnly) {
+        if (scopeIndex == 2) {
           val affected = uiState.pages.count { it.templateOverride == null || it.id == uiState.currentPage?.id }
           Text("変更 $affected 枚　個別用紙を維持 ${uiState.pages.size-affected} 枚")
         }
         PaperSample(currentT ?: PaperTemplate.GRID, texture, bg)
-        Text(if (applyTemplateCurrentOnly) "${uiState.currentPageIndex + 1}ページ目だけに反映" else
+        Text(if(scopeIndex==3) "表紙・PDF以外の個別用紙を含めて変更" else if (scopeIndex == 1) "今あるページは変えず、今後追加する紙に反映" else if (applyTemplateCurrentOnly) "${uiState.currentPageIndex + 1}ページ目だけに反映" else
           "現在のページ・標準用紙のページ・今後追加するページに反映。ほかの個別指定は維持します。", style = MaterialTheme.typography.bodySmall)
         ResetSetting("用紙", currentT != PaperTemplate.GRID) {
-          if (applyTemplateCurrentOnly) onSetTemplateCurrentOnly(PaperTemplate.GRID) else onSetTemplateDefault(PaperTemplate.GRID)
+          applyPaper(PaperTemplate.GRID)
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           PaperTemplate.entries.forEach { t ->
             FilterChip(
               selected = currentT == t,
               onClick = {
-                if (applyTemplateCurrentOnly) onSetTemplateCurrentOnly(t) else onSetTemplateDefault(t)
+                applyPaper(t)
               },
               label = { Text(t.displayName) },
             )
@@ -1437,11 +1460,12 @@ private fun StylusCheck(pressed: (Int) -> Unit) {
         setTextColor(0xff153b39.toInt())
         fun check(e: android.view.MotionEvent): Boolean {
           when {
+            e.getToolType(0)==android.view.MotionEvent.TOOL_TYPE_ERASER -> result="後端の消しゴム"
             e.isButtonPressed(android.view.MotionEvent.BUTTON_STYLUS_PRIMARY) -> result = "第1ボタン"
             e.isButtonPressed(android.view.MotionEvent.BUTTON_STYLUS_SECONDARY) -> result = "第2ボタン"
             else -> return false
           }
-          pressed(if (result == "第1ボタン") 1 else 2)
+          pressed(when(result) { "第1ボタン" -> 1; "第2ボタン" -> 2; else -> 3 })
           return true
         }
         setOnGenericMotionListener { _, event -> check(event) }

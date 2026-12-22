@@ -104,6 +104,9 @@ data class SmartAccessBundle(
  * page objects, PDFs, audio recordings, and user preferences under `filesDir/mynote/`.
  */
 interface NotebookRepository {
+  fun damagedPage(id:String):String? = null
+  val damagedBooks: Flow<Set<String>> get() = kotlinx.coroutines.flow.flowOf(emptySet())
+  suspend fun salvage(id: String): NotebookMeta? = null
   val notebooks: Flow<List<NotebookMeta>>
   val trashedNotebooks: Flow<List<NotebookMeta>>
   val folders: Flow<List<NotebookFolder>>
@@ -122,6 +125,8 @@ interface NotebookRepository {
     paperTexture: PaperTexture = PaperTexture.PLAIN,
     coverStyle: CoverStyle = CoverStyle.FIRST_PAGE_THUMBNAIL,
     tags: List<String> = emptyList(),
+    pageCount: Int = 1,
+    includeCover: Boolean = false,
   ): NotebookMeta
 
   suspend fun importPdfNotebook(
@@ -291,6 +296,64 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     ignoreUnknownKeys = true
     prettyPrint = false
   }
+  private val repairs = File(rootDir,"page-recovery-v7")
+  private val blocked = MutableStateFlow(repairs.list()?.toSet().orEmpty())
+  override val damagedBooks = blocked.asStateFlow()
+  private val affected = java.util.concurrent.ConcurrentHashMap<String,String>()
+  override fun damagedPage(id:String)=affected[id]
+  private fun damaged(id: String,page:String) {
+    affected[id]=page
+    blocked.value = blocked.value + id
+    runCatching { repairs.mkdirs(); File(repairs,id).writeText(page) }
+  }
+  private fun writable(id: String) {
+    check(id !in blocked.value) { "読み込めない原本を保護しています" }
+  }
+
+  private inline fun <reified T> repairCopy(file:File) {
+    try { recoverPageWrite<T>(file) } catch (_:kotlinx.serialization.SerializationException) {
+      check(File(file.parentFile,file.name+".ready").delete())
+    }
+  }
+
+  override suspend fun salvage(id: String): NotebookMeta? = withContext(Dispatchers.IO) {
+    val (meta,index) = ioMutex.withLock {
+      require(id in blocked.value && safeVaultName(id))
+      val doc = readDocumentLocked(id) ?: return@withContext null
+      val newId = UUID.randomUUID().toString()
+      val dest = File(notebooksDir,newId)
+      val copy = doc.meta.copy(id = newId,title = "救出・" + doc.meta.title,
+        updatedAtMs = System.currentTimeMillis(), driveSyncedAtMs = 0L)
+      try {
+        check(File(notebooksDir,id).copyRecursively(dest))
+        for (page in doc.pages + doc.deletedPages) {
+          val objects = objectsFile(newId,page.id)
+          repairCopy<PageObjects>(objects)
+          if (objects.isFile && runCatching { readJson<PageObjects>(objects) }.isFailure)
+            check(objects.delete())
+          for (layer in page.layers) {
+            val file = layerFile(newId,page.id,layer.id)
+            repairCopy<SerializedLayerStrokes>(file)
+            if (!file.isFile) continue
+            val original = runCatching { readJson<SerializedLayerStrokes>(file) }.getOrNull()
+            val valid = original?.strokes.orEmpty().filter { StrokeSerialization.deserialize(it) != null }
+            if (original == null || valid.size != original.strokes.size)
+              atomicWrite(file,json.encodeToString(SerializedLayerStrokes(valid)))
+          }
+        }
+        writeDocumentLocked(doc.copy(meta = copy))
+        val next = readIndexStrictLocked() + copy
+        writeIndexLocked(next)
+        copy to next
+      } catch (error: Exception) {
+        if (readIndexLocked().none { it.id == newId }) dest.deleteRecursively()
+        throw error
+      }
+    }
+    publishIndex(index)
+    meta
+  }
+
   private val layerDelta = LayerDelta(json)
   private val inkTail = InkTail(rootDir, json) { target, write -> atomicStream(target, false, write) }
   private val ioMutex = Mutex()
@@ -342,7 +405,10 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   internal suspend fun vaultShelf(): LocalShelf = ioMutex.withLock {
     ensureRoot()
     inkTail.flush()
-    LocalShelf(vaultEpoch, notebooksDir, readIndexStrictLocked(), readFoldersStrictLocked(),
+    val index = readIndexStrictLocked()
+    vaultCheck(index.none { it.id in blocked.value && it.deletedAtMs == null },
+      "原本を保護中です。読み込めないノートを開き、救出用コピーを確認してください")
+    LocalShelf(vaultEpoch, notebooksDir, index, readFoldersStrictLocked(),
       if (tombstonesFile.exists()) readJson<SyncTombstones>(tombstonesFile) else SyncTombstones())
   }
 
@@ -456,16 +522,23 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     paperTexture: PaperTexture,
     coverStyle: CoverStyle,
     tags: List<String>,
+    pageCount: Int,
+    includeCover: Boolean,
   ): NotebookMeta {
     val now = System.currentTimeMillis()
     val pageW = if (paperOrientation == PaperOrientation.PORTRAIT) paperSize.widthDp else paperSize.heightDp
     val pageH = if (paperOrientation == PaperOrientation.PORTRAIT) paperSize.heightDp else paperSize.widthDp
-    val firstPage = PageMeta(
+    require(pageCount in 1..500)
+    val cover = if(includeCover && mode==NotebookMode.PAGED) listOf(PageMeta(
+      widthDp=pageW,heightDp=pageH,isCoverPage=true,templateOverride=PaperTemplate.BLANK,
+      layers=listOf(LayerMeta(name="表紙デコレイヤー")),backgroundColorHex=coverColorHex
+    )) else emptyList()
+    val initialPages = cover + List(if (mode == NotebookMode.PAGED) pageCount else 1) { PageMeta(
       id = UUID.randomUUID().toString(),
       widthDp = pageW,
       heightDp = pageH,
       layers = listOf(LayerMeta(name = "レイヤー 1")),
-    )
+    ) }
     val meta = NotebookMeta(
       id = UUID.randomUUID().toString(),
       title = title.ifBlank { "無題のノート" },
@@ -473,7 +546,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       template = template,
       createdAtMs = now,
       updatedAtMs = now,
-      pageIds = listOf(firstPage.id),
+      pageIds = initialPages.map { it.id },
       coverColorHex = coverColorHex,
       tags = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
       folderId = folderId,
@@ -483,7 +556,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       paperBackgroundColorHex = paperBackgroundColorHex,
       paperTexture = paperTexture,
     )
-    val doc = NotebookDocument(meta = meta, pages = listOf(firstPage))
+    val doc = NotebookDocument(meta = meta, pages = initialPages)
 
     val updatedList = withContext(Dispatchers.IO) {
       ioMutex.withLock {
@@ -956,6 +1029,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         ensureRoot()
         val current = readIndexLocked()
         inkTail.flush()
+        writable(updatedDoc.meta.id)
         writeDocumentLocked(updatedDoc)
         val replaced = if (current.any { it.id == updatedMeta.id }) {
           current.map { if (it.id == updatedMeta.id) updatedMeta else it }
@@ -981,12 +1055,15 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     ioMutex.withLock {
       val file = layerFile(notebookId, pageId, layerId)
       inkTail.flush()
-      recoverPageWrite<SerializedLayerStrokes>(file)
-      if (!file.exists()) return@withLock emptyList()
       try {
+        recoverPageWrite<SerializedLayerStrokes>(file)
+        if (!file.exists()) return@withLock emptyList()
         val container = readJson<SerializedLayerStrokes>(file)
-        container.strokes.mapNotNull { StrokeSerialization.deserialize(it) }
+        container.strokes.mapNotNull { StrokeSerialization.deserialize(it) }.also {
+          if (it.size != container.strokes.size) damaged(notebookId,pageId)
+        }
       } catch (_: Exception) {
+        damaged(notebookId,pageId)
         emptyList()
       }
     }
@@ -1023,6 +1100,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
 
   private suspend fun writeInk(file: File, strokes: List<TimedStroke>, incremental: Boolean) = withContext(Dispatchers.IO) {
     ioMutex.withLock {
+      writable(requireNotNull(file.parentFile?.parentFile?.parentFile?.parentFile).name)
       file.parentFile?.mkdirs()
       vaultDirty()
       if (incremental) {
@@ -1041,11 +1119,12 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     withContext(Dispatchers.IO) {
       ioMutex.withLock {
         val file = objectsFile(notebookId, pageId)
-        recoverPageWrite<PageObjects>(file)
-        if (!file.exists()) return@withLock PageObjects()
         try {
+          recoverPageWrite<PageObjects>(file)
+          if (!file.exists()) return@withLock PageObjects()
           readJson<PageObjects>(file)
         } catch (_: Exception) {
+          damaged(notebookId,pageId)
           PageObjects()
         }
       }
@@ -1057,6 +1136,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     objects: PageObjects,
   ) = withContext(Dispatchers.IO) {
     ioMutex.withLock {
+      writable(notebookId)
       val file = objectsFile(notebookId, pageId)
       atomicWrite(file, json.encodeToString(objects), stagePage = true)
       vaultDirty()
@@ -1068,7 +1148,9 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     withContext(Dispatchers.IO) {
       ioMutex.withLock {
         inkTail.flush()
+        writable(notebookId)
         val srcObjsFile = objectsFile(notebookId, sourcePage.id)
+        recoverPageWrite<PageObjects>(srcObjsFile)
         if (srcObjsFile.exists()) {
           val dstObjsFile = objectsFile(notebookId, targetPage.id)
           dstObjsFile.parentFile?.mkdirs()
@@ -1076,6 +1158,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         }
         sourcePage.layers.zip(targetPage.layers).forEach { (srcLayer, dstLayer) ->
           val srcFile = layerFile(notebookId, sourcePage.id, srcLayer.id)
+          recoverPageWrite<SerializedLayerStrokes>(srcFile)
           if (srcFile.exists()) {
             val dstFile = layerFile(notebookId, targetPage.id, dstLayer.id)
             dstFile.parentFile?.mkdirs()
@@ -1214,7 +1297,10 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     require(safeName.isNotBlank() && safeName != "." && safeName != "..") {
       "Invalid pdf source name: $fileName"
     }
-    return File(File(notebooksDir, notebookId), safeName)
+    val book = File(notebooksDir, notebookId)
+    val direct = File(book,safeName)
+    val legacy = File(File(book,"pdf_sources"),safeName)
+    return if (!direct.exists() && legacy.isFile) legacy else direct
   }
 
   override fun getAudioFile(notebookId: String, fileName: String): File {
@@ -2974,6 +3060,10 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     val result = withContext(Dispatchers.IO) {
       ioMutex.withLock {
         ensureRoot()
+        if (sourceNotebookId == targetNotebookId) return@withLock null
+        inkTail.flush()
+        writable(sourceNotebookId)
+        writable(targetNotebookId)
         val srcDoc = readDocumentLocked(sourceNotebookId) ?: return@withLock null
         val srcPage = srcDoc.pages.firstOrNull { it.id == sourcePageId } ?: return@withLock null
         val dstDoc = readDocumentLocked(targetNotebookId) ?: return@withLock null
@@ -2986,6 +3076,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         // Copy layer strokes
         for (layer in copiedPage.layers) {
           val srcLayer = layerFile(sourceNotebookId, sourcePageId, layer.id)
+          recoverPageWrite<SerializedLayerStrokes>(srcLayer)
           if (srcLayer.exists()) {
             val dstLayer = layerFile(targetNotebookId, newPageId, layer.id)
             dstLayer.parentFile?.mkdirs()
@@ -2994,11 +3085,12 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         }
         // Copy page objects & referenced media files
         val srcObjFile = objectsFile(sourceNotebookId, sourcePageId)
+        recoverPageWrite<PageObjects>(srcObjFile)
         if (srcObjFile.exists()) {
           val dstObjFile = objectsFile(targetNotebookId, newPageId)
           dstObjFile.parentFile?.mkdirs()
           srcObjFile.copyTo(dstObjFile, overwrite = true)
-          val objs = runCatching { json.decodeFromString<PageObjects>(srcObjFile.readText()) }.getOrNull()
+          val objs = readJson<PageObjects>(srcObjFile)
           objs?.images?.forEach { img ->
             val srcMedia = File(File(File(notebooksDir, sourceNotebookId), "media"), img.fileName)
             if (srcMedia.exists()) {
@@ -3029,11 +3121,12 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
           val srcPdf = if (pdfName == "source.pdf") {
             File(File(notebooksDir, sourceNotebookId), "source.pdf")
           } else {
-            File(File(File(notebooksDir, sourceNotebookId), "pdf_sources"), pdfName)
+            getPdfSourceFile(sourceNotebookId,pdfName)
           }
-          if (srcPdf.exists()) {
-            val dstRelName = "copied_${sourceNotebookId.take(6)}_$pdfName"
-            val dstPdf = File(File(File(notebooksDir, targetNotebookId), "pdf_sources"), dstRelName)
+          check(srcPdf.isFile && srcPdf.length() > 0L) { "元のPDFが見つかりません" }
+          run {
+            val dstRelName = "copied_${UUID.randomUUID()}.pdf"
+            val dstPdf = getPdfSourceFile(targetNotebookId,dstRelName)
             dstPdf.parentFile?.mkdirs()
             if (!dstPdf.exists()) srcPdf.copyTo(dstPdf, overwrite = false)
             finalPage = finalPage.copy(pdfSourceFileName = dstRelName)

@@ -1,6 +1,8 @@
 package com.mynote.app.ui.editor
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -102,14 +104,30 @@ class PageDisplayTest {
     } }
     val menu = rule.onNodeWithContentDescription("道具と挿入")
     val start = menu.fetchSemanticsNode().boundsInRoot
-    val lasso = rule.onNodeWithContentDescription("なげなわ")
-    lasso.assertIsDisplayed()
-    assertTrue(lasso.fetchSemanticsNode().boundsInRoot.width >= 48f)
+    val plus = rule.onNodeWithContentDescription("挿入")
+    plus.assertIsDisplayed()
+    val right = plus.fetchSemanticsNode().boundsInRoot
+    assertTrue(right.width >= 48f)
+    assertTrue(right.left >= start.right)
     val eraser = rule.onNodeWithContentDescription("消去")
     eraser.performClick()
     assertEquals(start, menu.fetchSemanticsNode().boundsInRoot)
     eraser.performClick()
     rule.onNodeWithText("消す幅", substring = true).assertIsDisplayed()
+  }
+
+  @Test fun lassoRemainsReachableWithFixedPlus() {
+    rule.setContent { MyNoteTheme {
+      EditorToolBar(activeTool=EditorTool.PEN,hasPdf=false,activeLayerLocked=false,
+        showLabels=true,compact=true,simple=true,availableWidth=358,pens=penRail(defaultPenBox(),emptyList()),
+        favorites=listOf("LASSO","SHAPE"),onSelectTool={})
+    } }
+    val plus=rule.onNodeWithContentDescription("挿入")
+    val before=plus.fetchSemanticsNode().boundsInRoot
+    val lasso=rule.onNodeWithContentDescription("なげなわ")
+    lasso.performScrollTo().assertIsDisplayed()
+    assertTrue(lasso.fetchSemanticsNode().boundsInRoot.width>=48f)
+    assertEquals(before,plus.fetchSemanticsNode().boundsInRoot)
   }
 
   @Test fun selectedPdfDoesNotOfferUnscopedOutputs() {
@@ -216,10 +234,59 @@ class PageDisplayTest {
       assertEquals(filled.pages[5].id, filled.spreadNextPageId)
       assertEquals(pages[4].widthDp, filled.pages[5].widthDp)
       vm.addPage()
+      assertEquals(6, vm.uiState.value.pages.size)
+      org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(400))
+      vm.addPage()
       assertEquals(6, vm.uiState.value.currentPageIndex)
       assertEquals(7, vm.uiState.value.pages.size)
       assertNull(vm.uiState.value.spreadNextPageId)
     } finally { reopened.clear() }
+  }
+
+  @Test @Config(sdk=[33],qualifiers="w840dp-h600dp-mdpi")
+  fun accessibleModesAcrossWidths() {
+    val width=androidx.compose.runtime.mutableIntStateOf(320)
+    val scale=androidx.compose.runtime.mutableFloatStateOf(1f)
+    val tool=androidx.compose.runtime.mutableStateOf(EditorTool.PEN)
+    rule.setContent {
+      androidx.compose.runtime.CompositionLocalProvider(
+        androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(1f,scale.floatValue)) {
+        MyNoteTheme {
+          androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(width.intValue.dp)) {
+            EditorModes("p",true,tool.value,{tool.value=it},{},{},false,{})
+          }
+        }
+      }
+    }
+    for(w in listOf(320,360,600,840)) for(f in listOf(1f,2f)) {
+      rule.runOnIdle {width.intValue=w;scale.floatValue=f}
+      for(label in listOf("手書き","文章","PDF編集")) {
+        val action=rule.onNodeWithText(label)
+        action.performScrollTo().assertIsDisplayed().assertHasClickAction()
+        val rect=action.fetchSemanticsNode().boundsInRoot
+        assertTrue("$w / $f / $label / $rect",rect.height>=48 && rect.width>=48)
+      }
+    }
+  }
+
+  @Test fun draftSurvivesModeSwitchAndPdfOnlyOnPdf() {
+    val tool=androidx.compose.runtime.mutableStateOf(EditorTool.PEN)
+    val pdf=androidx.compose.runtime.mutableStateOf(false)
+    var typed=""
+    rule.setContent { MyNoteTheme {
+      EditorModes("page",pdf.value,tool.value,{tool.value=it},{typed=it},{},false,{})
+    } }
+    rule.onNodeWithText("PDF編集").assertDoesNotExist()
+    rule.onNodeWithText("文章").performClick()
+    rule.onNode(hasSetTextAction()).performTextInput("下書き")
+    rule.onNodeWithText("手書き").performClick()
+    pdf.value=true
+    rule.onNodeWithText("PDF編集").performClick()
+    rule.onNodeWithText("記入・署名").assertExists()
+    rule.onNodeWithText("文章 •").performClick()
+    rule.onNodeWithText("配置").performClick()
+    assertEquals("下書き",typed)
+    assertEquals(EditorTool.PEN,tool.value)
   }
 
   @Test fun chooseModesFromReadingBar() {

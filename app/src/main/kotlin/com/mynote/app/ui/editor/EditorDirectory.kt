@@ -40,7 +40,7 @@ internal val featureGuides = mapOf(
   "ツールバー・操作設定" to FeatureGuide("縦向きと横向きの位置、外観、片手操作"),
   "用紙・質感" to FeatureGuide("このページや標準の罫線と紙の質感を選ぶ", "方眼 白紙"),
   "スタンプ・貼り付け" to FeatureGuide("登録した図形やコピー履歴を再利用"),
-  "利き手・画面表示" to FeatureGuide("左利き、ページ送り、ズームボタンを調整"),
+  "利き手・画面表示" to FeatureGuide("左利き、ページ送り、ズームボタンを調整","左手 右手 右利き"),
   "感度・温色・音量" to FeatureGuide("塗りつぶし消去や画面の色、環境音を調整"),
   "ペンのボタン割り当て" to FeatureGuide("ペンのボタンや2回タップの動作を選ぶ"),
   "注釈一覧" to FeatureGuide("書き込みを絞り込んで該当ページへ移動", "ハイライト コメント"),
@@ -89,7 +89,8 @@ internal val featureGuides = mapOf(
   "ジャンプ元へ戻る" to FeatureGuide("移動する前のページに戻る"),
   "ジャンプ先へ進む" to FeatureGuide("戻る前に見ていたページへ移動"),
   "スマート反転" to FeatureGuide("明暗を反転して読む", "ダーク"),
-  "用紙と背景の編集" to FeatureGuide("用紙のデザインや背景色を調整"),
+  "PDF編集" to FeatureGuide("PDFページで原稿の文字を修正・追記・署名","PDF修正 PDF文字 書き足す"),
+  "用紙と背景の編集" to FeatureGuide("用紙のデザインや背景色を調整","横罫 方眼 無地 罫線 次から 用紙の変更"),
   "背景画像を追加" to FeatureGuide("写真やイラストをページの背景にする"),
   "書き出し" to FeatureGuide("保存や共有に使うファイル形式を選ぶ", "pdf エクスポート"),
   "録音を開始" to FeatureGuide("マイクで授業や会議の音声を記録・停止", "ボイスレコーダー"),
@@ -103,6 +104,83 @@ internal val featureGuides = mapOf(
   "分度器" to FeatureGuide("角度を確認する道具を表示", "角度"),
   "コンパス" to FeatureGuide("円を描く道具を表示", "作図"),
 )
+
+// Keep the IDs when labels change. Old versions stored Japanese labels directly.
+internal val featureIds = mapOf(
+  "ノート内検索・置換" to "menu.001",
+  "集中モード" to "menu.002",
+  "タイトル・タグ" to "menu.003",
+  "ペン・指・ページ表示" to "menu.004",
+  "ツールバー・操作設定" to "menu.005",
+  "用紙・質感" to "menu.006",
+  "スタンプ・貼り付け" to "menu.007",
+  "利き手・画面表示" to "menu.008",
+  "感度・温色・音量" to "menu.009",
+  "ペンのボタン割り当て" to "menu.010",
+  "注釈一覧" to "menu.011",
+  "2ノート分割表示" to "menu.012",
+  "クイックアクセス" to "menu.013",
+  "拡大鏡" to "menu.014",
+  "90°回転" to "menu.015",
+  "画像・SVG挿入" to "menu.016",
+  "書類スキャン" to "menu.017",
+  "整列・均等配置" to "menu.018",
+  "定規を表示" to "menu.019",
+  "多角形を挿入" to "menu.020",
+  "PDFページ抽出" to "menu.021",
+  "電卓" to "menu.022",
+  "Google検索・ミニブラウザ" to "menu.023",
+  "音声を取り込む" to "menu.024",
+  "テープ一括開閉" to "menu.025",
+  "表紙を編集" to "menu.026",
+  "タイムラプス" to "menu.027",
+  "外部発表ミラー" to "menu.028",
+  "Gemini AIスタジオ" to "menu.029",
+  "AIサイドパネル" to "menu.030",
+  "関数グラフ" to "menu.031",
+  "PDFフォーム・署名" to "menu.032",
+  "バージョン履歴" to "menu.033",
+  "全ノート検索・LaTeX" to "menu.034",
+  "内部リンク" to "menu.035",
+  "動画講義学習" to "menu.036",
+  "筆順インク再生" to "menu.037",
+  "カレンダー連携" to "menu.038",
+  "AIスタジオ・プロ書出し" to "menu.039",
+  "カスタムブラシ" to "menu.040",
+  "CAD実寸縮尺" to "menu.041",
+  "STEM数式・化学・単位" to "menu.042",
+  "図解清書・PPTX図形" to "menu.043",
+  "A4タイルPDF・Anki(.apkg)" to "menu.044",
+  "共同編集・ミラー・PC連携" to "menu.045",
+  "Wikipedia事典" to "menu.046",
+  "E-Ink高コントラスト" to "menu.047",
+  "挿入・余白・表" to "menu.048",
+  "元に戻す" to "menu.049",
+  "やり直し" to "menu.050",
+  "レイヤー" to "menu.051",
+  "ページ一覧・目次・しおり" to "menu.052",
+  "閲覧モード" to "menu.053",
+  "ジャンプ元へ戻る" to "menu.054",
+  "ジャンプ先へ進む" to "menu.055",
+  "スマート反転" to "menu.056",
+  "PDF編集" to "menu.057",
+  "用紙と背景の編集" to "menu.058",
+  "背景画像を追加" to "menu.059",
+  "書き出し" to "menu.060",
+  "録音を開始" to "menu.061",
+  "音声同期・AIページ分析" to "menu.062",
+  "集中タイマー・環境音" to "menu.063",
+  "マインドマップ" to "menu.064",
+  "暗記メモ" to "menu.065",
+  "リアルタイム文字起こし・AI要約" to "menu.066",
+  "目に優しい温色フィルタ" to "menu.067",
+  "行を追う読書定規" to "menu.068",
+  "分度器" to "menu.069",
+  "コンパス" to "menu.070",
+)
+private val labelsById=featureIds.entries.associate { it.value to it.key }
+private fun storeFeature(key:String)=featureIds[key] ?: key
+private fun readFeature(id:String)=labelsById[id] ?: id
 
 internal fun featureKey(label: String): String = when (label) {
   "定規を隠す" -> "定規を表示"
@@ -223,9 +301,9 @@ internal fun EditorDirectory(
   val actions = source.distinctBy { featureKey(it.label) }.map { it.copy(group = directoryGroup(it), keywords = it.group + " " + it.keywords) }
   val context = LocalContext.current
   val prefs = remember(context) { context.getSharedPreferences("editor_workspace", 0) }
-  var legacy by remember { mutableStateOf(prefs.getStringSet("pins", null)?.toSet()) }
-  var added by remember { mutableStateOf(prefs.getStringSet("added", null)?.toSet().orEmpty()) }
-  var removed by remember { mutableStateOf(prefs.getStringSet("removed", null)?.toSet().orEmpty()) }
+  var legacy by remember { mutableStateOf(prefs.getStringSet("pins", null)?.map(::readFeature)?.toSet()) }
+  var added by remember { mutableStateOf(prefs.getStringSet("added", null)?.map(::readFeature)?.toSet().orEmpty()) }
+  var removed by remember { mutableStateOf(prefs.getStringSet("removed", null)?.map(::readFeature)?.toSet().orEmpty()) }
   fun pinnedAction(action: PanelAction): Boolean {
     val key = featureKey(action.label)
     return key in added || (key !in removed && (legacy?.contains(key) ?: action.featured))
@@ -241,20 +319,20 @@ internal fun EditorDirectory(
     Icon(style.icon, null, Modifier.size(20.dp), tint = scheme.directoryColors(name, mono).symbol)
   }
   val groups = actions.groupBy { it.group }.toSortedMap(compareBy<String> { order.indexOf(it) }.thenBy { it })
-  val recentKeys = remember { prefs.getString("recent", "").orEmpty().split("\n").filter { it.isNotBlank() } }
+  val recentKeys = remember { prefs.getString("recent", "").orEmpty().split("\n").map(::readFeature).filter { it.isNotBlank() } }
   val recent = recentKeys.mapNotNull { id -> actions.firstOrNull { featureKey(it.label) == id } }.filterNot(::pinnedAction).take(4)
-  var sortKeys by remember { mutableStateOf(prefs.getString("pin_order", "").orEmpty().split("\n")) }
+  var sortKeys by remember { mutableStateOf(prefs.getString("pin_order", "").orEmpty().split("\n").map(::readFeature)) }
   var arranging by remember { mutableStateOf(false) }
   var lastRemoved by remember { mutableStateOf<String?>(null) }
   fun pin(key: String, checked: Boolean) {
     if (checked && key != lastRemoved) {
       sortKeys = listOf(key) + sortKeys.filter { it.isNotBlank() && it != key }
-      prefs.edit().putString("pin_order", sortKeys.joinToString("\n")).apply()
+      prefs.edit().putString("pin_order", sortKeys.joinToString("\n",transform=::storeFeature)).apply()
     }
     added = if (checked) added + key else added - key
     removed = if (checked) removed - key else removed + key
     lastRemoved = if (checked) null else key
-    prefs.edit().putStringSet("added", added).putStringSet("removed", removed).apply()
+    prefs.edit().putStringSet("added", added.map(::storeFeature).toSet()).putStringSet("removed", removed.map(::storeFeature).toSet()).apply()
   }
   val alignable by remember(state.pageObjects,state.selectedObjectIds) { lazy {
     com.mynote.app.data.ObjectLayoutHelper.collectBounds(state.pageObjects,targetIds=state.selectedObjectIds).size >= 2
@@ -304,8 +382,8 @@ internal fun EditorDirectory(
   fun use(action: PanelAction) {
     focus.clearFocus()
     val key = featureKey(action.label)
-    val keys = prefs.getString("recent", "").orEmpty().split("\n").filter { it.isNotBlank() }
-    prefs.edit().putString("recent", (listOf(key) + keys).distinct().take(48).joinToString("\n")).apply()
+    val keys = prefs.getString("recent", "").orEmpty().split("\n").map(::readFeature).filter { it.isNotBlank() }
+    prefs.edit().putString("recent", (listOf(key) + keys).distinct().take(48).joinToString("\n",transform=::storeFeature)).apply()
     action.run()
   }
   val searching = query.isNotBlank()
@@ -390,7 +468,7 @@ internal fun EditorDirectory(
         modifier = row.clickable(enabled = (home && arranging) || !unavailable(key)) {
           if (home && arranging) moving = if (moving == key) null else key else use(action)
         },
-        colors = ListItemDefaults.colors(containerColor = if (moving == key && arranging) scheme.secondaryContainer else scheme.surface),
+        colors = ListItemDefaults.colors(containerColor = if (moving == key && arranging || searching && key==featureKey(visible.first().label)) scheme.secondaryContainer else scheme.surface),
         leadingContent = {
           Box(Modifier.background(scheme.directoryColors(action.group, mono).background, RoundedCornerShape(10.dp)).padding(8.dp)) {
           val cue = editorCues[key]
@@ -414,7 +492,7 @@ internal fun EditorDirectory(
                 val orderKeys = visible.map { featureKey(it.label) }.toMutableList()
                 orderKeys.add(to, orderKeys.removeAt(index))
                 sortKeys = orderKeys
-                prefs.edit().putString("pin_order", orderKeys.joinToString("\n")).apply()
+                prefs.edit().putString("pin_order", orderKeys.joinToString("\n",transform=::storeFeature)).apply()
               }
               if (moving != key) IconButton({ moving = key }) { Icon(Icons.Default.SwapVert,"順序を変更") }
               else Column {

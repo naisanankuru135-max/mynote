@@ -30,11 +30,14 @@ class Editor55LogicTest {
   }
 
   @Test fun searchAndKeysStayStable() {
-    assertEquals(69, featureGuides.size)
+    assertEquals(70, featureGuides.size)
+    assertEquals(featureGuides.keys,com.mynote.app.ui.editor.featureIds.keys)
+    assertEquals(70,com.mynote.app.ui.editor.featureIds.values.distinct().size)
     for (label in listOf("レイヤー（15）", "定規を隠す", "発表ミラー終了", "インク再生停止", "録音を停止", "スマート反転を解除", "E-Inkモード解除")) {
       assertTrue(label, featureKey(label) in featureGuides)
     }
     val actions = featureGuides.keys.map { PanelAction("機能", it) {}.withGuide() }
+    for(word in listOf("横罫","左手","見開き","PDF修正")) assertTrue(word,filterActions(actions,word).isNotEmpty())
     assertEquals("電卓", filterActions(actions, "計算機").single().label)
     assertTrue(filterActions(actions, "消しゴム 部分消し").any { it.label == "ペン・指・ページ表示" })
     assertTrue(filterActions(actions, "ＰＰＴＸ").isNotEmpty())
@@ -129,7 +132,7 @@ class Editor55UiTest {
       MyNoteTheme {
         EditorMoreMenuSheet(EditorUiState(), emptyList(), onDismiss = {},
           onSetFingerMode = {}, onSetEraserMode = {}, onRotatePage = {}, onSetPageLayout = {},
-          onToggleZoomBox = {}, onToggleRuler = {}, onToggleConvertPen = {}, onToggleAllTapes = {},
+          onToggleZoomBox = {}, onToggleRuler = {}, onToggleAllTapes = {},
           onEditTitle = {}, onEditTags = {}, onSetTemplateCurrentOnly = {}, onSetTemplateDefault = {},
           onSetPaperStyle = { _, _ -> }, onOpenCoverPage = {}, onOpenSplitNotePicker = {},
           onTogglePresentationMirror = {}, isPresentationActive = false, onToggleToolLabels = {},

@@ -48,6 +48,13 @@ internal fun ArrangeTools(tools: List<Triple<EditorTool, ImageVector, String>>, 
   AlertDialog(onDismissRequest = close, title = { Text("道具の表示・並べ替え") }, text = {
     Column(Modifier.verticalScroll(rememberScrollState())) {
       Text("バーの配置", style = MaterialTheme.typography.titleMedium)
+      Row(Modifier.horizontalScroll(rememberScrollState())) {
+        groups.forEach { id -> Box(Modifier.sizeIn(minWidth=48.dp,minHeight=48.dp),contentAlignment=Alignment.Center) {
+          Text(toolGroups.getValue(id),style=MaterialTheme.typography.labelSmall)
+        } }
+        Box(Modifier.size(48.dp),contentAlignment=Alignment.Center){Text("＋")}
+      }
+      TextButton({groups=orderedGroups(emptyList()); pinned=AppSettings().favoriteTools}) { Text("初期配置に戻す") }
       Text("右のつまみを上下に動かしてください。", style = MaterialTheme.typography.bodySmall)
       groups.forEachIndexed { index, id ->
         key(id) {
