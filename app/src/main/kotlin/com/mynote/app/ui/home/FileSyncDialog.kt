@@ -18,7 +18,7 @@ import java.text.DateFormat
 import java.util.Date
 
 @Composable
-internal fun FileSyncDialog(close: () -> Unit) {
+internal fun FileSyncDialog(repository:com.mynote.app.data.NotebookRepository,backup:()->Unit,close: () -> Unit) {
   val context = LocalContext.current
   val state by SingleFileSync.status.collectAsState()
   val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
@@ -47,8 +47,11 @@ internal fun FileSyncDialog(close: () -> Unit) {
   val linked = state.name.isNotBlank()
   AlertDialog(onDismissRequest = close, title = { Text("端末間の同期") }, text = {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      RecoveryMenu(repository,backup,state.busy)
       if (linked) Text(state.name, maxLines = 2, overflow = TextOverflow.Ellipsis,style = MaterialTheme.typography.titleMedium)
       if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+      if(state.busy && state.kind=="folder" && state.message.startsWith("フォルダの変更"))
+        TextButton({SingleFileSync.pauseFolder()}){Text("今回の同期を中断")}
       Text(state.message, color = if (state.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
       if (!linked) {
         Text("フォルダ同期（おすすめ）",style = MaterialTheme.typography.titleMedium)
@@ -57,6 +60,8 @@ internal fun FileSyncDialog(close: () -> Unit) {
         Button({ folder.launch(null) },Modifier.fillMaxWidth(),enabled = !state.busy) { Text("同期フォルダを選ぶ") }
       }
       if (linked && state.kind == "folder") {
+        if(state.delivery.isNotBlank()) Text(state.delivery)
+        if(state.awaiting) Text("別端末で同期してから、この端末でもう一度確認してください。")
         Text("フォルダ同期・差分転送",style = MaterialTheme.typography.labelLarge)
         Text("全端末を6.9.6以降に更新してください。履歴は自動でまとめます。同期用ファイルは直接変更・削除しないでください。",style = MaterialTheme.typography.bodySmall)
         OutlinedButton({ showStorage = !showStorage }, Modifier.fillMaxWidth()) {
@@ -67,7 +72,10 @@ internal fun FileSyncDialog(close: () -> Unit) {
           fun size(n: Long) = android.text.format.Formatter.formatFileSize(context,n)
           if (info == null) Text("同期すると使用量を表示します")
           else {
-            Text("ファイル ${info.count} 件　使用量 " + size(info.bytes) + if (info.unknown) " 以上" else "")
+            if(info.notice.isNotBlank()) Text(info.notice,color=MaterialTheme.colorScheme.primary)
+            Text("履歴索引　"+size(info.ledgerBytes)+" / 16 MiB")
+            Text("再構成の一時領域目安　"+size(info.estimate)+"　端末の空き　"+size(info.available))
+            Text("同期先　ファイル ${info.count} 件　使用量 " + size(info.bytes) + if (info.unknown) " 以上" else "")
             info.detail?.let { detail ->
               Text("現在のノート　" + size(detail.notes))
               Text("PDF・画像・音声など　" + size(detail.attachments))
@@ -78,6 +86,8 @@ internal fun FileSyncDialog(close: () -> Unit) {
             if (info.waitingBytes > 0) Text("確認・保留中の元データ　" + size(info.waitingBytes))
             Text("統合済み ${info.groups} 組　整理待ち ${info.pending} 組")
           }
+          Text("機種変更・紛失時は別の場所にコピーを作り、新しい端末で復元を確認してください。元の同期先は自動で解除しません。")
+          OutlinedButton({exportCopy.launch("MyNote-Recovery.mynote")},enabled=!state.busy){Text("履歴付きコピーを作成して照合")}
           Text("最終整理　" + if (state.organizedAt > 0) date(state.organizedAt) else "未実施")
           Text("前回の削減量　" + size(state.saved))
           Text("直近8世代と30日分を保持し、31～90日前は週ごとに残します。別端末の確認と7日以上の保留後に元ファイルを整理します。手動でもこの条件を守ります。",style = MaterialTheme.typography.bodySmall)
@@ -183,9 +193,26 @@ internal fun FileSyncDialog(close: () -> Unit) {
     confirmButton = { TextButton({ disconnect = false; SingleFileSync.disconnect(context) }) { Text("解除する") } },
     dismissButton = { TextButton({ disconnect = false }) { Text("戻る") } })
   restore?.let { version ->
+    var only by remember(version){mutableStateOf<String?>(null)}
+    var inspect by remember(version){mutableStateOf(false)}
+    var details by remember(version){mutableStateOf<List<Pair<String,String>>?>(null)}
+    if(inspect) LaunchedEffect(version) {
+      details=runCatching { SingleFileSync.versionDetails(context,version) }.getOrDefault(emptyList())
+    }
     AlertDialog(onDismissRequest = { restore = null },title = { Text("コピーを追加しますか？") },
-      text = { Text(date(version.time) + " の全" + version.count + "冊を「復元・」として追加します。現在のノートは残り、次回はコピーも同期されます。") },
-      confirmButton = { TextButton({ restore = null; if (version.retained) SingleFileSync.restoreRetained(context,version) else SingleFileSync.now(context,restore = version.anchor) }) { Text("コピーを復元") } },
+      text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+          Text(date(version.time)+(if(only==null)" の全${version.count}冊" else " の1冊")+"を「復元・」として追加します。現在のノートは残り、次回はコピーも同期されます。")
+          if(!inspect) TextButton({inspect=true}){Text("差分を見る・1冊だけ選ぶ")}
+          else {
+            if(details==null) Text("確認中…")
+            if(details?.isEmpty()==true) Text("一覧を確認できません。同期してから再試行してください。")
+            TextButton({only=null}){Text(if(only==null)"✓ 全冊" else "全冊")}
+            details?.forEach { (id,label) -> TextButton({only=id}) {Text((if(only==id)"✓ " else "")+label)} }
+          }
+        }
+      },
+      confirmButton = { TextButton({ restore = null; if (version.retained) SingleFileSync.restoreRetained(context,version,only) else SingleFileSync.now(context,restore = version.anchor,only=only) }) { Text("コピーを復元") } },
       dismissButton = { TextButton({ restore = null }) { Text("戻る") } })
   }
 }

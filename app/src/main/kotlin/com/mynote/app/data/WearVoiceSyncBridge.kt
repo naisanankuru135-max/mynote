@@ -1,5 +1,6 @@
 package com.mynote.app.data
 
+import kotlinx.coroutines.sync.withLock
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -21,6 +22,7 @@ import java.util.Locale
  * with header, audio clip entry, and automatic Gemini / fallback transcript.
  */
 object WearVoiceSyncManager {
+  private val receiving = kotlinx.coroutines.sync.Mutex()
 
   private const val WEAR_INBOX_DIR = "wear_voice_inbox"
 
@@ -44,9 +46,10 @@ object WearVoiceSyncManager {
     apiKey: String = "",
     geminiModel: String = DEFAULT_GEMINI_MODEL,
   ): Result<String> = withContext(Dispatchers.IO) {
-    runCatching {
+    receiving.withLock { runCatching {
+      val key = payload.audioFile?.let(::audioKey) ?: java.util.UUID.nameUUIDFromBytes((payload.recordedAtMs.toString()+"|"+payload.transcript+payload.title).toByteArray()).toString()
       val targetMeta = repository.listNotebooks()
-        .firstOrNull { it.title == "Wear 音声メモ" }
+        .firstOrNull { it.title == "Wear 音声メモ" && !it.isLocked && it.folderId == null }
         ?: repository.createNotebook(
           title = "Wear 音声メモ",
           mode = NotebookMode.PAGED,
@@ -59,6 +62,8 @@ object WearVoiceSyncManager {
       val page = doc.pages.getOrNull(pageIdx) ?: error("ページがありません")
       val objs = repository.loadPageObjects(targetMeta.id, page.id)
 
+      if (doc.audioClips.any { it.fileName.startsWith("wear_audio_$key.") } ||
+          (payload.audioFile==null && objs.textBoxes.any { it.id=="wear_$key" })) return@runCatching targetMeta.id
       var finalTranscript = payload.transcript.trim()
       if (finalTranscript.isBlank() && payload.audioFile != null && payload.audioFile.exists() && apiKey.isNotBlank()) {
         val aiRes = GeminiApiClient.transcribeAndSummarizeAudio(apiKey, geminiModel, payload.audioFile).getOrNull()
@@ -80,7 +85,7 @@ object WearVoiceSyncManager {
         appendLine(finalTranscript.ifBlank { "(音声ファイルを保存しました。AI文字起こしまたは再生で確認できます)" })
       }.trimEnd()
 
-      val newTextBox = TextBoxItem(
+      val newTextBox = TextBoxItem(id="wear_$key",
         x = 56f,
         y = nextY,
         widthDp = 660f,
@@ -89,11 +94,11 @@ object WearVoiceSyncManager {
         textColorHex = 0xFF0F172AL,
         backgroundColorHex = 0xFFF1F5F9L,
       )
-      val nextObjs = objs.copy(textBoxes = objs.textBoxes + newTextBox)
+      val nextObjs = objs.copy(textBoxes = objs.textBoxes.filterNot { it.id == newTextBox.id } + newTextBox)
       repository.savePageObjects(targetMeta.id, page.id, nextObjs)
 
       if (payload.audioFile != null && payload.audioFile.exists()) {
-        val destFileName = "wear_audio_${payload.recordedAtMs}.${payload.audioFile.extension.ifBlank { "m4a" }}"
+        val destFileName = "wear_audio_$key.${payload.audioFile.extension.ifBlank { "m4a" }}"
         val dstAudio = repository.getAudioFile(targetMeta.id, destFileName)
         dstAudio.parentFile?.mkdirs()
         payload.audioFile.copyTo(dstAudio, overwrite = true)
@@ -110,8 +115,12 @@ object WearVoiceSyncManager {
         repository.saveDocument(doc.copy(meta = doc.meta.copy(updatedAtMs = System.currentTimeMillis())))
       }
       targetMeta.id
-    }
+    } }
   }
+
+  fun pending(context:Context):Uri? = File(context.noBackupFilesDir,WEAR_INBOX_DIR)
+    .listFiles().orEmpty().filter { it.isFile && it.extension=="m4a" }
+    .minByOrNull { it.lastModified() }?.let { Uri.fromFile(it) }
 
   suspend fun ingestAudioUriFromWatch(
     context: Context,
@@ -122,10 +131,21 @@ object WearVoiceSyncManager {
     geminiModel: String = DEFAULT_GEMINI_MODEL,
   ): Result<String> = withContext(Dispatchers.IO) {
     runCatching {
-      val inbox = File(context.cacheDir, WEAR_INBOX_DIR).apply { mkdirs() }
-      val tmpAudio = File(inbox, "wear_import_${System.currentTimeMillis()}.m4a")
-      context.contentResolver.openInputStream(audioUri)?.use { inp ->
-        tmpAudio.outputStream().use { out -> inp.copyTo(out) }
+      val inbox = File(context.noBackupFilesDir, WEAR_INBOX_DIR).apply { mkdirs() }
+      val tmpAudio = if(audioUri.scheme=="file") {
+        val previous=File(requireNotNull(audioUri.path)).canonicalFile
+        require(previous.parentFile==inbox.canonicalFile && previous.extension=="m4a")
+        previous
+      } else {
+        val partial=File.createTempFile("watch-",".part",inbox)
+        try {
+          requireNotNull(context.contentResolver.openInputStream(audioUri)).use { inp ->
+            partial.outputStream().use { out -> inp.copyTo(out) }
+          }
+          val ready=File(inbox,audioKey(partial)+".m4a")
+          if(!ready.isFile) check(partial.renameTo(ready))
+          ready
+        } finally { partial.delete() }
       }
       require(tmpAudio.exists() && tmpAudio.length() > 0L) { "音声ファイルを読み込めません" }
       val result = ingestWearMemoIntoNotebook(

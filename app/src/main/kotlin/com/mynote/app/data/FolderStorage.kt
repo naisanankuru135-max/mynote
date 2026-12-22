@@ -1,4 +1,8 @@
+@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 package com.mynote.app.data
+
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 
 import java.io.*
 import kotlinx.serialization.encodeToString
@@ -16,7 +20,8 @@ internal interface StorageTree : SyncTree {
 internal data class StorageUsage(val count: Int = 0, val bytes: Long = 0, val unknown: Boolean = false,
   val groups: Int = 0, val pending: Int = 0, val reclaimed: Long = 0, val removed: Int = 0,
   val message: String = "", val detail: UsageDetail? = null, val indexes: Long = 0,
-  val versions: Int = 0, val waitingBytes: Long = 0)
+  val versions: Int = 0, val waitingBytes: Long = 0,
+  val notice:String="", val estimate:Long=0, val available:Long=0, val ledgerBytes:Long=0)
 
 internal const val HOLD_MS = 7L*24*60*60*1000
 private const val MAX_PACK = 192L*1024*1024
@@ -52,6 +57,8 @@ internal class FolderStorage(
   private val cuts = linkedMapOf<String,Checkpoint>()
   private val hidden = mutableSetOf<String>()
   private var branched = false
+  private var largest=0L
+  private var pauseReason=""
 
   fun completed(file: File, graph: List<Commit>, tip: String, anchor: VaultAnchor) {
     source = SnapshotSource(file,graph,tip,anchor)
@@ -73,7 +80,8 @@ internal class FolderStorage(
         guard()
         val n = input.read(buffer)
         if (n < 0) break
-        vaultCheck(n > 0 && out.size()+n <= INDEX_LIMIT,WAIT)
+        vaultCheck(n>0,WAIT)
+        vaultCheck(out.size()+n <= INDEX_LIMIT,indexNotice(INDEX_LIMIT+1))
         out.write(buffer,0,n)
       }
       out.toByteArray().also {
@@ -81,11 +89,12 @@ internal class FolderStorage(
         runCatching { directory.mkdirs(); local.writeBytes(it) }
       }
     }
-    val cut = vaultJson.decodeFromString<Checkpoint>(String(bytes,Charsets.UTF_8))
+    largest=maxOf(largest,bytes.size.toLong())
+    val cut = vaultJson.decodeFromStream<Checkpoint>(bytes.inputStream())
     vaultCheck(cut.time > 0 && cut.id == id && cut.data in files && commitName.matches(cut.root.marker) &&
       cut.originals.none { it == name || it == marker || it == cut.data } &&
       cut.originals.all(::maintenanceName) && id !in cut.retired,WAIT)
-    return cut
+    return cut.copy(retired=RetiredIds.verified(cut.retired))
   }
 
   private fun expandCuts(all: MutableSet<String>) {
@@ -102,10 +111,10 @@ internal class FolderStorage(
     vaultCheck(found.isEmpty() || cuts.isNotEmpty(),WAIT)
     // A delayed upload may still be based on the previous graph. If available,
     // include both roots in the conservative merge; otherwise heads() fails closed.
-    val retiredIds = cuts.values.flatMapTo(hashSetOf()) { it.retired }
+    fun retiredParent(id:String)=id!="0" && retired(id)
     if (cuts.isNotEmpty() && files.any { name ->
         val m = commitName.matchEntire(name)
-        name !in hidden && m != null && (m.groupValues[2] in retiredIds || m.groupValues[3] in retiredIds)
+        name !in hidden && m != null && (retiredParent(m.groupValues[2]) || retiredParent(m.groupValues[3]))
       }) {
       branched = true
       hidden.clear()
@@ -141,7 +150,14 @@ internal class FolderStorage(
       // Only a locally recorded publication can authorize pruning, even if
       // another writer supplies a plausible manifest with this device ID.
       val start = firstSeen(key,-1L)
-      if (ack == null || start != cut.time || time-start < HOLD_MS) return null
+      if (ack == null || start != cut.time || time-start < HOLD_MS) {
+        pauseReason=when {
+          ack==null -> "他端末の読み取り確認待ち。1台だけなら削除しません"
+          start!=cut.time -> "作成端末の記録が一致しないため整理を停止しました"
+          else -> "確認端末 "+ack.substringAfterLast('-').take(8)+"　最短整理日 "+java.text.DateFormat.getDateInstance().format(java.util.Date(start+HOLD_MS))
+        }
+        return null
+      }
       checkSmall(ack,key)
       checkSmall(marker,key)
       vaultCheck(loadCut(marker,true) == cut,WAIT)
@@ -164,6 +180,10 @@ internal class FolderStorage(
     val stamp = File(directory,"checked696")
     if (stamp.isFile && time-stamp.lastModified() in 0 until DAY696) return null
     directory.mkdirs()
+    if(directory.usableSpace<s.file.length()+8L*1024*1024) {
+      pauseReason="端末の空き容量が不足しています。容量を確保して再試行してください"
+      return usage().copy(message=pauseReason)
+    }
     val target = File.createTempFile("snapshot-",".tmp",directory)
     try {
       val n = s.rebuild(target,time,guard)
@@ -193,10 +213,18 @@ internal class FolderStorage(
       if (files.any { it !in originals && !cutData.matches(it) && !it.endsWith(".part") && !dataPattern.matches(it) } || raw.names() != files) return null
       val id = UUID.randomUUID().toString().replace("-","")
       val hash = checkpointHash(target.inputStream(),Commit(id,"0","0",""),guard)
-      val cut = Checkpoint(id,owner,hash,(cuts.values.flatMap { it.retired }+s.commits.map { it.id }).distinct(),
+      // A new cut is built only with zero or one visible base. Keep the same
+      // canonical order for both the emitted JSON and the read-back check.
+      val previous=cuts.values.singleOrNull()?.retired.orEmpty()
+      val extra=s.commits.map { it.id }.distinct().filterNot { it in previous }
+      val cut = Checkpoint(id,owner,hash,RetiredIds.verified(previous+extra),
         originals.toList(),time,n)
-      val bytes = vaultJson.encodeToString(cut).toByteArray()
-      if (bytes.size > INDEX_LIMIT) return null
+      val bytes=try {
+        BoundedIndex().also {vaultJson.encodeToStream(cut,it)}.bytes()
+      } catch (_:IndexOverflow) {
+        pauseReason=indexNotice(INDEX_LIMIT+1)
+        return usage().copy(message=pauseReason)
+      }
       val key = digest(bytes).vaultHex()
       val marker = "mn696-$id-$key.cut"
       create(cut.data) { out -> target.inputStream().use { transferVault(it,out,target.length(),guard) } }
@@ -399,7 +427,14 @@ internal class FolderStorage(
         message = "別端末がまとめた履歴を確認しました"
         break
       }
-      if (ack == null || time-since < HOLD_MS || pack.author != owner) continue
+      if (ack == null || time-since < HOLD_MS || pack.author != owner) {
+        if(pauseReason.isBlank()) pauseReason=when {
+          ack==null -> "未確認の履歴があります。他の端末で同期してください"
+          pack.author!=owner -> "作成端末で次回の整理を待っています"
+          else -> "確認端末 "+ack.substringAfterLast('-').take(8)+"　最短整理日 "+java.text.DateFormat.getDateInstance().format(java.util.Date(since+HOLD_MS))
+        }
+        continue
+      }
       guard()
       checkSmall(ack,pack.key)
       checkSmall(pack.seal,pack.key)
@@ -454,7 +489,10 @@ internal class FolderStorage(
     return StorageUsage(files.size,files.sumOf { raw.size(it) ?: 0L },files.any { raw.size(it) == null },
       members.size,members.values.count(::remains)+pending.size,
       detail = source?.file?.usageDetail(), indexes = trimIndexes(directory),
-      versions = cuts.values.maxOfOrNull { it.versions } ?: 0, waitingBytes = waiting)
+      versions = cuts.values.maxOfOrNull { it.versions } ?: 0, waitingBytes = waiting,
+      ledgerBytes=largest, available=directory.usableSpace, estimate=(source?.file?.length() ?: 0L)+8L*1024*1024,
+      notice=listOf(if(branched || cuts.size>1) "複数の基準を保護中。各端末で履歴付きコピーを作成してから再接続してください" else pauseReason,
+        indexNotice(largest)).filter {it.isNotEmpty()}.joinToString("\n"))
   }
 
   private companion object {

@@ -43,7 +43,7 @@ class NavigationUxTest {
     val saved = sync.status.value
     try {
       sync.status.value = com.mynote.app.data.VaultStatus()
-      rule.setContent { MyNoteTheme { FileSyncDialog {} } }
+      rule.setContent { MyNoteTheme { FileSyncDialog(com.mynote.app.data.FileNotebookRepository.getInstance(androidx.compose.ui.platform.LocalContext.current.applicationContext),{}) {} } }
       rule.onNodeWithText("同期フォルダを選ぶ").performScrollTo().assertIsDisplayed()
       rule.onNodeWithText("同じWi-Fiで2台をつなぐ").performScrollTo().tapInDialog()
       rule.onNodeWithText("この端末を親にする").performScrollTo().assertIsDisplayed()

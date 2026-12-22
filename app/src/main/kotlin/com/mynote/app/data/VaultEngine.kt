@@ -121,12 +121,14 @@ internal class VaultEngine(
   }
 
   // Restore as independent notebooks. Never rewind the shared file or replace current work.
-  suspend fun restore(revision: VaultRevision): Int = withContext(Dispatchers.IO) {
+  suspend fun restore(revision: VaultRevision,only:String?=null): Int = withContext(Dispatchers.IO) {
     val shelf = repository.vaultShelf()
     val stage = File(shelf.directory.parentFile,"restore-" + UUID.randomUUID())
     val incoming = mutableListOf<NotebookMeta>()
     try {
+      require(only==null || only in revision.head.books)
       for ((id,files) in revision.head.books) {
+        if(only!=null && id!=only) continue
         val original = file.document(id,files)
         val meta = original.meta.copy(id = UUID.randomUUID().toString(),title = "復元・" + original.meta.title,
           driveSyncedAtMs = 0, updatedAtMs = System.currentTimeMillis(),folderId = null,
@@ -134,6 +136,7 @@ internal class VaultEngine(
             revision.head.folders.any { it.isLocked })
         val dest = File(stage,meta.id)
         extract(dest,files)
+        RecoveryAssets.read(dest,original).verify(dest)
         File(dest,"meta.json").writeText(vaultJson.encodeToString(original.copy(meta = meta)))
         incoming += meta
       }
@@ -194,4 +197,19 @@ internal class VaultEngine(
       output.outputStream().use { source.copy(block,it) }
     }
   }
+}
+
+internal suspend fun verifyTransfer(work:File,version:VaultRevision,guard:()->Unit={}) {
+  val staging=File(work.parentFile,"handover-"+UUID.randomUUID())
+  check(staging.mkdir())
+  try {
+    val temp=FileNotebookRepository(staging)
+    java.io.RandomAccessFile(work,"r").use { input ->
+      val vault=VaultFile(input.channel,input.channel,guard)
+      val current=vault.revision()
+      vaultCheck(current.anchor()==version.anchor())
+      val restored=VaultEngine(temp,vault,guard).restore(current)
+      vaultCheck(restored==current.head.books.size)
+    }
+  } finally { staging.deleteRecursively() }
 }

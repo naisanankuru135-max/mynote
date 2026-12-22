@@ -90,6 +90,8 @@ internal object SingleFileSync {
   @Volatile private var host: WifiHost? = null
   private var watch: Job? = null
   private var observer: android.database.ContentObserver? = null
+  private val pauseCounter=java.util.concurrent.atomic.AtomicLong()
+  fun pauseFolder() { pauseCounter.incrementAndGet() }
   private var lastEpoch = -1L
   @Volatile private var quietUntil = 0L
   private var folderListing: Set<String>? = null
@@ -100,9 +102,11 @@ internal object SingleFileSync {
     StorageUsage(p.getInt("files",0),p.getLong("bytes",0),p.getBoolean("estimate",false),
       p.getInt("groups",0),p.getInt("waiting",0),
       detail = if (p.contains("notes696")) UsageDetail(p.getLong("notes696",0),p.getLong("media696",0),p.getLong("history696",0)) else null,
-      indexes = p.getLong("idx696",0), versions = p.getInt("versions696",0), waitingBytes = p.getLong("pending696",0))
+      indexes = p.getLong("idx696",0), versions = p.getInt("versions696",0), waitingBytes = p.getLong("pending696",0),
+      notice=p.getString("hold75","").orEmpty(),estimate=p.getLong("temp75",0),available=p.getLong("free75",0),ledgerBytes=p.getLong("ledger75",0))
   private fun saveUsage(p: SharedPreferences, u: StorageUsage) {
-    p.edit().putInt("files",u.count).putLong("bytes",u.bytes).putBoolean("estimate",u.unknown)
+    p.edit().putString("hold75",u.notice).putLong("temp75",u.estimate).putLong("free75",u.available).putLong("ledger75",u.ledgerBytes)
+      .putInt("files",u.count).putLong("bytes",u.bytes).putBoolean("estimate",u.unknown)
       .putLong("idx696",u.indexes).putInt("versions696",u.versions).putLong("pending696",u.waitingBytes)
       .apply { u.detail?.let { putLong("notes696",it.notes).putLong("media696",it.attachments).putLong("history696",it.history) } }
       .putInt("groups",u.groups).putInt("waiting",u.pending).apply {
@@ -385,7 +389,37 @@ internal object SingleFileSync {
     scope.launch { mutex.withLock { status.update { it.copy(retained = retained(c)) } } }
   }
 
-  fun restoreRetained(context: Context, version: VaultVersion) {
+  suspend fun versionDetails(c:Context,version:VaultVersion):List<Pair<String,String>> = withContext(Dispatchers.IO) {
+    mutex.withLock {
+      val source=when {
+        version.retained -> FileMailbox.protectedCopies(archive(c)).single { it.name == version.anchor.hash+".mynote" }
+        mode(prefs(c))=="folder" -> folderArchive(c)
+        else -> archive(c)
+      }
+      RandomAccessFile(source,"r").use { input ->
+        val vault=VaultFile(input.channel)
+        val rev=vault.revision(version.anchor.end)
+        vaultCheck(rev.anchor()==version.anchor)
+        val latest=vault.revision().head.books
+        val visible=FileNotebookRepository.getInstance(c).listNotebooks().filter { it.folderId==null && !it.isLocked && it.deletedAtMs==null }.mapTo(hashSetOf()){ it.id }
+        rev.head.books.entries.mapIndexed { i,(id,files) ->
+          currentCoroutineContext().ensureActive()
+          val before=latest[id].orEmpty()
+          val different=(files.keys+before.keys).filter { files[it]?.hash!=before[it]?.hash }
+          val assets=different.count { it.startsWith("media/") || it.startsWith("audio/") || it.endsWith(".pdf",true) }
+          // Neither a prior title nor a path should leak after a later lock.
+          val meta=vault.document(id,files).meta
+          val live=latest[id]?.let { vault.document(id,it).meta }
+          val title=if(!meta.isLocked && meta.folderId==null && live!=null && !live.isLocked && live.folderId==null &&
+              id in visible)
+            meta.title else "保護・別フォルダ・旧ノート #${i+1}"
+          id to "$title　最新版との差 ${different.size}ファイル（添付 $assets）"
+        }
+      }
+    }
+  }
+
+  fun restoreRetained(context: Context, version: VaultVersion,only:String?=null) {
     val c = context.applicationContext
     scope.launch {
       mutex.withLock {
@@ -398,7 +432,7 @@ internal object SingleFileSync {
             vaultCheck(version.retained && rev.anchor() == version.anchor)
             val n = VaultEngine(FileNotebookRepository.getInstance(c),vault,{
               vaultCheck(editors.get() == 0,"ノートを閉じてから復元してください")
-            }).restore(rev)
+            }).restore(rev,only)
             status.update { it.copy(message = "$n 冊を「復元・」として追加しました",failed = false) }
           }
           changed(c)
@@ -465,6 +499,10 @@ internal object SingleFileSync {
     pending = scope.launch {
       val p = prefs(c)
       if (!p.contains("uri")) return@launch
+      if(mode(p)=="folder") {
+        p.edit().remove("delivery").putBoolean("awaiting",false).apply()
+        status.update { it.copy(delivery="端末に保存・送信待ち",awaiting=false) }
+      }
       if (mode(p) == "file") {
         p.edit().putBoolean("dirty",true).remove("checks").remove("delivery").apply()
         status.update { it.copy(delivery = "") }
@@ -644,10 +682,10 @@ internal object SingleFileSync {
   fun organize(context: Context) {
     scope.launch { run(context.applicationContext,manual = true,organize = true) }
   }
-  fun now(context: Context, history: Boolean = false, restore: VaultAnchor? = null) {
+  fun now(context: Context, history: Boolean = false, restore: VaultAnchor? = null,only:String?=null) {
     val c = context.applicationContext
     scope.launch {
-      if (!run(c,true,history,restore) && status.value.automatic && !history && restore == null) schedule(c,false)
+      if (!run(c,true,history,restore,only=only) && status.value.automatic && !history && restore == null) schedule(c,false)
     }
   }
   fun exportFramedCopy(context: Context, uri: Uri) {
@@ -662,14 +700,36 @@ internal object SingleFileSync {
         }
         try {
           status.update { it.copy(busy = true,message = "履歴を含む新形式のコピーを作成中…") }
-          vaultCheck(uri.scheme == "content" && mode(p) == "file" && p.contains("uri") &&
+          val inputArchive=if(mode(p)=="folder") folderArchive(c) else archive(c)
+          vaultCheck(uri.scheme == "content" && mode(p) in setOf("file","folder") && p.contains("uri") &&
             uri.toString() != p.getString("uri",null),"元のファイルとは別の新規ファイルを選んでください")
           val anchor = p.getString("anchor",null)?.let { vaultJson.decodeFromString<VaultAnchor>(it) }
           vaultCheck(!p.contains("prepared") && !p.getBoolean("dirty",false) && anchor != null &&
-            archive(c).revision69().anchor() == anchor,"先に「今すぐ同期」を完了してください")
+            inputArchive.revision69().anchor() == anchor,"先に「今すぐ同期」を完了してください")
+          val folderCopy=mode(p)=="folder"
+          if(folderCopy) vaultCheck(c.noBackupFilesDir.usableSpace > inputArchive.length()*2+16L*1024*1024,
+            "履歴のコピーと復元テスト用に、端末で約"+android.text.format.Formatter.formatFileSize(c,inputArchive.length()*2+16L*1024*1024)+"の空きが必要です")
           val work = File.createTempFile("remote-", ".tmp",c.noBackupFilesDir)
           try {
-            val revision = framedCopy(archive(c),work,::guard)
+            val revision = if(inputArchive.revision69().head.version==1) framedCopy(inputArchive,work,::guard)
+            else {
+              inputArchive.inputStream().use { input ->
+                work.outputStream().use { output ->
+                  val buffer=ByteArray(65536)
+                  while(true) {
+                    guard()
+                    val n=input.read(buffer)
+                    if(n<0) break
+                    output.write(buffer,0,n)
+                  }
+                }
+              }
+              work.revision69().also { vaultCheck(it.anchor()==anchor) }
+            }
+            if(folderCopy) {
+              status.update { it.copy(message="別の一時領域で最新版を復元して添付を点検中…") }
+              verifyTransfer(work,revision,::guard)
+            }
             val resolver = c.contentResolver
             fun open() = resolver.openInputStream(uri) ?: throw FileNotFoundException()
             guard()
@@ -707,7 +767,7 @@ internal object SingleFileSync {
               }
             }
           } finally { work.delete() }
-          status.update { it.copy(failed = false,message = "コピーを確認しました。同期先は元のままです。切り替える場合は全端末で同じコピーを選び直してください") }
+          status.update { it.copy(failed = false,message = if(folderCopy) "復元テスト・コピー照合済み。新端末の「既存ファイル」でコピーを選び内容を確認してください。元の同期先はそのままです。" else "コピーを確認しました。同期先は元のままです。切り替える場合は全端末で同じコピーを選び直してください") }
         } catch (cancel: CancellationException) { throw cancel }
         catch (e: Exception) { fail(if (e is VaultProblem) e else VaultProblem("コピーを確認できません。元の同期先は変更していません。空き容量と接続をご確認ください")) }
         finally { status.update { it.copy(busy = false) } }
@@ -748,7 +808,7 @@ internal object SingleFileSync {
   }
 
   suspend fun run(c: Context, manual: Boolean = false, history: Boolean = false, restore: VaultAnchor? = null,
-    organize: Boolean = false): Boolean =
+    organize: Boolean = false,only:String?=null): Boolean =
     withContext(Dispatchers.IO) {
       mutex.withLock {
         val p = prefs(c)
@@ -765,8 +825,11 @@ internal object SingleFileSync {
         if (!manual && kind == "folder" && android.os.SystemClock.elapsedRealtime() < quietUntil) return@withLock false
         val job = currentCoroutineContext()
         var nextNetworkCheck = 0L
+        val ticketAtStart=pauseCounter.get()
         fun guard() {
           job.ensureActive()
+          if(kind=="folder" && !history && restore==null)
+            vaultCheck(ticketAtStart==pauseCounter.get(),"同期を中断しました。「今すぐ同期」または次の自動同期で再確認します")
           vaultCheck(editors.get() == 0 && !WritingLoad.busy(),"編集中です。ノートを閉じてから同期します")
           if (wifi && !(history || restore != null && archive(c).isFile) && android.os.SystemClock.elapsedRealtime() >= nextNetworkCheck) {
             nextNetworkCheck = android.os.SystemClock.elapsedRealtime() + 1000
@@ -786,7 +849,7 @@ internal object SingleFileSync {
               if (restore != null) {
                 val rev = vault.revision(restore.end)
                 vaultCheck(rev.anchor() == restore)
-                val n = VaultEngine(repo,vault,::guard).restore(rev)
+                val n = VaultEngine(repo,vault,::guard).restore(rev,only)
                 status.update { it.copy(message = "$n 冊を「復元・」の名前で追加しました") }
               } else {
                 val versions = mutableListOf<VaultVersion>()
@@ -835,7 +898,7 @@ internal object SingleFileSync {
               }
               folderListing = null
               val folder = FolderVault(packed,folderArchive(c),writer,::guard)
-              val exchange = folder.sync(repo,anchor,tag,unchanged = !manual && before == lastEpoch)
+              val exchange = folder.sync(repo,anchor,tag,unchanged = !manual && before == lastEpoch,acknowledge=true)
               // Record a successful transfer even if optional housekeeping cannot finish.
               val stats = try {
                 packed.maintain(folder.coldHistory(exchange.tag),organize) { key, time ->
@@ -845,7 +908,8 @@ internal object SingleFileSync {
                 }
               } catch (e: CancellationException) { throw e }
               catch (_: Exception) { packed.usage().copy(message = "同期済み・整理は保留しました。次回再試行します") }
-              saveUsage(p,stats)
+              saveUsage(p,if(folder.merges.isEmpty()) stats else stats.copy(notice=
+                (listOf(stats.notice,"統合した履歴の比較")+folder.merges.take(5)).filter(String::isNotBlank).joinToString("\n")))
               if (stats.message.isBlank() && stats.count < 4096) {
                 folderListing = packed.physicalListing().toSet()
                 listingExpires = elapsed+15*60*1000L
@@ -924,6 +988,16 @@ internal object SingleFileSync {
             status.update { it.copy(format = head.version,stream = streaming,offerStream = false,delivery = delivery,awaiting = awaiting,
               retained = if (anchor == receipt.anchor) it.retained else retained(c)) }
             receipt to null
+          }
+          if(kind=="folder") {
+            val readers=FileMail.readers(folderArchive(c).revision69().head,device(p))
+            val delivery=when {
+              readers==null -> "端末に保存済み・送信の受信記録はありません"
+              readers.isEmpty() -> "同期先に書込済み・別端末の受信確認待ち"
+              else -> "別端末で受信確認済み　"+readers.joinToString { it.take(8) }
+            }
+            p.edit().putString("delivery",delivery).putBoolean("awaiting",readers?.isEmpty()==true).apply()
+            status.update {it.copy(delivery=delivery,awaiting=readers?.isEmpty()==true)}
           }
           lastEpoch = before
           val now = System.currentTimeMillis()

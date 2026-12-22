@@ -16,6 +16,39 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class VaultProviderTest {
+  @Test fun memoDraftSurvivesReopeningAndExplicitDiscard() {
+    val context=ApplicationProvider.getApplicationContext<Context>()
+    val key="test-"+UUID.randomUUID()
+    val lines=listOf(0xFF00FF00L to listOf(androidx.compose.ui.geometry.Offset(12.25f,18f),
+      androidx.compose.ui.geometry.Offset(15f,41.75f)))
+    fun open()=com.mynote.app.ui.overlay.MemoDraft(context,key)
+    try {
+      open().store(lines).getOrThrow()
+      val second=open()
+      assertEquals(lines,second.recover())
+      second.clear()
+      assertTrue(open().recover().isEmpty())
+    } finally {File(context.noBackupFilesDir,"drafts/$key").deleteRecursively()}
+  }
+
+  @Test fun repeatedVoiceWithDifferentTransferTimesHasOneClipAndOneText()=runBlocking {
+    val context=ApplicationProvider.getApplicationContext<Context>()
+    val root=File(context.cacheDir,"watch-"+UUID.randomUUID())
+    try {
+      val repo=FileNotebookRepository(File(root,"repo"))
+      root.mkdirs()
+      val audio=File(root,"source.m4a").apply {writeBytes(ByteArray(1000){it.toByte()})}
+      suspend fun receive(time:Long)=WearVoiceSyncManager.ingestWearMemoIntoNotebook(context,repo,
+        WearVoiceSyncManager.WearMemoPayload(time,"test","文字",audio)).getOrThrow()
+      val first=receive(1000L)
+      assertEquals(first,receive(90000L))
+      val doc=requireNotNull(repo.loadNotebookDocument(first))
+      assertEquals(1,doc.audioClips.size)
+      assertEquals(1,repo.loadPageObjects(first,doc.pages.first().id).textBoxes.size)
+      assertArrayEquals(audio.readBytes(),repo.getAudioFile(first,doc.audioClips.single().fileName).readBytes())
+    } finally {root.deleteRecursively()}
+  }
+
   @Test fun repeatedApkgExportKeepsIdentityAndScheduling() = runBlocking {
     val context=ApplicationProvider.getApplicationContext<Context>()
     suspend fun read(front:String,copy:Boolean=false):Map<String,Pair<String,Int>> {

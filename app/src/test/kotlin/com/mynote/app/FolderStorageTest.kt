@@ -70,6 +70,34 @@ internal class FolderStorageTest {
     }
   }
 
+  @Test fun simultaneousCheckpointsThenOfflineDevice()=runBlocking {
+    seed()
+    val third=Device("C")
+    third.sync()
+    third.edit("late",1)
+    b.sync()
+    val original=disk.toMap()
+    clock=System.currentTimeMillis()+180*DAY696
+    a.sync()
+    val first=disk.filterKeys { it !in original }
+    disk.clear()
+    disk.putAll(original)
+    b.sync()
+    disk.putAll(first)
+    assertEquals(2,disk.keys.count { it.endsWith(".cut") })
+    val before=disk.keys.toSet()
+    val usage=third.sync()
+    assertTrue(usage.notice.contains("複数"))
+    clock+=HOLD_MS+1
+    a.sync()
+    b.sync()
+    assertTrue(disk.keys.containsAll(before))
+    for(device in listOf(a,b,third)) {
+      assertEquals(listOf("v11"),device.read())
+      assertEquals(listOf("late"),device.read(1))
+    }
+  }
+
   private suspend fun rotate(): Device {
     seed()
     b.edit("offline")

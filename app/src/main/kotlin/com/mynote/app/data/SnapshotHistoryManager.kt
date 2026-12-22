@@ -33,6 +33,7 @@ object SnapshotHistoryManager {
   private data class SnapshotIndexPayload(
     val meta: NotebookSnapshotMeta,
     val pageLayerFiles: Map<String, List<String>> = emptyMap(),
+    val assets:RecoveryAssets?=null,
   )
 
   fun snapshotsDir(notebookDir: File): File = File(notebookDir, SNAPSHOT_DIR_NAME)
@@ -90,7 +91,7 @@ object SnapshotHistoryManager {
         strokeCount = strokeCount,
         reason = reason,
       )
-      File(snapDir, META_FILE).writeText(json.encodeToString(SnapshotIndexPayload(meta, layerMap)))
+      File(snapDir, META_FILE).writeText(json.encodeToString(SnapshotIndexPayload(meta, layerMap, RecoveryAssets.read(snapDir,doc))))
       if (prune) pruneOldSnapshots(notebookDir)
       meta
     }
@@ -108,6 +109,24 @@ object SnapshotHistoryManager {
       }
       ?.sortedByDescending { it.createdAtMs }
       ?: emptyList()
+  }
+
+  internal fun verifySnapshotFiles(dir:File) {
+    val index=json.decodeFromString<SnapshotIndexPayload>(File(dir,META_FILE).readText())
+    require(index.meta.id==dir.name)
+    index.pageLayerFiles.forEach { (id,names) ->
+      require(safePart(id))
+      names.forEach { name ->
+        require(name.split('/').all(::safePart))
+        check(File(dir,"pages/$id/$name").isFile) { "ページの保存データが不足しています。復元を中止しました" }
+      }
+    }
+  }
+
+  internal fun references(dir:File):RecoveryAssets {
+    val index=json.decodeFromString<SnapshotIndexPayload>(File(dir,META_FILE).readText())
+    require(index.meta.id==dir.name)
+    return index.assets ?: RecoveryAssets.read(dir,json.decodeFromString(File(dir,"document.json").readText()))
   }
 
   private fun safePart(id: String) = id.isNotBlank() && id != "." && id != ".." && '/' !in id && '\\' !in id
@@ -145,6 +164,9 @@ object SnapshotHistoryManager {
         if (page != old[page.id] || saved.pages.getOrNull(index)?.id != page.id ||
           before.keys != after.keys || before.any { (name, file) -> !identical(file, after.getValue(name)) }) changed.add(index + 1)
       }
+      val refs=references(dir)
+      val absent=refs.missing(notebook)
+      "画像 ${refs.media.size}・音声 ${refs.audio.size}・PDF ${refs.pdf.size}　"+(if(absent.isEmpty()) "添付確認済み" else "不足 "+absent.joinToString(limit=4))+"\n"+
       "保存済みのページ・筆跡・配置の差分　" + (if (changed.isEmpty()) "なし" else changed.joinToString(limit = 10)) +
         "　復元で戻るページ ${old.keys.count { it !in live }}枚"
     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -158,6 +180,7 @@ object SnapshotHistoryManager {
     runCatching {
       require(safePart(snapshotId))
       val snapDir = File(snapshotsDir(notebookDir), snapshotId)
+      verifySnapshotFiles(snapDir)
       val snapDoc = File(snapDir, "document.json")
       val metaFile = File(snapDir, META_FILE)
       require(snapDoc.exists() && metaFile.exists()) { "スナップショットが破損または存在しません" }
@@ -166,6 +189,7 @@ object SnapshotHistoryManager {
       val live = File(notebookDir, "meta.json").takeIf { it.exists() } ?: File(notebookDir, "document.json")
       val now = json.decodeFromString<NotebookDocument>(live.readText())
       val doc = json.decodeFromString<NotebookDocument>(snapDoc.readText())
+      RecoveryAssets.read(snapDir,doc).verify(notebookDir)
       require(doc.meta.id == now.meta.id && doc.pages.isNotEmpty() && meta.id == snapshotId)
       val restored = doc.copy(meta = doc.meta.copy(isLocked = now.meta.isLocked, folderId = now.meta.folderId,
         deletedAtMs = now.meta.deletedAtMs, updatedAtMs = System.currentTimeMillis(), pageIds = doc.pages.map { it.id }))

@@ -742,25 +742,27 @@ private fun SingleEditorPane(
     }
   }
 
-  val gifCreateLauncher = rememberLauncherForActivityResult(
-    ActivityResultContracts.CreateDocument("image/gif"),
-  ) { uri ->
-    if(uri==null) showExportSheet=true
-    if (uri != null) {
-      output(uri,"ファイル")?.let { out ->
-        viewModel.exportTimelapseGif(out) {}
-      }
+  val gifCreateLauncher=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/gif"),viewModel::publishMovie)
+  val mp4CreateLauncher=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4"),viewModel::publishMovie)
+  val movieOutput by viewModel.movieState.collectAsStateWithLifecycle()
+  LaunchedEffect(movieOutput.phase) {
+    if(movieOutput.phase==MoviePhase.READY) {
+      viewModel.movieState.value=movieOutput.copy(phase=MoviePhase.PICKING)
+      try {
+        if(movieOutput.format=="gif") gifCreateLauncher.launch(movieOutput.name)
+        else mp4CreateLauncher.launch(movieOutput.name)
+      } catch(_:Exception) { viewModel.movieState.value=movieOutput.copy(phase=MoviePhase.RETRY) }
     }
+  }
+  if(movieOutput.phase in setOf(MoviePhase.ENCODING,MoviePhase.SAVING,MoviePhase.RETRY)) {
+    val retry=movieOutput.phase==MoviePhase.RETRY
+    AlertDialog(onDismissRequest={},title={Text(if(retry)"保存できませんでした" else if(movieOutput.phase==MoviePhase.SAVING)"保存中…" else "動画を準備中…")},
+      text={ Text(if(retry)"保存先に空または途中のファイルが残る場合があります。作成済みの動画を別の場所に保存できます。" else movieOutput.name) },
+      confirmButton={ if(retry) TextButton({viewModel.movieState.value=movieOutput.copy(phase=MoviePhase.READY)}){Text("保存先を選び直す")} },
+      dismissButton={ if(retry) TextButton(viewModel::forgetMovie){Text("閉じる")}
+        else if(movieOutput.phase==MoviePhase.ENCODING) TextButton(viewModel::stopMovie){Text("中止")} })
   }
 
-  val mp4CreateLauncher = rememberLauncherForActivityResult(
-    ActivityResultContracts.CreateDocument("video/mp4"),
-  ) { uri ->
-    if(uri==null) showExportSheet=true
-    if (uri != null) {
-      viewModel.exportTimelapseMp4(uri) {}
-    }
-  }
 
   val backupCreateLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.CreateDocument("application/zip"),
@@ -2462,13 +2464,7 @@ private fun SingleEditorPane(
 
       } } }
       // 3c. Eye-Care Warm Tint & Draggable 1-Line Reading Ruler Mask (Items 30, 31)
-      if (uiState.settings.eyeCareFilterEnabled) {
-        Box(
-          modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFFFFB74D).copy(alpha = uiState.settings.eyeCareStrength)),
-        )
-      }
+      PaperShade(uiState.settings)
       if((uiState.isRulerVisible || uiState.settings.readingRulerEnabled)&&!muteGuide&&!uiState.isFocusMode) {
         Surface(Modifier.align(Alignment.CenterEnd),shape=RoundedCornerShape(14.dp)){
           Column{
@@ -3841,8 +3837,8 @@ private fun SingleEditorPane(
       pageWidthDp = page.totalWidthDp,
       pageHeightDp = page.totalHeightDp,
       strokes = uiState.movieInk(),number=uiState.currentPageIndex,total=uiState.pages.size,move={viewModel.selectPage(it)},
-      onExportGif = { from,to,speed -> viewModel.prepareMovie(page.id,from,to,speed); gifCreateLauncher.launch("${meta.title}_P${uiState.currentPageIndex + 1}.gif") },
-      onExportMp4 = { from,to,speed -> viewModel.prepareMovie(page.id,from,to,speed); mp4CreateLauncher.launch("${meta.title}_P${uiState.currentPageIndex + 1}.mp4") },
+      onExportGif = { from,to,speed -> viewModel.prepareMovie(MovieRange(page.id,from,to,speed),"gif","${meta.title}_P${uiState.currentPageIndex + 1}.gif") },
+      onExportMp4 = { from,to,speed -> viewModel.prepareMovie(MovieRange(page.id,from,to,speed),"mp4","${meta.title}_P${uiState.currentPageIndex + 1}.mp4") },
       onDismiss = { showTimelapseSheet = false },
     )
   }
@@ -4455,6 +4451,7 @@ private fun SingleEditorPane(
         }
       },
       onCreateManualSnapshot = viewModel::createManualSnapshot,
+      copyVersion = { id -> activeV35Dialog=null;viewModel.copyVersion(id) },
       onRestoreSnapshot = { snapId ->
         activeV35Dialog = null
         viewModel.restoreSnapshot(snapId)

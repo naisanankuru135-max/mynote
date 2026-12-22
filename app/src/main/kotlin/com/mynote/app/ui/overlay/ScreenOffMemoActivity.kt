@@ -1,5 +1,7 @@
 package com.mynote.app.ui.overlay
 
+import com.mynote.app.data.canPreview
+import kotlinx.coroutines.flow.first
 import android.app.KeyguardManager
 import android.content.Context
 import android.graphics.Color
@@ -82,11 +84,13 @@ class ScreenOffMemoActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    val draft=MemoDraft(this,"screen")
+    val restored=draft.recover()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
       setShowWhenLocked(true)
       setTurnScreenOn(true)
-      (getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)
-        ?.requestDismissKeyguard(this, null)
+
     } else {
       @Suppress("DEPRECATION")
       window.addFlags(
@@ -102,6 +106,7 @@ class ScreenOffMemoActivity : ComponentActivity() {
         var saving by remember { androidx.compose.runtime.mutableStateOf(false) }
         androidx.activity.compose.BackHandler(saving) {}
         ScreenOffMemoScreen(
+          initial=restored,
           saving = saving,
           failed = failed,
           onSaveAndClose = { paths, alternate ->
@@ -109,7 +114,9 @@ class ScreenOffMemoActivity : ComponentActivity() {
               saving = true
               activityScope.launch {
                 try {
+                  kotlinx.coroutines.withContext(Dispatchers.IO) { draft.store(paths) }
                   saveQuickInkMemo(repository, paths, alternate)
+                  draft.clear()
                   Toast.makeText(this@ScreenOffMemoActivity, "新しいページに保存しました", Toast.LENGTH_SHORT).show()
                   finish()
                 } catch (cancel: kotlinx.coroutines.CancellationException) {
@@ -121,7 +128,7 @@ class ScreenOffMemoActivity : ComponentActivity() {
               }
             }
           },
-          onCancel = { finish() },
+          onCancel = { draft.clear(); finish() },
         )
       }
     }
@@ -135,9 +142,10 @@ class ScreenOffMemoActivity : ComponentActivity() {
     val density = resources.displayMetrics.density.coerceAtLeast(1f)
       val settings = repository.loadSettings()
       val preferredId = settings.screenOffMemoDefaultNotebookId
-      val all = repository.listNotebooks()
+      val folders=repository.folders.first().associateBy { it.id }
+      val all = repository.listNotebooks().filter { it.canPreview(folders) }
       val found = if (alternate) null else (preferredId.takeIf { it.isNotBlank() }?.let { pid -> all.firstOrNull { it.id == pid } })
-        ?: all.firstOrNull { it.title == "オフ画面メモ" }
+        ?: all.firstOrNull { it.title == "オフ画面メモ" && it.folderId==null }
       val targetMeta = found ?: repository.createNotebook(
           title = if (alternate) "救出メモ ${System.currentTimeMillis()}" else "オフ画面メモ",
           mode = NotebookMode.PAGED,
@@ -187,12 +195,13 @@ class ScreenOffMemoActivity : ComponentActivity() {
 
 @Composable
 private fun ScreenOffMemoScreen(
+  initial:MemoLines,
   saving: Boolean,
   failed: Boolean,
   onSaveAndClose: (List<Pair<Long, List<Offset>>>, Boolean) -> Unit,
   onCancel: () -> Unit,
 ) {
-  val strokes = remember { mutableStateListOf<Pair<Long, List<Offset>>>() }
+  val strokes = remember { mutableStateListOf<Pair<Long, List<Offset>>>().apply { addAll(initial) } }
   var discard by remember { androidx.compose.runtime.mutableStateOf(false) }
   fun exitMemo() { if (strokes.isEmpty()) onCancel() else discard = true }
   androidx.activity.compose.BackHandler(!saving) { exitMemo() }

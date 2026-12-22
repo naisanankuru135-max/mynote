@@ -254,7 +254,7 @@ fun NotebookListScreen(
   var showSettingsDialog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
   var showFileSync by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
   val syncStatus by com.mynote.app.data.SingleFileSync.status.collectAsStateWithLifecycle()
-  if (showFileSync) FileSyncDialog { showFileSync = false }
+
   var showBackupSheet by remember { mutableStateOf(false) }
   var showStudyDashboard by remember { mutableStateOf(false) }
   var showBundleBuilder by remember { mutableStateOf(false) }
@@ -1305,7 +1305,7 @@ fun NotebookListScreen(
   if (showWearVoiceDialog) {
     WearVoiceSyncDialog(
       transferring = viewModel.watchTransfer.value,
-      retry = viewModel.watchRetry.value?.let { uri -> { viewModel.importWearVoiceAudioFile(context, uri) } },
+      retry = (viewModel.watchRetry.value ?: com.mynote.app.data.WearVoiceSyncManager.pending(context))?.let { uri -> { viewModel.importWearVoiceAudioFile(context, uri) } },
       autoSyncEnabled = uiState.settings.wearSyncAutoCreateNotebook,
       onToggleAutoSync = viewModel::toggleWearVoiceAutoSync,
       onImportWatchAudioFile = { wearAudioPickerLauncher.launch(arrayOf("audio/*")) },
@@ -1369,6 +1369,15 @@ fun NotebookListScreen(
     )
   }
 
+  if (showFileSync) FileSyncDialog(repository, {
+    showFileSync=false
+    backupImportLauncher.launch(arrayOf("application/zip","application/octet-stream"))
+  }) { showFileSync=false }
+  val pending=viewModel.pendingMail.value
+  if(pending.isNotEmpty()) MailReview(pending,{viewModel.pendingMail.value=emptyList()}) {
+    showEmailToNoteDialog=false
+    viewModel.acceptMail(context,it,onOpenNotebook)
+  }
   if (showEmailToNoteDialog) {
     EmailToNoteDialog(
       config = uiState.settings.emailToNoteConfig,

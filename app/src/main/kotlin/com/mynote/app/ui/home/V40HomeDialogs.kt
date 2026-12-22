@@ -127,6 +127,7 @@ fun EmailToNoteDialog(
     confirmButton = {
       if (inbox) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = { onSaveConfig(currentCfg()) }) { Text("設定保存") }
+        TextButton({ onSaveConfig(EmailToNoteConfig()); onDismiss() }) { Text("接続解除") }
         Button(
           enabled = !isBusy,
           onClick = { onFetchImapNow(currentCfg(), password) },

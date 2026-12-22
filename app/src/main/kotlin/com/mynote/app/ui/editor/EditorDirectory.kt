@@ -611,7 +611,19 @@ internal fun SettingLevel(label: String, value: Float, range: ClosedFloatingPoin
   Slider(modifier=Modifier.testTag(settingId(label)),value = draft, onValueChange = { draft = it }, valueRange = range, onValueChangeFinished = { save(draft) })
 }
 
+internal fun com.mynote.app.data.AppSettings.showsOption(id:String):Boolean=when(id) {
+  "setting.19" -> hideToolsWhileWriting && simpleToolbar
+  "setting.20" -> hideToolsWhileWriting
+  "setting.24" -> simpleToolbar
+  "setting.28" -> oneHandedFloatingBar
+  "setting.35","setting.44","setting.45" -> !simpleToolbar
+  "settings.dimming" -> eveningEnabled
+  else -> true
+}
+
 internal val settingIds=mapOf(
+  "時間帯 減光 明るさ 夜間" to "settings.evening.anchor",
+  "時間帯で温色・減光" to "settings.evening", "夜間の減光" to "settings.dimming",
   "1枚ずつ新しいページに追加" to "switch72.1",
   "こすって消す" to "switch72.2",
   "こすって消す感度" to "switch72.3",
@@ -689,6 +701,16 @@ internal val editorSettings=listOf(
   EditorSetting("menu.004","ペン・指・ページ表示","ペンと指 タッチ パン 移動 なげなわ 無効 指で描く",false),
   EditorSetting("menu.005","ツールバー・操作設定","位置 横向き 縦向き 片手 ミニバー 向き ラベル 外観 スキン 筆記 隠す 時間 自動 ガイド 初心者 上級者",true),
   EditorSetting("menu.008","利き手・画面表示","左利き HUD 白紙 ページ番号 ダーク ズーム ページ送り 前へ 次へ 左手 右手",false),
-  EditorSetting("menu.009","感度・温色・音量","消しゴム 環境音 アイケア ボリューム 目に優しい 温色 フィルタ 強さ",false),
+  EditorSetting("menu.009","感度・温色・音量","夜間 減光 明るさ 時間帯 消しゴム 環境音 アイケア ボリューム 目に優しい 温色 フィルタ 強さ",false),
   EditorSetting("menu.010","ペンのボタン割り当て","スタイラス 第1ボタン 第2ボタン ダブルタップ ショートカット",false),
+)
+
+internal data class OptionHint(val section:String,val id:String,val terms:String,val reason:String)
+internal val optionHints=listOf(
+  OptionHint("menu.005","setting.19","お気に入り ペン 残す","上下2本と筆記中の自動非表示を両方オンにすると表示されます"),
+  OptionHint("menu.005","setting.20","自動 時間 待ち時間","書き始めたら道具を隠すと時間を選べます"),
+  OptionHint("menu.005","setting.44","横向き 横位置 縦向き 縦位置","上下2本をオフにすると位置を選べます"),
+  OptionHint("menu.005","setting.28","片手 ミニバー 右側","片手で使うミニバーをオンにしてください"),
+  OptionHint("menu.008","setting.35","ズーム ロック HUD","上下2本をオフにすると表示されます"),
+  OptionHint("menu.009","settings.dimming","夜間 明るさ 減光","時間帯で温色・減光をオンにしてください")
 )

@@ -326,6 +326,7 @@ fun VersionHistoryDialog(
   snapshots: List<NotebookSnapshotMeta>,
   onCreateManualSnapshot: () -> Unit,
   versionImage: (suspend (String) -> android.graphics.Bitmap?)? = null,
+  copyVersion:(String)->Unit,
   onRestoreSnapshot: (String) -> Unit,
   onDeleteSnapshot: (String) -> Unit,
   onDismiss: () -> Unit,
@@ -375,6 +376,9 @@ fun VersionHistoryDialog(
                 Text(snap.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                 Text("${dateFmt.format(Date(snap.createdAtMs))}  •  ${snap.pageCount}P / ストローク ${snap.strokeCount}本", style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  TextButton({copyVersion(snap.id)}) { Text("別冊に復元") }
+                }
+                Row {
                   FilledTonalButton(onClick = { restore = true; pending = snap.id }) { Text("この時点へ復元") }
                   TextButton(onClick = { restore = false; pending = snap.id }) { Text("削除") }
                 }

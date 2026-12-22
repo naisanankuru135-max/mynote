@@ -196,6 +196,7 @@ interface NotebookRepository {
     saveLayerStrokes(notebookId, pageId, layerId, strokes)
   suspend fun flushInk() {}
   suspend fun captureVersion(id: String) = SnapshotHistoryManager.createSnapshot(getNotebookDir(id), reason = "手動保存")
+  suspend fun versionCopy(id:String,version:String):NotebookMeta?=null
   suspend fun restoreVersion(id: String, version: String) = SnapshotHistoryManager.restoreSnapshotInPlace(getNotebookDir(id), version)
 
   suspend fun loadPageObjects(notebookId: String, pageId: String): PageObjects
@@ -986,6 +987,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
 
   override suspend fun toggleLock(notebookId: String) {
     updateMeta(notebookId) { it.copy(isLocked = !it.isLocked) }
+    appContext?.let { com.mynote.app.widget.MyNoteHomeWidgetProvider.requestUpdate(it) }
   }
 
   override suspend fun renameNotebook(notebookId: String, newTitle: String) {
@@ -1117,6 +1119,50 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     ioMutex.withLock {
       inkTail.flush()
       SnapshotHistoryManager.createSnapshot(getNotebookDir(id), reason = "手動保存")
+    }
+  }
+
+  override suspend fun versionCopy(id:String,version:String):NotebookMeta = withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      inkTail.flush()
+      val original=checkNotNull(readDocumentLocked(id))
+      val book=getNotebookDir(id)
+      val snapshot=SnapshotHistoryManager.listSnapshots(book).single {it.id==version}
+      require(safeVaultName(snapshot.id))
+      val dir=File(SnapshotHistoryManager.snapshotsDir(book),version)
+      SnapshotHistoryManager.verifySnapshotFiles(dir)
+      val saved=readJson<NotebookDocument>(File(dir,"document.json"))
+      require(saved.meta.id==id && saved.pages.isNotEmpty())
+      val assets=RecoveryAssets.read(dir,saved)
+      assets.verify(book)
+      val now=System.currentTimeMillis()
+      val meta=saved.meta.copy(id=UUID.randomUUID().toString(),title="復元・"+saved.meta.title,
+        createdAtMs=now,updatedAtMs=now,driveSyncedAtMs=0,folderId=original.meta.folderId,
+        isLocked=original.meta.isLocked,deletedAtMs=null,pageIds=saved.pages.map {it.id})
+      val dst=getNotebookDir(meta.id)
+      check(dst.mkdir())
+      try {
+        val pages=File(dir,"pages")
+        if(pages.exists()) check(pages.copyRecursively(File(dst,"pages")))
+        for(file in assets.files(book)) {
+          val target=when(file.parentFile?.name) {
+            "audio" -> File(dst,"audio/"+file.name)
+            "media","shared_presets" -> File(dst,"media/"+file.name)
+            else -> File(dst,file.name)
+          }
+          if(!target.exists()) file.copyTo(target)
+          check(file.length()==target.length())
+        }
+        assets.verify(dst)
+        writeDocumentLocked(saved.copy(meta=meta))
+        val updated=readIndexLocked()+meta
+        writeIndexLocked(updated)
+        publishIndex(updated)
+        meta
+      } catch(error:Exception) {
+        if(readIndexStrictLocked().none {it.id==meta.id}) dst.deleteRecursively()
+        throw error
+      }
     }
   }
 
@@ -1421,15 +1467,17 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         if (file.exists()) readJson<PageObjects>(file) else null
       }
       val nowMs = System.currentTimeMillis()
+      val retained = try { RecoveryAssets.retained(nbDir) }
+      catch (_:Exception) { return@withLock 0 }
       val referencedMedia = try {
         val presets = if (paperStylePresetsFile.exists()) readJson<List<PaperStylePreset>>(paperStylePresetsFile)
           else emptyList()
-        MediaGarbageCollector.collectReferencedMediaNames(doc, objects, presets)
+        MediaGarbageCollector.collectReferencedMediaNames(doc, objects, presets) + retained.media
       } catch (_: Exception) {
         // Incomplete references cannot establish that a file is unused.
         return@withLock 0
       }
-      val referencedAudio = MediaGarbageCollector.collectReferencedAudioNames(doc)
+      val referencedAudio = MediaGarbageCollector.collectReferencedAudioNames(doc) + retained.audio
       val mediaPruned = MediaGarbageCollector.pruneDirectory(File(nbDir, "media"), referencedMedia, nowMs, minAgeMs)
       val audioPruned = MediaGarbageCollector.pruneDirectory(File(nbDir, "audio"), referencedAudio, nowMs, minAgeMs)
       mediaPruned + audioPruned
@@ -2615,21 +2663,14 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
 
   private fun readTombstonesLocked(): SyncTombstones {
     if (!tombstonesFile.exists()) return SyncTombstones()
-    return try {
-      json.decodeFromString<SyncTombstones>(tombstonesFile.readText())
-    } catch (e: Exception) {
-      android.util.Log.w("NotebookRepository", "Failed to decode sync_tombstones.json", e)
-      SyncTombstones()
-    }
+    // A damaged ledger must never be interpreted as an empty one.
+    return readJson<SyncTombstones>(tombstonesFile)
   }
 
   private fun writeTombstonesLocked(tombstones: SyncTombstones) {
     vaultDirty()
-    val pruned = SyncTombstones(
-      notebooks = tombstones.notebooks.sortedByDescending { it.deletedAtMs }.take(500),
-      folders = tombstones.folders.sortedByDescending { it.deletedAtMs }.take(500),
-    )
-    atomicWrite(tombstonesFile, json.encodeToString(pruned))
+    // An offline replica can still refer to any deletion. Only explicit restore removes it.
+    atomicWrite(tombstonesFile, json.encodeToString(tombstones))
   }
 
   private fun upsertNotebookTombstoneLocked(notebookId: String, deletedAtMs: Long) {
@@ -2844,6 +2885,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       }
     }
     _folders.value = updated
+    appContext?.let { com.mynote.app.widget.MyNoteHomeWidgetProvider.requestUpdate(it) }
   }
 
   override suspend fun reorderFolders(ids: List<String>) = withContext(Dispatchers.IO) {

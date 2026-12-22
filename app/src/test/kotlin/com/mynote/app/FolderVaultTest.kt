@@ -32,8 +32,8 @@ internal class FolderVaultTest {
     val repo = FileNotebookRepository(tmp.newFolder())
     val cache = tmp.newFile()
     var last: Exchange? = null
-    suspend fun sync(skip: Boolean = false, seed: File? = null): Exchange =
-      FolderVault(tree,cache,name).sync(repo,last?.receipt?.anchor,last?.tag,seed,skip).also { last = it }
+    suspend fun sync(skip: Boolean = false, seed: File? = null, ack:Boolean=false): Exchange =
+      FolderVault(tree,cache,name).sync(repo,last?.receipt?.anchor,last?.tag,seed,skip,ack).also { last = it }
     suspend fun edit(i: Int,text: String) = repo.savePageObjects(doc.meta.id,doc.pages[i].id,
       PageObjects(textBoxes=listOf(TextBoxItem(x=1f,y=2f,text=text))))
     suspend fun texts(i: Int) = repo.notebooks.first().map {
@@ -50,6 +50,58 @@ internal class FolderVaultTest {
     doc = a.repo.loadNotebookDocument(note.id)!!
     a.edit(0,"start")
     a.edit(1,"other")
+  }
+  @Test fun folderReceiptFollowsApplyAndDoesNotPingPong() = runBlocking {
+    setup()
+    a.sync(ack=true)
+    verifyTransfer(a.cache,a.cache.revision69())
+    assertEquals(emptyList<String>(),FileMail.readers(a.cache.revision69().head,"A"))
+    b.sync(ack=true)
+    assertEquals(listOf("start"),b.texts(0))
+    a.sync(ack=true)
+    assertEquals(listOf("B"),FileMail.readers(a.cache.revision69().head,"A"))
+    val count=tree.disk.size
+    repeat(3){ b.sync(ack=true); a.sync(ack=true) }
+    assertEquals(count,tree.disk.size)
+    a.edit(0,"second")
+    a.sync(ack=true)
+    assertEquals(emptyList<String>(),FileMail.readers(a.cache.revision69().head,"A"))
+  }
+  @Test fun offlineAfterFiveHundredDeletions() = runBlocking {
+    setup()
+    a.sync()
+    b.sync()
+    val id=doc.meta.id
+    a.repo.moveToTrash(id)
+    val ledger=File(a.repo.getNotebookDir(id).parentFile!!.parentFile,"sync_tombstones.json")
+    val old=a.repo.vaultShelf().deleted
+    val list=List(501){DeletedNotebookTombstone(java.util.UUID.randomUUID().toString(),System.currentTimeMillis()+it)}
+    ledger.writeText(vaultJson.encodeToString(SyncTombstones.serializer(),old.copy(notebooks=list+old.notebooks)))
+    val extra=a.repo.createNotebook("trash",NotebookMode.PAGED,PaperTemplate.GRID,0xff000000)
+    a.repo.moveToTrash(extra.id)
+    assertEquals(503,a.repo.vaultShelf().deleted.notebooks.size)
+    a.sync()
+    val kept=b.repo.createNotebook("offline",NotebookMode.PAGED,PaperTemplate.GRID,0xff000000)
+    b.sync()
+    a.sync()
+    for(client in listOf(a,b)){
+      val active=client.repo.listNotebooks().filter { it.deletedAtMs==null }
+      assertFalse(active.any { it.id==id })
+      assertTrue(active.any { it.id==kept.id })
+    }
+  }
+  @Test fun selectedVersionCopiesOnlyTheRequestedBook()=runBlocking {
+    setup()
+    a.repo.createNotebook("unselected",NotebookMode.PAGED,PaperTemplate.GRID,0xff000000)
+    a.sync()
+    RandomAccessFile(a.cache,"r").use {
+      val vault=VaultFile(it.channel)
+      val engine=VaultEngine(b.repo,vault)
+      assertEquals(1,engine.restore(vault.revision(),doc.meta.id))
+      assertEquals("復元・N",b.repo.listNotebooks().single().title)
+      assertTrue(runCatching { engine.restore(vault.revision(),"missing") }.isFailure)
+      assertEquals(1,b.repo.listNotebooks().size)
+    }
   }
   @Test fun deltaAndNoOpAndHistory() = runBlocking {
     setup()

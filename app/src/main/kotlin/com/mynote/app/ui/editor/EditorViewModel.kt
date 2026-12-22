@@ -3653,7 +3653,7 @@ class EditorViewModel(
     if (laserTickerJob?.isActive != true) {
       laserTickerJob = viewModelScope.launch {
         while (isActive) {
-          delay(40L)
+          delay(if(_uiState.value.settings.einkModeEnabled) 160L else 40L)
           val t = System.currentTimeMillis()
           val dur = _uiState.value.settings.laserDurationMs
           val alive = _uiState.value.laserPoints.filter { t - it.createdAtMs < dur }
@@ -5977,56 +5977,62 @@ class EditorViewModel(
     }
   }
 
-  private var movie:MovieRange?=null
-  fun prepareMovie(id:String,from:Int,to:Int,speed:Int) {movie=MovieRange(id,from,to,speed)}
+  internal val movieState=kotlinx.coroutines.flow.MutableStateFlow(MovieOutput())
+  private var encoding:kotlinx.coroutines.Job?=null
+  private var stagedMovie:File?=null
 
-  fun exportTimelapseGif(outputStream: OutputStream, onDone: (Boolean) -> Unit) {
-    val st = _uiState.value
-    val page = st.currentPage ?: run { onDone(false); return }
-    val bgInt = (page.backgroundColorHex ?: st.meta?.paperBackgroundColorHex ?: 0xFFFFFEFBL).toInt()
-    val choice=movie
-    val allStrokes=choice?.select(st) ?: run {outputStream.close();reportStatus("書き出す範囲を再選択してください");onDone(false);return}
-    viewModelScope.launch {
-      val res = runCatching { outputStream.use { out ->
-        TimelapseExporter.exportGif(page.totalWidthDp, page.totalHeightDp, allStrokes, out, backgroundColorInt = bgInt,speed=choice.speed).getOrThrow()
-      } }
-      res.onSuccess {
-        _uiState.update { it.copy(statusMessage = "手書きタイムラプスGIFを書き出しました") }
-        onDone(true)
-      }.onFailure { err ->
-        _uiState.update { it.copy(statusMessage = err.message ?: "GIF書き出し失敗") }
-        onDone(false)
+  internal fun prepareMovie(range:MovieRange,format:String,name:String) {
+    if(movieState.value.phase!=MoviePhase.IDLE) return
+    val state=_uiState.value
+    val page=state.currentPage ?: return
+    val strokes=range.select(state) ?: return reportStatus("範囲を選び直してください")
+    val background=(page.backgroundColorHex ?: state.meta?.paperBackgroundColorHex ?: 0xFFFFFEFBL).toInt()
+    encoding=viewModelScope.launch {
+      movieState.value=MovieOutput(MoviePhase.ENCODING,format,name)
+      try {
+        val tmp=File.createTempFile("timelapse-","."+format,getApplication<Application>().cacheDir)
+        stagedMovie=tmp
+        if(format=="gif") tmp.outputStream().use { output ->
+          TimelapseExporter.exportGif(page.totalWidthDp,page.totalHeightDp,strokes,output,backgroundColorInt=background,speed=range.speed).getOrThrow()
+        } else TimelapseExporter.exportMp4(page.totalWidthDp,page.totalHeightDp,strokes,tmp.absolutePath,backgroundColorInt=background,speed=range.speed).getOrThrow()
+        kotlinx.coroutines.yield()
+        check(tmp.length()>0)
+        movieState.value=movieState.value.copy(phase=MoviePhase.READY)
+      } catch(e:Exception) {
+        forgetMovie()
+        reportStatus(if(e is kotlinx.coroutines.CancellationException) "書き出しを中止しました" else "動画を作成できません。範囲と空き容量をご確認ください")
       }
     }
   }
 
-  fun exportTimelapseMp4(outputUri: Uri, onDone: (Boolean) -> Unit) {
-    val st = _uiState.value
-    val page = st.currentPage ?: run { onDone(false); return }
-    val bgInt = (page.backgroundColorHex ?: st.meta?.paperBackgroundColorHex ?: 0xFFFFFEFBL).toInt()
-    val choice=movie
-    val allStrokes=choice?.select(st) ?: run {reportStatus("書き出す範囲を再選択してください");onDone(false);return}
-    val appCtx = getApplication<Application>()
+  internal fun forgetMovie() {
+    stagedMovie?.delete()
+    stagedMovie=null
+    movieState.value=MovieOutput()
+  }
+
+  internal fun stopMovie() { encoding?.cancel() }
+
+  internal fun publishMovie(uri:Uri?) {
+    val file=stagedMovie
+    if(uri==null || file==null) {
+      forgetMovie()
+      if(uri!=null) reportStatus("原稿を再選択してください。保存先のファイルは空です")
+      return
+    }
+    movieState.value=movieState.value.copy(phase=MoviePhase.SAVING)
     viewModelScope.launch {
-      val tmpFile = File(appCtx.cacheDir, "tl_${System.currentTimeMillis()}.mp4")
-      val res=runCatching {
-        try {
-          TimelapseExporter.exportMp4(page.totalWidthDp,page.totalHeightDp,allStrokes,tmpFile.absolutePath,backgroundColorInt=bgInt,speed=choice.speed).getOrThrow()
-          withContext(Dispatchers.IO) {
-            check(tmpFile.length()>0)
-            checkNotNull(appCtx.contentResolver.openOutputStream(outputUri)).use { out ->
-              tmpFile.inputStream().use { inp -> inp.copyTo(out) }
-            }
+      try {
+        withContext(Dispatchers.IO) {
+          file.inputStream().use { input ->
+            val resolver=getApplication<Application>().contentResolver
+            checkNotNull(resolver.openOutputStream(uri)).use { check(input.copyTo(it)==file.length()) }
           }
-        } finally {tmpFile.delete()}
-      }
-      res.onSuccess {
-        _uiState.update { it.copy(statusMessage = "手書きタイムラプスMP4を書き出しました") }
-        onDone(true)
-      }.onFailure { err ->
-        tmpFile.delete()
-        _uiState.update { it.copy(statusMessage = err.message ?: "MP4書き出し失敗") }
-        onDone(false)
+        }
+        forgetMovie()
+        reportStatus("タイムラプスを保存しました")
+      } catch(e:Exception) {
+        movieState.value=movieState.value.copy(phase=MoviePhase.RETRY)
       }
     }
   }
@@ -9115,6 +9121,17 @@ class EditorViewModel(
     }
   }
 
+  fun copyVersion(id:String) {
+    viewModelScope.launch {
+      if(!drainInkForSnapshot()) return@launch
+      try {
+        val copy=checkNotNull(repository.versionCopy(notebookId,id))
+        reportStatus("ライブラリに「${copy.title}」を追加しました")
+      } catch(cancel:kotlinx.coroutines.CancellationException){throw cancel}
+      catch(e:Exception){reportStatus(e.message ?: "添付と端末の空き容量を確認してください")}
+    }
+  }
+
   fun restoreSnapshot(snapshotId: String) {
     viewModelScope.launch {
       if (!drainInkForSnapshot()) return@launch
@@ -10036,13 +10053,15 @@ class EditorViewModel(
     updateSettingsInline {
       it.copy(
         einkModeEnabled = enabled,
-        themePreset = if (enabled) com.mynote.app.data.AppThemePreset.EINK_HIGH_CONTRAST else com.mynote.app.data.AppThemePreset.TEAL,
+        priorPaperTheme = if(enabled && !it.einkModeEnabled) it.themePreset else if(enabled) it.priorPaperTheme else null,
+        themePreset = if (enabled) com.mynote.app.data.AppThemePreset.EINK_HIGH_CONTRAST else it.priorPaperTheme ?: com.mynote.app.data.AppThemePreset.TEAL,
       )
     }
     reportStatus(if (enabled) "E-Ink 高コントラスト＆アニメ停止を有効化しました" else "通常カラー表示に戻しました")
   }
 
   override fun onCleared() {
+    stagedMovie?.delete()
     deferredMetaFlushJob?.cancel()
     val docSnap = snapshotCurrentDocument()
     val curPage = _uiState.value.currentPage

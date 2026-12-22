@@ -1,5 +1,6 @@
 package com.mynote.app.widget
 
+import com.mynote.app.data.canPreview
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -127,9 +128,12 @@ class MyNoteHomeWidgetProvider : AppWidgetProvider() {
     val json = Json { ignoreUnknownKeys = true }
     val now = System.currentTimeMillis()
 
+    val folders=runCatching {
+      json.decodeFromString<List<com.mynote.app.data.NotebookFolder>>(File(rootDir,"folders.json").readText())
+    }.getOrNull().orEmpty().associateBy { it.id }
     val metas = File(rootDir, "index.json").takeIf { it.exists() }?.let { f ->
       runCatching { json.decodeFromString<List<NotebookMeta>>(f.readText()) }.getOrNull()
-    }.orEmpty().filter { it.deletedAtMs == null && !it.isLocked }
+    }.orEmpty().filter { it.canPreview(folders) }
     val latestMeta = metas.maxByOrNull { it.updatedAtMs }
 
     val stats = File(rootDir, "study_stats.json").takeIf { it.exists() }?.let { f ->

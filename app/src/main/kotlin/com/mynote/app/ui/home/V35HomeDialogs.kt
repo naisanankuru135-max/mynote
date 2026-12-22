@@ -216,9 +216,9 @@ fun WearVoiceSyncDialog(
         }
         val last = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("recent_actions", 0).getLong("watch", 0)
         val received = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("recent_actions", 0).getLong("watch_received", 0)
-        Text("接続　時計の接続は端末の設定で確認できます")
-        Text(if (transferring) "転送　音声ファイルを取り込み中…" else if (retry != null) "転送　前回の取り込みは未完了です" else "転送　待機中")
-        Text(if (received == 0L) "時計からの自動受信履歴なし" else "自動受信済み　" + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(received)))
+        Text("時計で送信待ちの録音は時計側で確認してください。以下はこの端末の状態です。")
+        Text(if (transferring) "転送　音声ファイルを取り込み中…" else if (retry != null) "端末への保存待ち・再試行できます" else "転送　待機中")
+        Text(if (received == 0L) "時計からの自動受信履歴なし" else "受信して端末に保存済み　" + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(received)))
         Text(if (last == 0L) "音声ファイルの取込履歴なし" else "最終取込　" + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(last)))
         if (retry != null) TextButton({ retry(); onDismiss() }) { Text("前回のファイルを再試行") }
         Text("Wear 端末の録音音声を取り込むと、日付見出し＋AI文字起こし付きで『Wear 音声メモ』へ保存されます。", style = MaterialTheme.typography.bodySmall)

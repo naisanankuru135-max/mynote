@@ -1,5 +1,6 @@
 package com.mynote.app.ui.home
 
+import com.mynote.app.data.receiptKey
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -1870,7 +1871,9 @@ class NotebookListViewModel(
   internal val watchRetry = androidx.compose.runtime.mutableStateOf<Uri?>(null)
   fun importWearVoiceAudioFile(context: Context, uri: Uri) {
     val settings = uiState.value.settings
-    val title = resolveFileName(context, uri).substringBeforeLast('.')
+    val title = if(uri.scheme=="file") "Wear 音声メモ" else runCatching {
+      resolveFileName(context,uri).substringBeforeLast('.')
+    }.getOrDefault("Wear 音声メモ")
     if (watchTransfer.value) return
     watchTransfer.value = true
     viewModelScope.launch {
@@ -1890,7 +1893,7 @@ class NotebookListViewModel(
         reportStatus("ウォッチ音声メモを「Wear 音声メモ」ノートへ取り込みました")
       }.onFailure { err ->
         remoteState.update { it.copy(isV35Busy = false) }
-        watchRetry.value = uri
+        watchRetry.value = WearVoiceSyncManager.pending(context) ?: uri
         reportStatus(err.message ?: "音声取込に失敗しました")
       }
       } finally { watchTransfer.value = false; remoteState.update { it.copy(isV35Busy = false) } }
@@ -1954,24 +1957,59 @@ class NotebookListViewModel(
     }
   }
 
+  fun acceptMail(context:Context, chosen:List<com.mynote.app.data.EmailToNoteManager.ParsedEmailMessage>, open:(String)->Unit) {
+    if(pendingMail.value.isEmpty()) return
+    pendingMail.value=emptyList()
+    val folder = uiState.value.selectedFolderId
+    viewModelScope.launch {
+      remoteState.update { it.copy(isV35Busy=true) }
+      val results=mutableListOf<String>()
+      var skipped=0
+      val failed=mutableListOf<com.mynote.app.data.EmailToNoteManager.ParsedEmailMessage>()
+      try {
+        withContext(Dispatchers.IO) {
+          val receipts=context.getSharedPreferences("mail_receipts",0)
+          chosen.forEach { msg ->
+            runCatching {
+              val key=msg.receiptKey()
+              val previous=receipts.getString(key,null)
+              if(previous!=null && repository.listNotebooks().any { it.id==previous }) skipped++
+              else {
+                val id=com.mynote.app.data.EmailToNoteManager.ingestParsedEmailIntoRepository(context,repository,msg,folder).getOrThrow()
+                receipts.edit().putString(key,id).commit()
+                results.add(id)
+              }
+            }.onFailure { failed.add(msg) }
+          }
+        }
+        pendingMail.value=failed
+        reportStatus("保存 ${results.size}件・重複 $skipped 件・失敗 ${failed.size}件")
+        if(failed.isEmpty()) results.lastOrNull()?.let(open)
+      } finally { remoteState.update { it.copy(isV35Busy=false) } }
+    }
+  }
+
+  val pendingMail = androidx.compose.runtime.mutableStateOf<List<com.mynote.app.data.EmailToNoteManager.ParsedEmailMessage>>(emptyList())
+
   fun importEmlUri(context: Context, uri: Uri, onOpenNotebook: (String) -> Unit) {
-    val folderId = uiState.value.selectedFolderId
     viewModelScope.launch {
       remoteState.update { it.copy(isV35Busy = true) }
-      val rawText = withContext(Dispatchers.IO) {
-        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-      }
-      val parsed = com.mynote.app.data.EmailToNoteManager.parseRawEmail(rawText)
-      com.mynote.app.data.EmailToNoteManager.ingestParsedEmailIntoRepository(context, repository, parsed, folderId)
-        .onSuccess { nbId ->
-          remoteState.update { it.copy(isV35Busy = false) }
-          reportStatus("メール「${parsed.subject}」を取り込みました")
-          onOpenNotebook(nbId)
+      runCatching {
+        withContext(Dispatchers.IO) {
+          val bytes = java.io.ByteArrayOutputStream()
+          requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+            val buffer = ByteArray(8192)
+            while (true) {
+              val n = input.read(buffer)
+              if (n < 0) break
+              require(bytes.size()+n <= 16*1024*1024) { "16MBを超えています。添付を個別に読み込んでください" }
+              bytes.write(buffer,0,n)
+            }
+          }
+          com.mynote.app.data.EmailToNoteManager.parseRawEmail(bytes.toString("UTF-8"))
         }
-        .onFailure { err ->
-          remoteState.update { it.copy(isV35Busy = false) }
-          reportStatus(err.message ?: ".eml メールの読込に失敗しました")
-        }
+      }.onSuccess { pendingMail.value=listOf(it) }.onFailure { reportStatus(it.message ?: "メールを開けません") }
+      remoteState.update { it.copy(isV35Busy = false) }
     }
   }
 
@@ -1991,13 +2029,8 @@ class NotebookListViewModel(
             remoteState.update { it.copy(isV35Busy = false) }
             reportStatus("一致する新規未読メールはありませんでした")
           } else {
-            var lastId: String? = null
-            messages.forEach { msg ->
-              lastId = com.mynote.app.data.EmailToNoteManager.ingestParsedEmailIntoRepository(context, repository, msg, folderId).getOrNull()
-            }
-            remoteState.update { it.copy(isV35Busy = false) }
-            reportStatus("メール ${messages.size}件を取り込みました")
-            lastId?.let(onOpenNotebook)
+            pendingMail.value=messages
+            remoteState.update { it.copy(isV35Busy=false) }
           }
         }
         .onFailure { err ->

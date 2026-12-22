@@ -81,3 +81,6 @@ internal data class MovieRange(val id:String,val first:Int,val last:Int,val spee
     return ink.subList(first,last)
   }
 }
+
+internal enum class MoviePhase { IDLE, ENCODING, READY, PICKING, SAVING, RETRY }
+internal data class MovieOutput(val phase:MoviePhase=MoviePhase.IDLE,val format:String="",val name:String="")

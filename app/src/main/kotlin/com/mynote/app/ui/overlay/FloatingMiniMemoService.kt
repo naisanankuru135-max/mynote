@@ -1,5 +1,7 @@
 package com.mynote.app.ui.overlay
 
+import com.mynote.app.data.canPreview
+import kotlinx.coroutines.flow.first
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -104,6 +106,7 @@ class FloatingMiniMemoService : Service() {
       y = (120 * density).toInt()
     }
 
+    val draft=MemoDraft(this,"floating")
     val padView = MiniInkPadView(this).apply {
       layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
     }
@@ -153,7 +156,7 @@ class FloatingMiniMemoService : Service() {
       var lastClose = -5000L
       setOnClickListener {
         val now = android.os.SystemClock.uptimeMillis()
-        if (padView.exportPaths().isEmpty() || now - lastClose < 3000L) stopSelf()
+        if (padView.exportPaths().isEmpty() || now - lastClose < 3000L) { draft.clear(); stopSelf() }
         else {
           lastClose = now
           Toast.makeText(this@FloatingMiniMemoService, "未保存です。破棄するにはもう一度 × を押します", Toast.LENGTH_SHORT).show()
@@ -186,6 +189,10 @@ class FloatingMiniMemoService : Service() {
     }
     var failed = false
     var alternate = false
+    val rescue=Button(this).apply {
+      text="別の新規ノートに保存"
+      visibility=View.GONE
+    }
     val saveBtn = Button(this).apply {
       isEnabled = false
       setOnLongClickListener {
@@ -201,12 +208,17 @@ class FloatingMiniMemoService : Service() {
           return@setOnClickListener
         }
         isEnabled = false
+        rescue.isEnabled=false
         clearBtn.isEnabled = false
         closeBtn.isEnabled = false
         text = "保存中…"
         serviceScope.launch {
           try {
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+              draft.store(pts.map { points -> 0L to points.map { androidx.compose.ui.geometry.Offset(it.first,it.second) } })
+            }
             saveOverlayStrokes(pts, density, alternate)
+            draft.clear()
             failed = false
             padView.removeSaved(pts.size)
             Toast.makeText(this@FloatingMiniMemoService, "新しいページに保存しました", Toast.LENGTH_SHORT).show()
@@ -214,8 +226,10 @@ class FloatingMiniMemoService : Service() {
             throw cancel
           } catch (_: Exception) {
             failed = true
-            Toast.makeText(this@FloatingMiniMemoService, "未保存です。再試行を長押しすると別の新規ノートに保存します", Toast.LENGTH_LONG).show()
+            Toast.makeText(this@FloatingMiniMemoService, "未保存です。再試行するか別の新規ノートに保存してください", Toast.LENGTH_LONG).show()
           } finally {
+            rescue.visibility=if(failed) View.VISIBLE else View.GONE
+            rescue.isEnabled=true
             alternate = false
             text = if (failed) "再試行" else "ノートへ保存"
             isEnabled = padView.exportPaths().isNotEmpty()
@@ -234,7 +248,10 @@ class FloatingMiniMemoService : Service() {
       if (closeBtn.isEnabled) saveBtn.isEnabled = hasInk
       dragTitle.text = if (hasInk) "☰ ミニメモ・未保存" else "☰ 透過ミニメモ"
     }
+    padView.restore(draft.recover())
     container.addView(padView)
+    rescue.setOnClickListener { if(saveBtn.isEnabled){ alternate=true; saveBtn.performClick() } }
+    container.addView(rescue)
     container.addView(actionBar)
 
     overlayRoot = container
@@ -243,9 +260,10 @@ class FloatingMiniMemoService : Service() {
 
   private suspend fun saveOverlayStrokes(paths: List<List<Pair<Float, Float>>>, density: Float, alternate: Boolean) {
       val repo = FileNotebookRepository.getInstance(applicationContext)
-      val all = repo.listNotebooks()
+      val folders=repo.folders.first().associateBy { it.id }
+      val all = repo.listNotebooks().filter { it.canPreview(folders) }
       val found = if (alternate) null else targetNotebookId.takeIf { it.isNotBlank() }?.let { id -> all.firstOrNull { it.id == id } }
-        ?: all.firstOrNull { it.title == "フローティングメモ" }
+        ?: all.firstOrNull { it.title == "フローティングメモ" && it.folderId==null }
       val meta = found ?: repo.createNotebook(if (alternate) "救出メモ ${System.currentTimeMillis()}" else "フローティングメモ", mode = NotebookMode.PAGED, template = PaperTemplate.RULED, coverColorHex = 0xFF3949ABL)
       val page = checkNotNull(repo.loadDocument(meta.id)?.pages?.lastOrNull())
       val brush = Brush.createWithComposeColor(
@@ -309,6 +327,11 @@ class FloatingMiniMemoService : Service() {
       changed(false)
       active.clear()
       invalidate()
+    }
+
+    fun restore(lines:MemoLines) {
+      finished.addAll(lines.map { (_,points) -> points.map { it.x to it.y } })
+      changed(finished.isNotEmpty())
     }
 
     fun exportPaths(): List<List<Pair<Float, Float>>> = finished.toList()

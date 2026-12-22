@@ -1,5 +1,7 @@
 package com.mynote.app.data
 
+import kotlinx.coroutines.ensureActive
+
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -53,6 +55,7 @@ object TimelapseExporter {
       try {
         var prevCutoff = 0
         for (cutoff in frameIndices) {
+          kotlinx.coroutines.currentCoroutineContext().ensureActive()
           for (i in prevCutoff until cutoff) {
             canvas.withSave {
               concat(strokeMatrix)
@@ -125,6 +128,7 @@ object TimelapseExporter {
       try {
         var prevCutoff = 0
         for (cutoff in frameCutoffs) {
+          kotlinx.coroutines.currentCoroutineContext().ensureActive()
           for (i in prevCutoff until cutoff) {
             canvas.withSave {
               concat(strokeMatrix)

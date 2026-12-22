@@ -927,7 +927,8 @@ internal fun EditorMoreMenuSheet(
         tool("表示・移動", "集中モード", true, "フォーカス 全画面", onToggleFocusMode)
         addAll(extraActions)
         editorSettings.forEach{ entry->
-          add(PanelAction("設定",entry.title,keywords=entry.terms,featured=entry.featured){savedSection=entry.id})
+          val aliases=optionHints.filter { it.section==entry.id }.joinToString(" "){it.terms+" "+it.reason}
+          add(PanelAction("設定",entry.title,keywords=entry.terms+" "+aliases,featured=entry.featured){savedSection=entry.id})
         }
         tool("表示・移動", "注釈一覧", run = onOpenAnnotationsSidebar)
         tool("表示・移動", "2ノート分割表示", keywords = "比較", run = onOpenSplitNotePicker)
@@ -1011,6 +1012,10 @@ internal fun EditorMoreMenuSheet(
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       val defaults = remember { com.mynote.app.data.AppSettings() }
+      if(needle.isNotBlank()) optionHints.filter { hint ->
+        hint.section==sectionId && !uiState.settings.showsOption(hint.id) &&
+          matchesSetting(needle,section,hint.terms+" "+hint.reason)
+      }.forEach { hint -> Text(hint.reason,Modifier.background(matchHighlight).padding(8.dp)) }
       if (sectionId != "menu.003") Text("変更はその場で反映されます", style = MaterialTheme.typography.labelSmall)
       if (sectionId in listOf("menu.004","tool72.3","tool72.2")) {
         if (sectionId == "menu.004") {
@@ -1136,8 +1141,8 @@ internal fun EditorMoreMenuSheet(
         ToolbarPreview(uiState)
         DefaultSwitch("上下2本にまとめる", uiState.settings.simpleToolbar, defaults.simpleToolbar, onToggleSimpleToolbar)
         DefaultSwitch("書き始めたら道具を隠す", uiState.settings.hideToolsWhileWriting, defaults.hideToolsWhileWriting, onToggleWritingFocus)
-        if (uiState.settings.hideToolsWhileWriting) {
-          if (uiState.settings.simpleToolbar) DefaultSwitch("筆記中もお気に入りペンを残す", uiState.settings.keepPenBar, defaults.keepPenBar) {
+        if (uiState.settings.showsOption("setting.20")) {
+          if (uiState.settings.showsOption("setting.19")) DefaultSwitch("筆記中もお気に入りペンを残す", uiState.settings.keepPenBar, defaults.keepPenBar) {
             onWritingOptions { it.copy(keepPenBar = !it.keepPenBar) }
           }
           Text("隠すまでの時間", Modifier.anchor("隠す 時間 自動"), style = MaterialTheme.typography.labelLarge)
@@ -1177,10 +1182,10 @@ internal fun EditorMoreMenuSheet(
         }
 
         ResetSetting("スキン", uiState.settings.toolbarSkin != defaults.toolbarSkin) { onSetToolbarSkin(defaults.toolbarSkin) }
-        if (uiState.settings.simpleToolbar) TextButton(onClick = onToggleSimpleToolbar, modifier = Modifier.anchor("横向き 縦向き 位置")) {
+        if (uiState.settings.showsOption("setting.24")) TextButton(onClick = onToggleSimpleToolbar, modifier = Modifier.anchor("横向き 縦向き 位置")) {
           Text("簡易バーは下に固定中。詳細バーに変更して位置を選ぶ")
         }
-        if (!uiState.settings.simpleToolbar) listOf(false, true).forEach { landscape ->
+        if (uiState.settings.showsOption("setting.44")) listOf(false, true).forEach { landscape ->
           val name = if (landscape) "横向き" else "縦向き"
           Text("$name のツールバー" + (if (isLandscape == landscape) "（現在）" else ""), Modifier.anchor("$name 位置"), style = MaterialTheme.typography.labelLarge)
           val selected = if (landscape) uiState.settings.landscapeToolbarPosition else uiState.settings.portraitToolbarPosition
@@ -1196,7 +1201,7 @@ internal fun EditorMoreMenuSheet(
         Text("ボタンと片手操作", Modifier.anchor("片手 ミニバー ラベル"), style = MaterialTheme.typography.labelLarge)
         DefaultSwitch("ツール名ラベルを表示", uiState.settings.showToolLabels, defaults.showToolLabels, onToggleToolLabels)
         DefaultSwitch("片手で使うミニバー", uiState.settings.oneHandedFloatingBar, defaults.oneHandedFloatingBar, onToggleOneHandedBar)
-        if (uiState.settings.oneHandedFloatingBar) {
+        if (uiState.settings.showsOption("setting.28")) {
           DefaultSwitch("片手ミニバーを右側に配置", uiState.settings.oneHandedBarOnRight, defaults.oneHandedBarOnRight, onToggleOneHandedBarOnRight)
         }
 
@@ -1216,10 +1221,12 @@ internal fun EditorMoreMenuSheet(
         DefaultSwitch("左利き用にペン色・ズーム・片手バー・ページ送り・パネルを左右反転", uiState.settings.leftHandedMode, defaults.leftHandedMode, onToggleLeftHandedMode)
         DefaultSwitch("ダークUIでも白紙キャンバスを維持", uiState.settings.keepPaperWhiteInDarkMode, defaults.keepPaperWhiteInDarkMode, onToggleKeepPaperWhiteInDarkMode)
         DefaultSwitch("ページ番号を表示", uiState.settings.showPageNumberHud, defaults.showPageNumberHud, onToggleShowPageNumberHud)
-        if (!uiState.settings.simpleToolbar) DefaultSwitch("ズームとロックのボタンを表示", uiState.settings.showQuickHud, defaults.showQuickHud, onToggleShowQuickHud)
+        if (uiState.settings.showsOption("setting.35")) DefaultSwitch("ズームとロックのボタンを表示", uiState.settings.showQuickHud, defaults.showQuickHud, onToggleShowQuickHud)
         DefaultSwitch("画面端「前へ/次へ」ページ送りボタンを表示", uiState.settings.showPersistentPageNavButtons, defaults.showPersistentPageNavButtons, onTogglePersistentPageNavButtons)
 
       } else if (sectionId == "menu.009") {
+        Text("夜間の表示",Modifier.anchor("時間帯 減光 明るさ 夜間"))
+        EveningOptions(uiState.settings,onWritingOptions)
         SettingLevel("こすって消す感度（線を往復して塗りつぶす）", uiState.settings.scribbleEraseSensitivity, 0.1f..1f, defaults.scribbleEraseSensitivity, onSetScribbleSensitivity)
         SettingLevel("目に優しい温色フィルタの強さ", uiState.settings.eyeCareStrength, 0.05f..0.55f, defaults.eyeCareStrength, onSetEyeCareStrength)
         DefaultSwitch("温色フィルタを適用", uiState.settings.eyeCareFilterEnabled, defaults.eyeCareFilterEnabled) {

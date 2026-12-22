@@ -54,6 +54,7 @@ internal data class Commit(val id: String, val parent: String, val other: String
 // new index). The second parent records a merged branch, never another byte range.
 internal class FolderVault(private val tree: SyncTree, private val cache: File,
   private val writer: String, private val guard: () -> Unit = {}) {
+  val merges=mutableListOf<String>()
   private val commits = mutableMapOf<String,Commit>()
   private fun chain(tip: String): List<Commit> {
     val result = mutableListOf<Commit>()
@@ -190,6 +191,14 @@ internal class FolderVault(private val tree: SyncTree, private val cache: File,
       val head = branch.revision().head
       val current = primary.revision()
       val base = commonEnd?.let { primary.revision(it) }
+      val left=current.head.books
+      val right=head.books
+      val changed=left.keys.intersect(right.keys).count { id ->
+        val a=left.getValue(id)
+        val b=right.getValue(id)
+        a.size!=b.size || a.any { (path,block)-> b[path]?.hash!=block.hash }
+      }
+      merges+="左右の片方だけにあるノート ${left.size+right.size-2*left.keys.intersect(right.keys).size}冊・内容差 $changed 冊"
       val books = head.books.map { (id,files) -> branch.document(id,files).meta }
       val shelf = LocalShelf(0,secondary,books,head.folders,head.deleted)
       val plan = VaultPlanner(primary,shelf,current,base,guard,branch = branch to head).plan()
@@ -200,7 +209,7 @@ internal class FolderVault(private val tree: SyncTree, private val cache: File,
     }
 
   suspend fun sync(repo: FileNotebookRepository, known: VaultAnchor?, tag: String?,
-    seed: File? = null, unchanged: Boolean = false): Exchange {
+    seed: File? = null, unchanged: Boolean = false, acknowledge:Boolean=false): Exchange {
     guard()
     val tips = heads()
     if (tag != null && tag !in commits) {
@@ -262,7 +271,18 @@ internal class FolderVault(private val tree: SyncTree, private val cache: File,
         }
         if (tag != null && tag !in commits) vaultCheck(vault.revision().head.library == known?.library,WAIT_TREE)
         val base = known?.takeIf { vault.size() > 0 && vault.revision().head.library == it.library }
-        engine.sync(base,create = vault.size() == 0L)
+        val saved=engine.sync(base,create=vault.size()==0L)
+        if(!acknowledge) saved else {
+          // Only acknowledge after applyVault has committed the received notebook files.
+          val revision=vault.revision()
+          val ack=FileMail.acknowledge(revision.head,writer)
+          if(ack==null) saved else {
+            val result=vault.append(revision,ack.copy(previous=revision.end,time=System.currentTimeMillis()),emptyMap())
+            tip=publish(work,revision.end,tip)
+            sent+=result.end-revision.end
+            saved.copy(anchor=result.anchor())
+          }
+        }
       }
       if (!appendLocal) work.installAt(cache)
       installed = true

@@ -202,7 +202,7 @@ object EmailToNoteManager {
     runCatching {
       if (email.pdfAttachments.isNotEmpty()) {
         val (pdfName, pdfBytes) = email.pdfAttachments.first()
-        val tmpPdf = File(context.cacheDir, "mail_${System.currentTimeMillis()}_$pdfName").apply {
+        val tmpPdf = File.createTempFile("mail_",".pdf",context.cacheDir).apply {
           writeBytes(pdfBytes)
         }
         try {
@@ -211,14 +211,14 @@ object EmailToNoteManager {
             title = email.subject.ifBlank { pdfName.substringBeforeLast('.') },
             folderId = folderId,
           )
-          if (imported != null) return@runCatching imported.id
+          return@runCatching imported?.id ?: error("PDFを取り込めません。本文のみで再試行できます")
         } finally {
           tmpPdf.delete()
         }
       }
 
       val inboxTitle = "受信トレイ（メール転送）"
-      val meta = repository.listNotebooks().firstOrNull { it.title == inboxTitle }
+      val meta = repository.listNotebooks().firstOrNull { it.title == inboxTitle && !it.isLocked && it.folderId == folderId }
         ?: repository.createNotebook(
           title = inboxTitle,
           mode = NotebookMode.PAGED,
@@ -309,6 +309,7 @@ object EmailToNoteManager {
 
         sendCmd("A2", "SELECT INBOX")
         val searchResp = sendCmd("A3", "SEARCH UNSEEN")
+        var budget=16*1024*1024
         val ids = searchResp
           .firstOrNull { it.startsWith("* SEARCH") }
           ?.removePrefix("* SEARCH")
@@ -327,6 +328,8 @@ object EmailToNoteManager {
             val line = reader.readLine() ?: break
             if (line.startsWith("$tag ")) break
             if (!line.startsWith("* $msgSeq FETCH")) {
+              budget-=line.length+1
+              require(budget>=0) { "受信データが大きすぎます。メールを個別に読み込んでください" }
               rawBuf.appendLine(line)
             }
           }
