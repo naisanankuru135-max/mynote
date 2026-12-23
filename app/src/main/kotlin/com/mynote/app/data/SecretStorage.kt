@@ -57,6 +57,7 @@ internal class SecretStorage(
 
   private fun encryptOrFallback(plaintext: String): String {
     if (!hasAndroidKeyStore()) {
+      check(System.getProperty("java.vm.name") != "Dalvik") { "端末の鍵が利用できません" }
       val encoded = Base64.getEncoder().encodeToString(plaintext.toByteArray(Charsets.UTF_8))
       return "$PREFIX_JVM_FALLBACK:$encoded"
     }

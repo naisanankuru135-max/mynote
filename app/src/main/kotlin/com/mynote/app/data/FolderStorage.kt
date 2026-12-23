@@ -94,7 +94,7 @@ internal class FolderStorage(
     vaultCheck(cut.time > 0 && cut.id == id && cut.data in files && commitName.matches(cut.root.marker) &&
       cut.originals.none { it == name || it == marker || it == cut.data } &&
       cut.originals.all(::maintenanceName) && id !in cut.retired,WAIT)
-    return cut.copy(retired=RetiredIds.verified(cut.retired))
+    return cut.copy(retired=RetiredIds.verified(cut.retired,directory))
   }
 
   private fun expandCuts(all: MutableSet<String>) {

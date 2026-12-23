@@ -52,10 +52,13 @@ class Editing66Test {
 
   @Test fun guestPermissionsAreScopedAndRevocable() {
     val book = "test66"
-    fun permits(token: String, method: String, id: String = book) =
-      LocalHttpMirrorServer.isAuthorized(LocalHttpMirrorServer.HttpRequestParsed(method,
+    com.mynote.app.data.MirrorAccess.reset(book)
+    fun permits(token: String, method: String, id: String = book):Boolean {
+      val ticket=com.mynote.app.data.MirrorAccess.issue("peer",token,"") ?: return false
+      return LocalHttpMirrorServer.isAuthorized(LocalHttpMirrorServer.HttpRequestParsed(method,
         if (method == "GET") "/api/page.png" else "/api/collab/ops",
-        mapOf("notebookId" to id, "shareToken" to token)))
+        mapOf("notebookId" to id),mapOf("cookie" to "mn76=$ticket"),"peer"))
+    }
     val read = CollabRoomHub.createShareLink(book)
     assertTrue(permits(read.token, "GET"))
     assertFalse(permits(read.token, "POST"))

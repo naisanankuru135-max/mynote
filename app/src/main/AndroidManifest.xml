@@ -101,16 +101,13 @@
 
         <activity
             android:name=".ui.overlay.ScreenOffMemoActivity"
-            android:exported="true"
+            android:exported="false"
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
             android:theme="@style/Theme.MyNote">
-            <intent-filter>
-                <action android:name="com.mynote.app.ACTION_SCREEN_OFF_MEMO" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
+
         </activity>
 
         <service

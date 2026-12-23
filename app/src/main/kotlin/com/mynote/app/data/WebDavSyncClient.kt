@@ -39,31 +39,44 @@ object WebDavSyncClient {
 
   internal fun parsePropfindHrefs(xml: String): List<WebDavEntry> {
     if (xml.isBlank()) return emptyList()
-    val hrefRegex = Regex("<(?:[a-zA-Z0-9]+:)?href>([^<]+)</(?:[a-zA-Z0-9]+:)?href>", RegexOption.IGNORE_CASE)
-    return hrefRegex.findAll(xml)
-      .map { m ->
-        val raw = m.groupValues[1].trim()
-        val isDir = raw.endsWith("/")
-        val trimmed = raw.trimEnd('/')
-        val name = trimmed.substringAfterLast('/', trimmed)
-        WebDavEntry(href = raw, name = name, isCollection = isDir)
+    require(xml.length<=2_000_000 && !xml.contains("<!DOCTYPE",true))
+    val entries=mutableListOf<WebDavEntry>()
+    val parser=javax.xml.parsers.SAXParserFactory.newInstance().apply { isNamespaceAware=false }.newSAXParser()
+    parser.parse(org.xml.sax.InputSource(xml.reader()),object:org.xml.sax.helpers.DefaultHandler(){
+      private var href:StringBuilder?=null
+      override fun startElement(uri:String?,local:String?,q:String?,attributes:org.xml.sax.Attributes?) {
+        if(q?.substringAfterLast(':').equals("href",true)) href=StringBuilder()
       }
-      .filter { it.name.isNotBlank() }
-      .distinctBy { it.href }
-      .toList()
+      override fun characters(chars:CharArray,start:Int,length:Int){ href?.append(chars,start,length) }
+      override fun endElement(uri:String?,local:String?,q:String?) {
+        if(!q?.substringAfterLast(':').equals("href",true)) return
+        val raw=href?.toString()?.trim() ?: return
+        href=null
+        val segment=raw.trimEnd('/').substringAfterLast('/')
+        val name=java.net.URLDecoder.decode(segment.replace("+","%2B"),"UTF-8")
+        if(name.isNotBlank()) entries.add(WebDavEntry(raw,name,raw.endsWith('/')))
+      }
+    })
+    return entries.distinctBy { it.href }
   }
+
+  internal fun validEndpoint(base:String)=runCatching {
+    val uri=java.net.URI(base)
+    uri.scheme.equals("https",true) && !uri.host.isNullOrEmpty() && uri.userInfo==null && uri.fragment==null && uri.query==null
+  }.getOrDefault(false)
 
   suspend fun testConnection(
     config: WebDavConfig,
     password: String,
   ): Result<List<WebDavEntry>> = withContext(Dispatchers.IO) {
     val base = normalizeBaseUrl(config.baseUrl)
-    if (!base.startsWith("http://") && !base.startsWith("https://")) {
-      return@withContext Result.failure(IllegalArgumentException("WebDAV URL は http(s):// から開始してください"))
+    if (!validEndpoint(base)) {
+      return@withContext Result.failure(IllegalArgumentException("WebDAV URL は https:// から開始してください"))
     }
     var conn: HttpURLConnection? = null
     try {
       conn = (URL("$base/").openConnection() as HttpURLConnection).apply {
+        instanceFollowRedirects=false
         requestMethod = "PROPFIND"
         connectTimeout = 15_000
         readTimeout = 20_000
@@ -81,7 +94,7 @@ object WebDavSyncClient {
         Result.failure(IOException("WebDAV 接続エラー HTTP $code: ${err.take(200)}"))
       }
     } catch (e: Exception) {
-      Result.failure(e)
+      Result.failure(if(e is javax.net.ssl.SSLException) IOException("サーバー証明書と接続先のホスト名を確認してください",e) else e)
     } finally {
       conn?.disconnect()
     }
@@ -93,10 +106,11 @@ object WebDavSyncClient {
     password: String,
   ): Result<Unit> = withContext(Dispatchers.IO) {
     val cleanBase = normalizeBaseUrl(baseUrl)
-    if (cleanBase.isBlank()) return@withContext Result.failure(IllegalStateException("URL未設定"))
+    if (!validEndpoint(cleanBase)) return@withContext Result.failure(IllegalStateException("HTTPSのURLを指定してください"))
     var conn: HttpURLConnection? = null
     try {
       conn = (URL("$cleanBase/").openConnection() as HttpURLConnection).apply {
+        instanceFollowRedirects=false
         requestMethod = "MKCOL"
         connectTimeout = 15_000
         readTimeout = 15_000
@@ -112,7 +126,7 @@ object WebDavSyncClient {
         Result.failure(IOException("MKCOL failed HTTP $code"))
       }
     } catch (e: Exception) {
-      Result.failure(e)
+      Result.failure(if(e is javax.net.ssl.SSLException) IOException("サーバー証明書と接続先のホスト名を確認してください",e) else e)
     } finally {
       conn?.disconnect()
     }
@@ -126,7 +140,7 @@ object WebDavSyncClient {
     mimeType: String = "application/zip",
   ): Result<String> = withContext(Dispatchers.IO) {
     val base = normalizeBaseUrl(config.baseUrl)
-    if (!base.startsWith("http://") && !base.startsWith("https://")) {
+    if (!validEndpoint(base)) {
       return@withContext Result.failure(IllegalArgumentException("WebDAV URL が無効です"))
     }
     ensureDirectoryExists(base, config.username, password)
@@ -134,6 +148,7 @@ object WebDavSyncClient {
     var conn: HttpURLConnection? = null
     try {
       conn = (URL(remoteUrl).openConnection() as HttpURLConnection).apply {
+        instanceFollowRedirects=false
         requestMethod = "PUT"
         connectTimeout = 20_000
         readTimeout = 120_000
@@ -153,7 +168,7 @@ object WebDavSyncClient {
         Result.failure(IOException("WebDAV PUT failed HTTP $code: ${err.take(200)}"))
       }
     } catch (e: Exception) {
-      Result.failure(e)
+      Result.failure(if(e is javax.net.ssl.SSLException) IOException("サーバー証明書と接続先のホスト名を確認してください",e) else e)
     } finally {
       conn?.disconnect()
     }

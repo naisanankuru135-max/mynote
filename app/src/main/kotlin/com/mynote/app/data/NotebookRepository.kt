@@ -177,6 +177,7 @@ interface NotebookRepository {
 
   suspend fun loadNotebookDocument(notebookId: String): NotebookDocument?
   suspend fun saveNotebookDocument(document: NotebookDocument)
+  suspend fun saveEditorSnapshot(base:NotebookDocument?,edit:NotebookDocument) = saveNotebookDocument(edit)
   suspend fun copyPageAssets(notebookId: String, sourcePage: PageMeta, targetPage: PageMeta)
   suspend fun buildCombinedStudyNotebook(
     title: String,
@@ -329,7 +330,11 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   override suspend fun salvage(id: String): NotebookMeta? = withContext(Dispatchers.IO) {
     val (meta,index) = ioMutex.withLock {
       require(id in blocked.value && safeVaultName(id))
-      val doc = readDocumentLocked(id) ?: return@withContext null
+      val doc = runCatching {
+        readJson<NotebookDocument>(File(rootDir,"unsaved").within("$id.json")).checkedDocument(id)
+      }.getOrNull() ?: readDocumentLocked(id) ?: runCatching {
+        readJson<NotebookDocument>(File(rootDir,"metadata-history").within("$id.json")).checkedDocument(id)
+      }.getOrNull() ?: return@withContext null
       val newId = UUID.randomUUID().toString()
       val dest = File(notebooksDir,newId)
       val copy = doc.meta.copy(id = newId,title = "救出・" + doc.meta.title,
@@ -938,6 +943,10 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     }
   }
 
+  private fun discardLocalHistory(id:String) {
+    listOf("metadata-history","unsaved").forEach { File(rootDir,it).within(component(id)+".json").delete() }
+  }
+
   override suspend fun deletePermanently(notebookId: String) {
     val now = System.currentTimeMillis()
     val updatedList = withContext(Dispatchers.IO) {
@@ -945,7 +954,8 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         ensureRoot()
         inkTail.flush()
         val current = readIndexLocked().filterNot { it.id == notebookId }
-        File(notebooksDir, notebookId).deleteRecursively()
+        getNotebookDir(notebookId).deleteRecursively()
+        discardLocalHistory(notebookId)
         appContext?.let { PdfEditPreviewCache.deleteNotebookCache(it, notebookId) }
         writeIndexLocked(current)
         upsertNotebookTombstoneLocked(notebookId, now)
@@ -964,7 +974,8 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         inkTail.flush()
         val trashedItems = current.filter { it.deletedAtMs != null }
         trashedItems.forEach { trashed ->
-          File(notebooksDir, trashed.id).deleteRecursively()
+          getNotebookDir(trashed.id).deleteRecursively()
+          discardLocalHistory(trashed.id)
           appContext?.let { PdfEditPreviewCache.deleteNotebookCache(it, trashed.id) }
         }
         val tomb = readTombstonesLocked()
@@ -1032,6 +1043,8 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     val updated = withContext(Dispatchers.IO) {
       ioMutex.withLock {
         val doc = checkNotNull(readDocumentLocked(id))
+        writable(id)
+        check(doc.meta.canPreview(readFoldersStrictLocked().associateBy { it.id })) { "ロック中のノートは変更できません" }
         val index = readIndexLocked()
         check(index.any { it.id == id && it.deletedAtMs == null })
         val last = checkNotNull(doc.pages.lastOrNull())
@@ -1052,21 +1065,30 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     publishIndex(updated)
   }
 
-  private var previousSnapshot = java.lang.ref.WeakReference<NotebookDocument>(null)
   private fun markContentEdit(id: String) {
     val clock = File(File(notebooksDir,id),"edit-clock.tmp")
     if (!clock.exists()) clock.createNewFile()
     clock.setLastModified(System.currentTimeMillis())
   }
 
-  override suspend fun saveNotebookDocument(document: NotebookDocument) {
+  override suspend fun saveNotebookDocument(document: NotebookDocument) = saveEditorSnapshot(null,document)
+
+  override suspend fun saveEditorSnapshot(base:NotebookDocument?,edit:NotebookDocument) {
     val updatedList = withContext(Dispatchers.IO) {
       ioMutex.withLock {
         ensureRoot()
         val current = readIndexLocked()
-        val id = document.meta.id
-        val prior = previousSnapshot.get()?.takeIf { it.meta.id == id && it.meta == current.find { m -> m.id == id } }
-          ?: readDocumentLocked(id)
+        val id = component(edit.meta.id)
+        val prior=readDocumentLocked(id)
+        writable(id)
+        val document=if(base==null) edit else try {
+          mergeEditor(base,prior ?: throw SaveConflict(),edit)
+        } catch(e:SaveConflict) {
+          val rescue=File(rootDir,"unsaved").within(id+".json")
+          atomicWrite(rescue,json.encodeToString(edit))
+          damaged(id,"metadata")
+          throw e
+        }
         val next = document.copy(meta = document.meta.copy(pageIds = document.pages.map { it.id }))
         val edited = if (prior != null && prior.editContent() == next.editContent())
           maxOf(prior.meta.updatedAtMs, File(File(notebooksDir,id),"edit-clock.tmp").lastModified())
@@ -1076,7 +1098,6 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         inkTail.flush()
         writable(updatedDoc.meta.id)
         writeDocumentLocked(updatedDoc)
-        previousSnapshot = java.lang.ref.WeakReference(updatedDoc)
         val replaced = if (current.any { it.id == updatedMeta.id }) {
           current.map { if (it.id == updatedMeta.id) updatedMeta else it }
         } else {
@@ -1252,6 +1273,37 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       writable(notebookId)
       val file = objectsFile(notebookId, pageId)
       writeObjectsLocked(notebookId,file,objects)
+    }
+  }
+
+  internal suspend fun appendShared(id:String,op:CollabOp)=withContext(Dispatchers.IO) {
+    ioMutex.withLock {
+      val doc=readDocumentLocked(id) ?: return@withLock false
+      writable(id)
+      if(!doc.meta.canPreview(readFoldersStrictLocked().associateBy {it.id})) return@withLock false
+      val page=doc.pages.getOrNull(op.pageIndex) ?: return@withLock false
+      if(op.pageId!=null && op.pageId!=page.id) return@withLock false
+      op.checkedFor(page)
+      if(op.kind==CollabOpKind.ADD_STROKE_POINTS) {
+        val layer=page.layers.firstOrNull { it.isVisible && !it.isLocked } ?: return@withLock false
+        val file=layerFile(id,page.id,layer.id)
+        recoverPageWrite<SerializedLayerStrokes>(file)
+        val old=if(file.isFile) readJson<SerializedLayerStrokes>(file).strokes else emptyList()
+        val strokes=old.map { requireNotNull(StrokeSerialization.deserialize(it)) }
+        if(strokes.none {it.groupId=="shared-"+op.id}) {
+          file.parentFile?.mkdirs()
+          layerDelta.save(file, strokes+op.ink(), StrokeSerialization::serialize) { write -> atomicStream(file,true,write) }
+          markContentEdit(id)
+          vaultDirty()
+        }
+      } else {
+        val file=objectsFile(id,page.id)
+        recoverPageWrite<PageObjects>(file)
+        val current=if(file.isFile) readJson<PageObjects>(file) else PageObjects()
+        val next=current.withOp(op)
+        if(current!=next) writeObjectsLocked(id,file,next)
+      }
+      true
     }
   }
 
@@ -2201,6 +2253,10 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
           }
         }
 
+        for(entry in remoteEntries.values) validateIncoming(entry.sourceDir,entry.doc)
+        manifest?.deletedNotebooks?.forEach { component(it.id) }
+        manifest?.deletedFolders?.forEach { component(it.id) }
+        manifest?.folders?.forEach { component(it.id) }
         val remoteFolders = manifest?.folders.orEmpty()
         val remoteDeletedNb = manifest?.deletedNotebooks.orEmpty()
         val remoteDeletedFolders = manifest?.deletedFolders.orEmpty()
@@ -2419,6 +2475,12 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         val manifestFile = File(tempDir, "bundle_manifest.json")
         if (manifestFile.exists()) {
           val manifest = json.decodeFromString<BundleManifest>(manifestFile.readText())
+          val incomingBooks=File(tempDir,"notebooks").listFiles().orEmpty().filter { it.isDirectory }
+          for(dir in incomingBooks) {
+            val file=File(dir,"meta.json")
+            require(file.isFile) { "ノートの情報が不足しています" }
+            validateIncoming(dir,readJson<NotebookDocument>(file))
+          }
           val (updatedFolders, updatedIndex, importedList) = ioMutex.withLock {
             ensureRoot()
             val nextFolders = readFoldersLocked().toMutableList()
@@ -2433,12 +2495,12 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
                 folderIdMap[incoming.id] = created.id
               }
             }
-            writeFoldersLocked(nextFolders)
-
-            val nextIndex = readIndexLocked().toMutableList()
+            val oldFolders=readFoldersLocked()
+            val oldIndex=readIndexLocked()
+            val nextIndex = oldIndex.toMutableList()
             val imported = mutableListOf<NotebookMeta>()
-            val notebooksRoot = File(tempDir, "notebooks")
-            notebooksRoot.listFiles()?.filter { it.isDirectory }?.forEach { nbDir ->
+            try {
+            incomingBooks.forEach { nbDir ->
               importExtractedNotebookLocked(
                 sourceDir = nbDir,
                 resolveFolderId = { fid -> fid?.let { folderIdMap[it] } },
@@ -2447,7 +2509,14 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
                 imported.add(meta)
               }
             }
+            writeFoldersLocked(nextFolders)
             writeIndexLocked(nextIndex)
+            } catch(error:Exception) {
+              writeFoldersLocked(oldFolders)
+              writeIndexLocked(oldIndex)
+              imported.forEach { getNotebookDir(it.id).deleteRecursively() }
+              throw error
+            }
             Triple(nextFolders, nextIndex, imported.toList())
           }
           tempDir.deleteRecursively()
@@ -2528,6 +2597,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     val metaFile = File(sourceDir, "meta.json")
     if (!metaFile.exists()) return null
     val doc = json.decodeFromString<NotebookDocument>(metaFile.readText())
+    validateIncoming(sourceDir,doc)
     val newId = UUID.randomUUID().toString()
     val importedMeta = doc.meta.copy(
       id = newId,
@@ -2537,10 +2607,11 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     )
     val importedDoc = doc.copy(meta = importedMeta)
     val finalDir = File(notebooksDir, newId)
-    if (!sourceDir.renameTo(finalDir)) {
-      sourceDir.copyRecursively(finalDir, overwrite = true)
-    }
-    writeDocumentLocked(importedDoc)
+    require(!finalDir.exists())
+    try {
+      if(!sourceDir.renameTo(finalDir)) check(sourceDir.copyRecursively(finalDir))
+      atomicWrite(File(finalDir,"meta.json"),json.encodeToString(importedDoc))
+    } catch(e:Exception) { finalDir.deleteRecursively();throw e }
     return importedMeta
   }
 
@@ -2571,6 +2642,8 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   }
 
   private fun replaceSyncedDirectory(target: File, source: File) {
+    component(target.name)
+    validateIncoming(source,readJson<NotebookDocument>(File(source,"meta.json")))
     val staged = File(rootDir, "incoming-${UUID.randomUUID()}")
     val pending = File(rootDir, "sync-rollback").apply { mkdirs() }
     val previous = File(pending, target.name)
@@ -2694,8 +2767,20 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
 
   private val settingsMirror get() = File(rootDir, "settings.recovery.json")
 
+  private val mediaSecrets by lazy { SecretStorage(File(rootDir,"media-keys.bin"),"mynote_media_v76") }
+  private fun AppSettings.keys76()=listOf(mediaSearchGiphyKey,mediaSearchUnsplashKey,mediaSearchPixabayKey,mediaSearchPexelsKey)
+  private fun AppSettings.withKeys76(keys:List<String>)=copy(mediaSearchGiphyKey=keys[0],mediaSearchUnsplashKey=keys[1],
+    mediaSearchPixabayKey=keys[2],mediaSearchPexelsKey=keys[3])
+
   private fun writeSettingsLocked(sanitized: AppSettings) {
-    val raw = json.encodeToString(sanitized.copy(geminiApiKey = ""))
+    val keys=sanitized.keys76()
+    val payload=if(keys.all { it.isEmpty() }) "" else json.encodeToString(keys)
+    if(mediaSecrets.loadApiKey()!=payload) {
+      mediaSecrets.saveApiKey(payload)
+      check(mediaSecrets.loadApiKey()==payload) { "検索キーを保存できませんでした" }
+    }
+    val raw = json.encodeToString(sanitized.withKeys76(List(4){""}).copy(geminiApiKey = ""))
+    runCatching { atomicWrite(File(rootDir,"appearance.json"),json.encodeToString(sanitized.themePreset)) }
     // Never fall back to obsolete lock settings after a successful change.
     if (settingsMirror.exists() && !settingsMirror.delete()) throw IOException("設定の更新に失敗しました")
     atomicWrite(settingsFile, raw)
@@ -2725,7 +2810,8 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       }
     }
     val parsed = if (!settingsFile.exists() && !settingsMirror.exists()) {
-      AppSettings()
+      runCatching { AppSettings(themePreset=json.decodeFromString<AppThemePreset>(File(rootDir,"appearance.json").readText())) }
+        .getOrDefault(AppSettings())
     } else {
       try {
         json.decodeFromString<AppSettings>(settingsFile.readText())
@@ -2741,7 +2827,11 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     }
     // Migrate legacy plaintext keys from settings.json into encrypted storage automatically
     val storedKey = secretStorage.loadApiKey()
-    var rewriteSettings = dropLegacyFields
+    val legacy=parsed.keys76().any { it.isNotEmpty() }
+    val media=if(legacy) parsed.keys76() else runCatching {
+      json.decodeFromString<List<String>>(mediaSecrets.loadApiKey()).also { require(it.size==4) }
+    }.getOrDefault(parsed.keys76())
+    var rewriteSettings = dropLegacyFields || legacy
     val effectiveKey = if (storedKey.isNotEmpty()) {
       storedKey
     } else if (parsed.geminiApiKey.isNotBlank()) {
@@ -2752,7 +2842,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       ""
     }
     val normalized = normalizeSettings(
-      parsed.copy(
+      parsed.withKeys76(media).copy(
         geminiApiKey = effectiveKey,
       ),
     )
@@ -2784,23 +2874,41 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
 
   private fun readDocumentLocked(notebookId: String): NotebookDocument? {
     inkTail.flush()
-    val file = File(File(notebooksDir, notebookId), "meta.json")
-    if (!file.exists()) return null
-    return try {
-      readJson<NotebookDocument>(file)
-    } catch (_: Exception) {
-      null
+    val file=notebooksDir.within(notebookId,"meta.json")
+    try {
+      recoverPageWrite<NotebookDocument>(file)
+      if(!file.exists()) {
+        if(file.parentFile?.isDirectory==true || readIndexStrictLocked().any { it.id==notebookId && it.deletedAtMs==null })
+          damaged(notebookId,"metadata")
+        return null
+      }
+      return readJson<NotebookDocument>(file).checkedDocument(notebookId)
+    } catch(e:Exception) {
+      damaged(notebookId,"metadata")
+      return null
     }
   }
 
   private fun writeDocumentLocked(doc: NotebookDocument) {
-    val dir = File(notebooksDir, doc.meta.id)
-    if (!dir.exists()) dir.mkdirs()
-    atomicWrite(File(dir, "meta.json"), json.encodeToString(doc))
+    doc.checkedDocument()
+    val dir=getNotebookDir(doc.meta.id)
+    val file=File(dir,"meta.json")
+    if(file.isFile && doc.meta.id !in blocked.value) {
+      val previous=File(rootDir,"metadata-history").within(doc.meta.id+".json")
+      previous.parentFile?.mkdirs()
+      // Keep a link to the previous inode. Atomic rename never edits it in place.
+      val next=File(previous.parentFile,previous.name+".next")
+      runCatching {
+        next.delete()
+        java.nio.file.Files.createLink(next.toPath(),file.toPath())
+        replaceFile(next,previous)
+      }.onFailure { runCatching { atomicWrite(previous,file.readText()) } }
+    }
+    atomicWrite(file,json.encodeToString(doc),true)
   }
 
   private fun layerFile(notebookId: String, pageId: String, layerId: String): File =
-    File(File(File(File(notebooksDir, notebookId), "pages"), pageId), "layers/$layerId.json")
+    notebooksDir.within(notebookId,"pages",pageId,"layers",component(layerId)+".json")
 
   private fun pdfTextIndexFile(notebookId: String): File =
     File(File(notebooksDir, notebookId), "pdf_text_index.json")
@@ -2820,7 +2928,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   }
 
   private fun objectsFile(notebookId: String, pageId: String): File =
-    File(File(File(File(notebooksDir, notebookId), "pages"), pageId), "objects.json")
+    notebooksDir.within(notebookId,"pages",pageId,"objects.json")
 
   // A .ready file is published only after the complete write and fsync.
   // Never promote an incomplete .tmp file over a previously saved page.
@@ -3030,7 +3138,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     createdMeta.first
   }
 
-  override fun getNotebookDir(notebookId: String): File = File(notebooksDir, notebookId)
+  override fun getNotebookDir(notebookId: String): File = notebooksDir.within(notebookId)
 
   override suspend fun listNotebooks(): List<NotebookMeta> = withContext(Dispatchers.IO) {
     ioMutex.withLock {
@@ -3157,7 +3265,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
       ) ?: return Result.failure(IllegalStateException("ノート作成に失敗しました"))
       val doc = loadNotebookDocument(meta.id)
       if (doc != null) {
-        saveNotebookDocument(
+        saveEditorSnapshot(doc,
           doc.copy(
             bookmarks = doc.bookmarks + ExcerptBookmark(
               label = "🌐 ${article.title.take(30)}",
@@ -3189,7 +3297,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
     )
     val doc = loadNotebookDocument(meta.id)
     if (doc != null) {
-      saveNotebookDocument(doc.copy(documentBlocks = blocks))
+      saveEditorSnapshot(doc,doc.copy(documentBlocks = blocks))
     }
     return meta
   }

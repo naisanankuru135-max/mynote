@@ -10,8 +10,8 @@ internal fun indexNotice(bytes:Long):String = when {
 
 // Keep the wire format unchanged. Each generation keeps a compact table with
 // fixed-width records. Only materialize an ID when its record is requested.
-internal class RetiredIds private constructor(private val data:ByteArray):AbstractList<String>() {
-  override val size get()=data.size/16
+internal class RetiredIds private constructor(private val data:java.nio.ByteBuffer):AbstractList<String>() {
+  override val size get()=data.capacity()/16
   override fun get(index:Int):String {
     if(index !in indices) throw IndexOutOfBoundsException()
     return buildString(32) {
@@ -25,7 +25,7 @@ internal class RetiredIds private constructor(private val data:ByteArray):Abstra
   override fun contains(element:String)=binarySearch(element)>=0
   companion object {
     private const val HEX="0123456789abcdef"
-    fun verified(ids:List<String>):RetiredIds {
+    fun verified(ids:List<String>,cache:java.io.File?=null):RetiredIds {
       val list=ids.sorted()
       val packed=ByteArray(list.size*16)
       for(i in list.indices) {
@@ -34,7 +34,22 @@ internal class RetiredIds private constructor(private val data:ByteArray):Abstra
           "旧世代の照合情報に不整合があります。元ファイルを保護しました")
         for(j in 0 until 16) packed[i*16+j]=(HEX.indexOf(id[j*2])*16+HEX.indexOf(id[j*2+1])).toByte()
       }
-      return RetiredIds(packed)
+      // After validation, keep large generations in demand-paged, read-only
+      // storage. Never rely on a cache file from a previous process.
+      if(cache!=null && java.io.File.separatorChar=='/' && packed.size>=256*1024) {
+        try {
+          cache.mkdirs()
+          val file=java.io.File.createTempFile("retired-",".idx",cache)
+          try {
+            file.writeBytes(packed)
+            file.inputStream().use { input ->
+              val map=input.channel.map(java.nio.channels.FileChannel.MapMode.READ_ONLY,0,packed.size.toLong())
+              if(file.delete()) return RetiredIds(map)
+            }
+          } finally { file.delete() }
+        } catch(_:java.io.IOException) { /* Low space: retain the verified table in memory. */ }
+      }
+      return RetiredIds(java.nio.ByteBuffer.wrap(packed))
     }
   }
 }

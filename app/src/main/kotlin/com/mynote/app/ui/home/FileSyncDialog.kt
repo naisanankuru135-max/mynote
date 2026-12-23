@@ -76,6 +76,7 @@ internal fun FileSyncDialog(repository:com.mynote.app.data.NotebookRepository,ba
             Text("履歴索引　"+size(info.ledgerBytes)+" / 16 MiB")
             Text("再構成の一時領域目安　"+size(info.estimate)+"　端末の空き　"+size(info.available))
             Text("同期先　ファイル ${info.count} 件　使用量 " + size(info.bytes) + if (info.unknown) " 以上" else "")
+            Text("保存先の空き容量と実際の通信量は保存先アプリで確認してください。圧縮や再送で表示量と異なる場合があります。",style=MaterialTheme.typography.bodySmall)
             info.detail?.let { detail ->
               Text("現在のノート　" + size(detail.notes))
               Text("PDF・画像・音声など　" + size(detail.attachments))
@@ -86,6 +87,16 @@ internal fun FileSyncDialog(repository:com.mynote.app.data.NotebookRepository,ba
             if (info.waitingBytes > 0) Text("確認・保留中の元データ　" + size(info.waitingBytes))
             Text("統合済み ${info.groups} 組　整理待ち ${info.pending} 組")
           }
+          if(!state.automatic) {
+            OutlinedButton({SingleFileSync.reviewBranches(context)},enabled=!state.busy) {Text("統合前の候補を確認")}
+            var limit by remember(state.candidates) { mutableIntStateOf(10) }
+            state.candidates.take(limit).forEach { item ->
+              TextButton({SingleFileSync.reviewBranches(context,item)},enabled=!state.busy) {
+                Text("候補${item.branch}　${item.label}　${item.pages}ページ　"+date(item.time)+" を別冊に復元")
+              }
+            }
+            if(state.candidates.size>limit) TextButton({limit+=10}) {Text("次の10冊")}
+          } else Text("統合前の候補を手動で確認する場合は自動同期をオフにしてください。",style=MaterialTheme.typography.bodySmall)
           Text("機種変更・紛失時は別の場所にコピーを作り、新しい端末で復元を確認してください。元の同期先は自動で解除しません。")
           OutlinedButton({exportCopy.launch("MyNote-Recovery.mynote")},enabled=!state.busy){Text("履歴付きコピーを作成して照合")}
           Text("最終整理　" + if (state.organizedAt > 0) date(state.organizedAt) else "未実施")

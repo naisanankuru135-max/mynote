@@ -16,6 +16,43 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class VaultProviderTest {
+  @Test fun legacySearchKeysMoveOutOfSettings()=runBlocking {
+    val context=ApplicationProvider.getApplicationContext<Context>()
+    val root=File(context.cacheDir,UUID.randomUUID().toString()).apply {mkdirs()}
+    val key=UUID.randomUUID().toString()
+    try {
+      File(root,"settings.json").writeText("""{"mediaSearchGiphyKey":"$key"}""")
+      repeat(2) { assertEquals(key,FileNotebookRepository(root).loadSettings().mediaSearchGiphyKey) }
+      assertTrue(File(root,"media-keys.bin").isFile)
+      assertTrue(root.walkTopDown().filter {it.isFile}.none {it.readText().contains(key)})
+    } finally { root.deleteRecursively() }
+  }
+
+  @Test fun mirrorHandshakeOnLoopback() {
+    val loopback=java.net.InetAddress.getLoopbackAddress()
+    MirrorTls.factory().createServerSocket(0,1,loopback).use { server ->
+      server.soTimeout=10000
+      val store=java.security.KeyStore.getInstance("AndroidKeyStore").apply {load(null)}
+      val trust=java.security.KeyStore.getInstance("BKS").apply {
+        load(null)
+        setCertificateEntry("mirror",store.getCertificate("mynote_mirror_tls_v76"))
+      }
+      val tm=javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm())
+      tm.init(trust)
+      val ctx=javax.net.ssl.SSLContext.getInstance("TLS").apply {init(null,tm.trustManagers,null)}
+      val result=java.util.concurrent.FutureTask<Int> {
+        server.accept().use { socket -> socket.soTimeout=10000; socket.getInputStream().read() }
+      }
+      Thread(result).start()
+      ctx.socketFactory.createSocket(loopback,server.localPort).use {
+        it.soTimeout=10000
+        it.getOutputStream().write(42)
+        assertEquals(42,result.get(12,java.util.concurrent.TimeUnit.SECONDS).toInt())
+      }
+      assertEquals(64,MirrorTls.fingerprint.replace(" ","").length)
+    }
+  }
+
   @Test fun memoDraftSurvivesReopeningAndExplicitDiscard() {
     val context=ApplicationProvider.getApplicationContext<Context>()
     val key="test-"+UUID.randomUUID()

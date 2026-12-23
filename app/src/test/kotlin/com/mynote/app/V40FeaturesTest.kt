@@ -131,14 +131,14 @@ class V40FeaturesTest {
     assertEquals("3", parsed.queryParams["page"])
 
     val header = LocalHttpMirrorServer.buildHttpHeader(200, "OK", "application/json", 12)
-    assertTrue(header.contains("HTTP/1.1 200 OK") && header.contains("Content-Length: 12") && header.contains("X-MyNote-Token"))
+    assertTrue(header.contains("HTTP/1.1 200 OK") && header.contains("Content-Length: 12") && !header.contains("Access-Control-Allow-Origin") && header.contains("no-store"))
 
     val token = LocalHttpMirrorServer.sessionToken
-    assertEquals(6, token.length)
+    assertEquals(64, token.length)
     assertFalse(LocalHttpMirrorServer.isAuthorized(LocalHttpMirrorServer.parseRequestLine("GET / HTTP/1.1")))
     assertFalse(LocalHttpMirrorServer.isAuthorized(LocalHttpMirrorServer.parseRequestLine("GET /api/notebooks HTTP/1.1")))
-    assertTrue(LocalHttpMirrorServer.isAuthorized(LocalHttpMirrorServer.parseRequestLine("GET /?token=$token HTTP/1.1")))
-    assertTrue(LocalHttpMirrorServer.isAuthorized(LocalHttpMirrorServer.parseRequestLine("GET /share/demoToken HTTP/1.1")))
+    assertFalse(LocalHttpMirrorServer.isAuthorized(LocalHttpMirrorServer.parseRequestLine("GET /?token=$token HTTP/1.1")))
+    assertFalse(LocalHttpMirrorServer.isAuthorized(LocalHttpMirrorServer.parseRequestLine("GET /share/demoToken HTTP/1.1")))
     assertTrue(
       LocalHttpMirrorServer.isAuthorized(
         LocalHttpMirrorServer.parseRequestLine("GET /api/notebooks HTTP/1.1").copy(headers = mapOf("x-mynote-token" to token)),

@@ -97,6 +97,8 @@ import com.mynote.app.data.NormalizedPoint
 import com.mynote.app.data.NotebookSnapshotMeta
 import com.mynote.app.data.OfficeAndEpubConverter
 import com.mynote.app.data.PdfExportOptions
+import com.mynote.app.data.ink
+import com.mynote.app.data.withOp
 import com.mynote.app.data.NotebookDocument
 import com.mynote.app.data.NotebookMeta
 import com.mynote.app.data.NotebookMode
@@ -460,12 +462,29 @@ class EditorViewModel(
   @Volatile private var pendingStudyStrokes: Int = 0
   private var suppressMicroStrokeUntilMs: Long = 0L
   private val persistenceQueue = EditorWriteQueue()
+  @Volatile private var submitted:NotebookDocument?=null
+  private suspend fun commitEditor(doc:NotebookDocument) {
+    val base=submitted
+    try {
+      repository.saveEditorSnapshot(base,doc)
+    } catch(e:java.io.IOException) {
+      if(e is com.mynote.app.data.SaveConflict) throw e
+      kotlinx.coroutines.delay(250)
+      repository.saveEditorSnapshot(base,doc)
+    }
+    submitted=doc
+  }
   private val idleWork = maintenanceQueue(repository, application)
   private var copiedLassoBounds: Rect? = null
   private var copiedLassoStrokes: List<TimedStroke> = emptyList()
   private var copiedLassoObjects: PageObjects = PageObjects()
 
   init {
+    viewModelScope.launch {
+      com.mynote.app.data.LocalHttpMirrorServer.running.collect { active ->
+        if(!active) _uiState.update { it.copy(isMirrorServerRunning=false,mirrorServerUrl="",activeShareLink=null) }
+      }
+    }
     if (repository is com.mynote.app.data.FileNotebookRepository) com.mynote.app.data.SingleFileSync.enterEditor()
     startPersistenceWorker()
     loadNotebook()
@@ -519,7 +538,7 @@ class EditorViewModel(
           }
         } catch (e: Exception) {
           android.util.Log.w("EditorViewModel", "Persistence task failed", e)
-          _uiState.update { it.copy(statusMessage = "保存できませんでした。空き容量を確認し、ノートを閉じずに再度編集してください") }
+          _uiState.update { it.copy(savingEdits=false,statusMessage = if(e is com.mynote.app.data.SaveConflict) e.message else "保存できませんでした。空き容量を確認し、ノートを閉じずに再度編集してください") }
         }
       }
     }
@@ -574,6 +593,8 @@ class EditorViewModel(
   private fun loadNotebook() {
     launchPageRead {
       val doc = repository.loadNotebookDocument(notebookId)
+      submitted=doc
+      if(com.mynote.app.data.LocalHttpMirrorServer.isRunning) enableMirror()
       sharedPens = repository.loadPenBox().ifEmpty { defaultPenBox() }
       val penBox = doc?.meta?.localPenBox?.takeIf { it.isNotEmpty() } ?: sharedPens
       val penCases = repository.loadPenCases()
@@ -5204,7 +5225,7 @@ class EditorViewModel(
               durationMs = finished.durationMs,
               bookmarks = finished.bookmarks, pauses=finished.pauses, peaks=finished.peaks,
             )
-            repository.saveNotebookDocument(
+            repository.saveEditorSnapshot(targetDoc,
               targetDoc.copy(audioClips = targetDoc.audioClips + clip),
             )
           }
@@ -6021,12 +6042,23 @@ class EditorViewModel(
       return
     }
     movieState.value=movieState.value.copy(phase=MoviePhase.SAVING)
-    viewModelScope.launch {
+    encoding=viewModelScope.launch {
       try {
         withContext(Dispatchers.IO) {
           file.inputStream().use { input ->
             val resolver=getApplication<Application>().contentResolver
-            checkNotNull(resolver.openOutputStream(uri)).use { check(input.copyTo(it)==file.length()) }
+            checkNotNull(resolver.openOutputStream(uri)).use { output ->
+              val buffer=ByteArray(64*1024)
+              var total=0L
+              while(true) {
+                ensureActive()
+                val count=input.read(buffer)
+                if(count<0) break
+                output.write(buffer,0,count)
+                total+=count
+              }
+              check(total==file.length())
+            }
           }
         }
         forgetMovie()
@@ -6202,7 +6234,7 @@ class EditorViewModel(
       val strokesDelta = pendingStudyStrokes
       pendingStudyStrokes = 0
       persistenceQueue.trySend {
-        repository.saveNotebookDocument(docSnapshot)
+        commitEditor(docSnapshot)
         _uiState.update { if (editVersion == version) it.copy(savingEdits = false) else it }
         idleWork.trySend(strokesDelta)
       }
@@ -6223,7 +6255,7 @@ class EditorViewModel(
         repository.flushPageObjects(notebookId, curPage.id, curObjects)
       }
       if (docSnap != null) {
-        repository.saveNotebookDocument(docSnap)
+        commitEditor(docSnap)
       }
       _uiState.update { if (editVersion == version) it.copy(savingEdits = false) else it }
       idleWork.trySend(strokesDelta)
@@ -6250,7 +6282,7 @@ class EditorViewModel(
     val docSnapshot = snapshotCurrentDocument() ?: return
     val version = editVersion
     persistenceQueue.trySend {
-      repository.saveNotebookDocument(docSnapshot)
+      commitEditor(docSnapshot)
       _uiState.update { if (editVersion == version) it.copy(savingEdits = false) else it }
       idleWork.trySend(0)
     }
@@ -6997,7 +7029,7 @@ class EditorViewModel(
     resetPageHistory(newPage, layerId, emptyStrokes, presetObjects)
     persistenceQueue.trySend {
       repository.savePageObjects(notebookId, newPage.id, presetObjects)
-      snapshotCurrentDocument()?.let { repository.saveNotebookDocument(it) }
+      snapshotCurrentDocument()?.let { commitEditor(it) }
     }
   }
 
@@ -8060,7 +8092,7 @@ class EditorViewModel(
     viewModelScope.launch {
       val bmp = PdfHelper.renderRegionToBitmap(repository, notebookId, meta, page, bounds)
       val uri = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "clip_png").apply { mkdirs() }
+        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
         val outFile = File(dir, "snip_${System.currentTimeMillis()}.png")
         outFile.outputStream().use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 96, out) }
         bmp.recycle()
@@ -9139,6 +9171,7 @@ class EditorViewModel(
         .onSuccess {
           val doc = repository.loadNotebookDocument(notebookId)
           if (doc != null) {
+            submitted=doc
             val safeIdx = _uiState.value.currentPageIndex.coerceIn(0, (doc.pages.size - 1).coerceAtLeast(0))
             _uiState.update { it.copy(meta = doc.meta, pages = doc.pages, deletedPages = doc.deletedPages,
               bookmarks = doc.bookmarks, currentPageIndex = safeIdx, documentBlocks = doc.documentBlocks,
@@ -9981,72 +10014,67 @@ class EditorViewModel(
     updateAndPersistObjects(page.id, st.pageObjects.copy(comments = next))
   }
 
+  private suspend fun enableMirror():Boolean {
+    val server=com.mynote.app.data.LocalHttpMirrorServer
+    val url=withContext(Dispatchers.IO) { server.start(repository,only=notebookId) }
+    if(url.isBlank()) { reportStatus("共有を開始できません。Wi-Fiと端末の鍵を確認してください"); return false }
+    server.setIncomingCollabOpListener { target,op ->
+      if(target==notebookId) applyIncomingCollabOp(op)
+      else (repository as? com.mynote.app.data.FileNotebookRepository)?.appendShared(target,op)==true
+    }
+    _uiState.update {it.copy(isMirrorServerRunning=true,mirrorServerUrl=url,statusMessage="HTTPS共有を開始しました")}
+    return true
+  }
   fun toggleMirrorServer() {
-    if (com.mynote.app.data.LocalHttpMirrorServer.isRunning) {
+    if(com.mynote.app.data.LocalHttpMirrorServer.isRunning) {
       com.mynote.app.data.LocalHttpMirrorServer.stop()
-      com.mynote.app.data.LocalHttpMirrorServer.setIncomingCollabOpListener(null)
-      _uiState.update { it.copy(isMirrorServerRunning = false, mirrorServerUrl = "", statusMessage = "ローカルHTTPミラーを停止しました") }
-    } else {
-      val url = com.mynote.app.data.LocalHttpMirrorServer.start(repository)
-      com.mynote.app.data.LocalHttpMirrorServer.setIncomingCollabOpListener { targetNbId, op ->
-        if (targetNbId == notebookId) {
-          applyIncomingCollabOp(op)
-        }
-      }
-      _uiState.update { it.copy(isMirrorServerRunning = true, mirrorServerUrl = url, statusMessage = "HTTPミラー起動: $url") }
-    }
+      _uiState.update {it.copy(isMirrorServerRunning=false,mirrorServerUrl="",activeShareLink=null,statusMessage="共有を停止しました")}
+    } else viewModelScope.launch { enableMirror() }
   }
-
-  fun createCollabShareLink(password: String, allowGuestEdit: Boolean) {
-    if (!com.mynote.app.data.LocalHttpMirrorServer.isRunning) {
-      toggleMirrorServer()
-    }
-    val cfg = com.mynote.app.data.CollabRoomHub.createShareLink(notebookId, password, allowGuestEdit)
-    _uiState.update { it.copy(activeShareLink = cfg, statusMessage = "共有ホワイトボードリンクを発行しました") }
+  fun revokeCollabShareLink() {
+    com.mynote.app.data.CollabRoomHub.revoke(notebookId)
+    _uiState.update { it.copy(activeShareLink=null,statusMessage="このノートの共有リンクを無効にしました") }
   }
-
-  private fun applyIncomingCollabOp(op: com.mynote.app.data.CollabOp) {
+  fun createCollabShareLink(password:String,allowGuestEdit:Boolean,commentOnly:Boolean) {
     viewModelScope.launch {
-      val jsonParser = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
-      when (op.kind) {
-        com.mynote.app.data.CollabOpKind.ADD_COMMENT -> {
-          val p = runCatching { jsonParser.decodeFromString(com.mynote.app.data.CollabCommentPayload.serializer(), op.payloadJson) }.getOrNull() ?: return@launch
-          val page = _uiState.value.pages.getOrNull(op.pageIndex) ?: _uiState.value.currentPage ?: return@launch
-          val thread = com.mynote.app.data.PageCommentThread(x = p.x, y = p.y, author = op.author, body = p.text)
-          val objs = if (page.id == _uiState.value.currentPage?.id) _uiState.value.pageObjects else repository.loadPageObjects(notebookId, page.id)
-          val nextObjs = objs.copy(comments = objs.comments + thread)
-          if (page.id == _uiState.value.currentPage?.id) {
-            updateAndPersistObjects(page.id, nextObjs)
-          } else {
-            repository.savePageObjects(notebookId, page.id, nextObjs)
-          }
-        }
-        com.mynote.app.data.CollabOpKind.ADD_STROKE_POINTS -> {
-          val p = runCatching { jsonParser.decodeFromString(com.mynote.app.data.CollabStrokePayload.serializer(), op.payloadJson) }.getOrNull() ?: return@launch
-          if (p.points.size < 2) return@launch
-          val brush = androidx.ink.brush.Brush.createWithColorLong(StockBrushes.pressurePen(), p.colorHex, p.sizeDp.coerceIn(0.5f, 24f), 0.1f)
-          val batch = androidx.ink.strokes.MutableStrokeInputBatch()
-          p.points.forEachIndexed { idx, pt ->
-            batch.add(androidx.ink.brush.InputToolType.STYLUS, pt.x, pt.y, idx * 12L)
-          }
-          val ts = TimedStroke(Stroke(brush = brush, inputs = batch), timestampMs = op.timestampMs)
-          val page = _uiState.value.pages.getOrNull(op.pageIndex) ?: _uiState.value.currentPage ?: return@launch
-          val layerId = page.layers.firstOrNull()?.id ?: _uiState.value.activeLayerId
-          if (page.id == _uiState.value.currentPage?.id) {
-            val nextList = _uiState.value.layerStrokes[layerId].orEmpty() + ts
-            _uiState.update { cur ->
-              val nextMap = cur.layerStrokes + (layerId to nextList)
-              cur.copy(layerStrokes = nextMap, stripLayerStrokes = cur.stripLayerStrokes + (page.id to nextMap), strokeRenderGeneration = cur.strokeRenderGeneration + 1L)
-            }
-            persistLayer(page.id, layerId, nextList)
-          } else {
-            val nextList = repository.loadLayerStrokes(notebookId, page.id, layerId) + ts
-            repository.saveLayerStrokes(notebookId, page.id, layerId, nextList)
-          }
-        }
-        else -> Unit
+      if(!enableMirror()) return@launch
+      val cfg=withContext(Dispatchers.Default) {
+        com.mynote.app.data.CollabRoomHub.createShareLink(notebookId,password,allowGuestEdit,commentOnly)
       }
+      _uiState.update { it.copy(activeShareLink=cfg,statusMessage="共有リンクを発行しました") }
     }
+  }
+
+  private suspend fun applyIncomingCollabOp(op:com.mynote.app.data.CollabOp):Boolean=withContext(Dispatchers.Main.immediate) {
+    val state=_uiState.value
+    val page=state.pages.getOrNull(op.pageIndex) ?: return@withContext false
+    if(op.pageId!=null && op.pageId!=page.id) return@withContext false
+    if(!viewModelScope.isActive) return@withContext false
+    val saved=kotlinx.coroutines.CompletableDeferred<Boolean>()
+    val write:suspend ()->Boolean=if(page.id!=state.currentPage?.id) {
+      suspend { (repository as? com.mynote.app.data.FileNotebookRepository)?.appendShared(notebookId,op)==true }
+    } else if(op.kind==com.mynote.app.data.CollabOpKind.ADD_STROKE_POINTS) {
+      val layer=page.layers.firstOrNull {it.isVisible && !it.isLocked} ?: return@withContext false
+      val old=state.layerStrokes[layer.id].orEmpty()
+      val next=if(old.any {it.groupId=="shared-"+op.id}) old else old+op.ink()
+      val layers=state.layerStrokes+(layer.id to next)
+      _uiState.update { it.copy(layerStrokes=layers,stripLayerStrokes=it.stripLayerStrokes+(page.id to layers),
+        strokeRenderGeneration=it.strokeRenderGeneration+1) }
+      suspend { repository.saveLayerStrokes(notebookId,page.id,layer.id,next); true }
+    } else {
+      val objects=state.pageObjects.withOp(op)
+      _uiState.update { it.copy(pageObjects=objects,stripPageObjects=it.stripPageObjects+(page.id to objects)) }
+      suspend { repository.savePageObjects(notebookId,page.id,objects); true }
+    }
+    if(persistenceQueue.trySend {
+        try { saved.complete(write()) } catch(e:Exception){ saved.complete(false); throw e }
+      }.isFailure) return@withContext false
+    val ok=saved.await()
+    if(ok) {
+      if(page.id!=state.currentPage?.id) _uiState.update {it.copy(stripPageObjects=it.stripPageObjects-page.id,stripLayerStrokes=it.stripLayerStrokes-page.id)}
+      scheduleDeferredMetaFlush()
+    }
+    ok
   }
 
   fun toggleEinkMode(enabled: Boolean) {
@@ -10061,6 +10089,7 @@ class EditorViewModel(
   }
 
   override fun onCleared() {
+    if(_uiState.value.isMirrorServerRunning) com.mynote.app.data.LocalHttpMirrorServer.stop()
     stagedMovie?.delete()
     deferredMetaFlushJob?.cancel()
     val docSnap = snapshotCurrentDocument()
@@ -10074,7 +10103,7 @@ class EditorViewModel(
         repository.flushPageObjects(notebookId, curPage.id, curObjects)
       }
       if (docSnap != null) {
-        repository.saveNotebookDocument(docSnap)
+        commitEditor(docSnap)
       }
       _uiState.update { if (editVersion == version) it.copy(savingEdits = false) else it }
       if (strokesDelta > 0) {

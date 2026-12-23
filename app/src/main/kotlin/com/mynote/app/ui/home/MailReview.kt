@@ -53,7 +53,14 @@ internal fun RecoveryMenu(repo:NotebookRepository,backup:()->Unit,busy:Boolean) 
   var copying by remember { mutableStateOf(false) }
   TextButton({expanded=!expanded}) { Text("復元・公開範囲 "+if(expanded)"閉じる" else "を見る") }
   if(!expanded) return
-  Text("出力・バックアップ・同期はロックを引き継がない場合があります。Web共有やミラーでは表示中の内容、通知やウィジェットでは見出しに注意してください。検索・最近の一覧に出したくないノートは施錠してください。端末のロックも併用してください。")
+  val sharing by LocalHttpMirrorServer.running.collectAsState()
+  val clients by MirrorAccess.clients.collectAsState()
+  if(sharing) {
+    Text("Web共有中　接続中の端末 ${clients.values.count {it.approved}} 台")
+    Text("施錠中のノートとフォルダはWeb共有の対象外です。")
+    OutlinedButton({ LocalHttpMirrorServer.stop() }) { Text("すべてのWeb共有を停止") }
+  } else Text("Web共有は停止中です")
+  Text("アプリ内のロックは出力ファイルを暗号化しません。同期とバックアップには非公開の保存先を使ってください。通知・ウィジェットに見出しが出る場合があります。端末のロックも併用してください。")
   OutlinedButton(backup,enabled=!busy&&!copying){Text("バックアップを読み込む")}
   Text("同期の版は下の履歴から、端末内の版はここから別冊に復元できます。施錠中のノートは解除後に各ノートの履歴から開いてください。")
   if(message.isNotBlank()) Text(message)

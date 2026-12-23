@@ -110,9 +110,9 @@ object WearVoiceSyncManager {
           durationMs = payload.durationMs,
           transcript = finalTranscript,
         )
-        repository.saveDocument(doc.copy(audioClips = doc.audioClips + clip))
+        repository.saveEditorSnapshot(doc,doc.copy(audioClips = doc.audioClips + clip))
       } else {
-        repository.saveDocument(doc.copy(meta = doc.meta.copy(updatedAtMs = System.currentTimeMillis())))
+        repository.saveEditorSnapshot(doc,doc.copy(meta = doc.meta.copy(updatedAtMs = System.currentTimeMillis())))
       }
       targetMeta.id
     } }

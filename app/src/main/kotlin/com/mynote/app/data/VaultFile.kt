@@ -167,7 +167,7 @@ internal class VaultFile(
     (doc.pages + doc.deletedPages).forEach { page ->
       vaultCheck(safeVaultName(page.id) && page.layers.all { safeVaultName(it.id) })
     }
-    return doc
+    return doc.checkedDocument(id)
   }
 
   // The private copy is also a read-only recovery source when the document provider is offline.

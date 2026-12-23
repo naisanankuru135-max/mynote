@@ -623,7 +623,9 @@ fun CollabAndMirrorDialog(
   comments: List<PageCommentThread>,
   onToggleEinkMode: (Boolean) -> Unit,
   onToggleServer: () -> Unit,
-  onCreateShareLink: (password: String, allowGuestEdit: Boolean) -> Unit,
+  onCreateShareLink: (String,Boolean,Boolean) -> Unit,
+  onRevokeShareLink: () -> Unit,
+  currentBookId:String,
   onAddComment: (text: String) -> Unit,
   onToggleResolveComment: (threadId: String) -> Unit,
   onDismiss: () -> Unit,
@@ -633,6 +635,7 @@ fun CollabAndMirrorDialog(
   var ownPc by remember { mutableStateOf(false) }
   var replaceLink by remember { mutableStateOf(false) }
   var sharePassword by remember { mutableStateOf("") }
+  var commentOnly by remember { mutableStateOf(false) }
   var allowGuestEdit by remember { mutableStateOf(false) }
   var newCommentText by remember { mutableStateOf("") }
 
@@ -654,7 +657,7 @@ fun CollabAndMirrorDialog(
         Text("信頼できる同じWi-Fiでのみ使用してください")
         if (ownPc) {
         PaperContrastSamples()
-        Text("全ノートへの接続用です。自分以外にURLを渡さないでください")
+        Text("自分のPCへの接続用です。自分以外にURLを渡さないでください")
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
           Text("E-Ink 高コントラスト＆アニメ停止", modifier = Modifier.weight(1f))
           Switch(checked = einkEnabled, onCheckedChange = onToggleEinkMode)
@@ -662,11 +665,10 @@ fun CollabAndMirrorDialog(
 
         HorizontalDivider()
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-          val pin = com.mynote.app.data.LocalHttpMirrorServer.sessionToken
           Column(modifier = Modifier.weight(1f)) {
-            Text("ローカル HTTP ミラー / Web コンパニオン", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            Text("ローカル HTTPS ミラー / Web コンパニオン", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             Text(
-              if (isServerRunning) "$serverUrl/?token=$pin\n認証 PIN: $pin"
+              if (isServerRunning) serverUrl
               else "停止中（同一Wi-FiのPC/Macブラウザから閲覧・共同筆記）",
               style = MaterialTheme.typography.bodySmall,
             )
@@ -676,10 +678,9 @@ fun CollabAndMirrorDialog(
           }
         }
         if (isServerRunning) {
-          val pin = com.mynote.app.data.LocalHttpMirrorServer.sessionToken
           Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedButton(onClick = { clipboard.setText(AnnotatedString("$serverUrl/?token=$pin")) }) { Text("ミラーURLコピー") }
-            OutlinedButton(onClick = { clipboard.setText(AnnotatedString("$serverUrl/companion?token=$pin")) }) { Text("PC連携URLコピー") }
+            OutlinedButton(onClick = { clipboard.setText(AnnotatedString("$serverUrl/")) }) { Text("ミラーURLコピー") }
+            OutlinedButton(onClick = { clipboard.setText(AnnotatedString("$serverUrl/companion")) }) { Text("PC連携URLコピー") }
           }
         }
 
@@ -698,18 +699,23 @@ fun CollabAndMirrorDialog(
           Checkbox(checked = allowGuestEdit, onCheckedChange = { allowGuestEdit = it })
           Text("ゲストによるライブ書き込み・コメントを許可", style = MaterialTheme.typography.bodySmall)
         }
-        Text(if (allowGuestEdit) "このノートを共有　ゲストは編集できます" else "このノートを共有　閲覧のみ")
+        if(!allowGuestEdit) Row(verticalAlignment=Alignment.CenterVertically){
+          Checkbox(commentOnly,{commentOnly=it})
+          Text("コメントのみ許可")
+        }
+        Text(if (allowGuestEdit) "このノートを共有　ゲストは編集できます" else if(commentOnly)"コメントのみ" else "このノートを共有　閲覧のみ")
         if (replaceLink) AlertDialog(onDismissRequest = { replaceLink = false },
           title = { Text("以前のリンクが使えなくなります") },
           text = { Text("再発行後は新しいリンクを渡してください。") },
-          confirmButton = { TextButton({ replaceLink = false; onCreateShareLink(sharePassword, allowGuestEdit) }) { Text("再発行") } },
+          confirmButton = { TextButton({ replaceLink = false; onCreateShareLink(sharePassword,allowGuestEdit,commentOnly && !allowGuestEdit) }) { Text("再発行") } },
           dismissButton = { TextButton({ replaceLink = false }) { Text("キャンセル") } })
-        OutlinedButton(onClick = { if (shareConfig != null) replaceLink = true else onCreateShareLink(sharePassword, allowGuestEdit) }, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = { if (shareConfig != null) replaceLink = true else onCreateShareLink(sharePassword,allowGuestEdit,commentOnly && !allowGuestEdit) }, modifier = Modifier.fillMaxWidth()) {
           Text(if (shareConfig == null) "共有リンクを発行（サーバー起動込）" else "旧リンクを無効にして再発行")
         }
         if (shareConfig != null && isServerRunning) {
-          Text(if (shareConfig.allowGuestEdit) "リンク共有中 · 編集可" else "リンク共有中 · 閲覧のみ")
-          val linkUrl = "$serverUrl/share/${shareConfig.token}"
+          Text(if (shareConfig.allowGuestEdit) "リンク共有中 · 編集可" else if(shareConfig.commentOnly)"リンク共有中 · コメントのみ" else "リンク共有中 · 閲覧のみ")
+          TextButton(onClick=onRevokeShareLink) { Text("この共有リンクを無効にする") }
+          val linkUrl = "$serverUrl/join#${shareConfig.token}"
           Button({ clipboard.setText(AnnotatedString(linkUrl)) }) { Text("現在の共有リンクをコピー") }
           Surface(
             color = MaterialTheme.colorScheme.secondaryContainer,
@@ -724,6 +730,7 @@ fun CollabAndMirrorDialog(
 
         HorizontalDivider()
         }
+        if(isServerRunning) com.mynote.app.ui.MirrorControls(currentBookId,ownPc)
         Text("ページ内コメントスレッド (${comments.size})", style = MaterialTheme.typography.labelLarge)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           OutlinedTextField(

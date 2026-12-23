@@ -49,6 +49,12 @@ class MainActivity : FragmentActivity() {
       synchronized(this) {
         if (crashHandlerInstalled) return
         crashHandlerInstalled = true
+        runCatching {
+          for (name in listOf("failure_summary.txt","last_crash.txt")) {
+            val file=File(appContext.filesDir,name)
+            if (file.exists() && (name=="last_crash.txt" || System.currentTimeMillis()-file.lastModified()>7*86400000L)) file.delete()
+          }
+        }
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
           runCatching {
@@ -61,9 +67,9 @@ class MainActivity : FragmentActivity() {
             val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS Z", Locale.US).format(Date())
             val report = buildString {
               appendLine("Timestamp: $timestamp")
-              appendLine("Thread: ${thread.name}")
+              appendLine("Android "+Build.VERSION.SDK_INT)
               appendLine()
-              append(throwable.stackTraceToString())
+              append(crashSummary(throwable))
             }
             File(appContext.filesDir, "last_crash.txt").writeText(report)
           }

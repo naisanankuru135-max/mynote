@@ -1,0 +1,24 @@
+name: R8 compatibility trial
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  shrink:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build a disposable sample with R8 and resource shrinking
+        run: bash gradlew :app:assembleRelease -PmynoteR8Trial=true -PmynoteLocalUpdate=true --max-workers=2
+      - name: Check startup classes in the sample
+        run: |
+          apk=app/build/outputs/apk/release/app-release.apk
+          du -h "$apk"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" dex code --class androidx.work.impl.WorkDatabase_Impl "$apk" > work-db.txt
+          grep -E '^\.method public .*<init>\(\)V' work-db.txt

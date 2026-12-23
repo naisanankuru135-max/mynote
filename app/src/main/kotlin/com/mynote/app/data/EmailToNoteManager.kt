@@ -265,7 +265,7 @@ object EmailToNoteManager {
         page.id,
         objs.copy(textBoxes = objs.textBoxes + box, images = objs.images + newImages),
       )
-      repository.saveDocument(doc.copy(meta = doc.meta.copy(updatedAtMs = System.currentTimeMillis())))
+      repository.saveEditorSnapshot(doc,doc.copy(meta = doc.meta.copy(updatedAtMs = System.currentTimeMillis())))
       meta.id
     }
   }

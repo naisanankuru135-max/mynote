@@ -13,8 +13,8 @@ on:
       previous:
         description: Base release to update
         type: choice
-        options: ['7.4.0', '7.3.0', '7.2.0', '7.1.0', '7.0.0', '6.9.6', '6.9.5', '6.9.4', '6.9.3', '6.9.2', '6.9.1', '6.9.0', '6.8.1', '6.8.0', '6.7.0', '6.6.0', '6.5.1', '6.5.0', '6.4.1', '6.3.0', '6.2.0', '6.1.0', '6.0.1', '6.0.0', '5.5.3', '5.5.0']
-        default: '6.3.0'
+        options: ['7.5.0', '7.4.0', '7.3.0', '7.2.0', '7.1.0', '7.0.0', '6.9.6', '6.9.5', '6.9.4', '6.9.3', '6.9.2', '6.9.1', '6.9.0', '6.8.1', '6.8.0', '6.7.0', '6.6.0', '6.5.1', '6.5.0', '6.4.1', '6.3.0', '6.2.0', '6.1.0', '6.0.1', '6.0.0', '5.5.3', '5.5.0']
+        default: '7.5.0'
       api:
         description: Android API level
         type: choice
@@ -40,10 +40,17 @@ jobs:
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" -p "MyNote-v$VERSION-release.apk" -O app.apk
           sha256sum app.apk
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          verify_identity() {
+            "$signer" verify --print-certs "$1" > cert.txt
+            grep -Fx 'Signer #1 certificate SHA-256 digest: de9a152b3d3935d02518d75f34324e1b33ba838e02391ea8736a882ac02b2335' cert.txt
+          }
+          verify_identity app.apk
           "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" dex code --class androidx.work.impl.WorkDatabase_Impl app.apk > work-db.txt
           grep -E '^\.method public .*<init>\(\)V' work-db.txt
           if [[ "${{ inputs.upgrade }}" == true ]]; then
             gh release download "v$PREVIOUS" --repo "$GITHUB_REPOSITORY" -p "MyNote-v$PREVIOUS-release.apk" -O previous.apk
+            verify_identity previous.apk
           fi
       - name: Prepare clean emulator
         run: |

@@ -760,7 +760,7 @@ private fun SingleEditorPane(
       text={ Text(if(retry)"保存先に空または途中のファイルが残る場合があります。作成済みの動画を別の場所に保存できます。" else movieOutput.name) },
       confirmButton={ if(retry) TextButton({viewModel.movieState.value=movieOutput.copy(phase=MoviePhase.READY)}){Text("保存先を選び直す")} },
       dismissButton={ if(retry) TextButton(viewModel::forgetMovie){Text("閉じる")}
-        else if(movieOutput.phase==MoviePhase.ENCODING) TextButton(viewModel::stopMovie){Text("中止")} })
+        else TextButton(viewModel::stopMovie){Text("中止")} })
   }
 
 
@@ -4745,6 +4745,7 @@ private fun SingleEditorPane(
       },
     )
     "collab_mirror" -> CollabAndMirrorDialog(
+      currentBookId=meta.id,
       isServerRunning = uiState.isMirrorServerRunning,
       serverUrl = uiState.mirrorServerUrl,
       einkEnabled = uiState.settings.einkModeEnabled,
@@ -4753,6 +4754,7 @@ private fun SingleEditorPane(
       onToggleEinkMode = viewModel::toggleEinkMode,
       onToggleServer = viewModel::toggleMirrorServer,
       onCreateShareLink = viewModel::createCollabShareLink,
+      onRevokeShareLink = viewModel::revokeCollabShareLink,
       onAddComment = { text -> viewModel.addPageComment(text) },
       onToggleResolveComment = viewModel::toggleResolveComment,
       onDismiss = {

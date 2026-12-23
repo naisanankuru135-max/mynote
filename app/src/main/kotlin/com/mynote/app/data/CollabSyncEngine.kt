@@ -58,6 +58,7 @@ data class CollabOp(
   val kind: CollabOpKind,
   val payloadJson: String,
   val timestampMs: Long = System.currentTimeMillis(),
+  val pageId: String? = null,
 )
 
 object CollabRoomHub {
@@ -106,15 +107,17 @@ object CollabRoomHub {
     notebookId: String,
     plainPassword: String? = null,
     allowGuestEdit: Boolean = false,
+    commentOnly:Boolean=false,
   ): SharedWebLinkConfig {
     val cleanPass = plainPassword?.trim()?.takeIf { it.isNotEmpty() }
     val cfg = SharedWebLinkConfig(
-      token = UUID.randomUUID().toString().replace("-", "").take(10),
-      passwordHashSha256 = cleanPass?.let { hashPasswordSha256(it) },
+      token = java.security.SecureRandom().let { rng->ByteArray(32).also(rng::nextBytes).vaultHex() },
+      passwordHashSha256 = cleanPass?.let { FileNotebookRepository.hashPin(it) },
       allowGuestEdit = allowGuestEdit,
+      commentOnly=commentOnly,
     )
     shareLinksByToken[cfg.token] = notebookId to cfg
-    shareTokensByNotebook.put(notebookId, cfg.token)?.let { shareLinksByToken.remove(it) }
+    shareTokensByNotebook.put(notebookId, cfg.token)?.let(::invalidate)
     return cfg
   }
 
@@ -122,15 +125,27 @@ object CollabRoomHub {
     shareTokensByNotebook[notebookId]?.let { shareLinksByToken[it]?.second }
 
   fun resolveShareToken(token: String): Pair<String, SharedWebLinkConfig>? =
-    shareLinksByToken[token]
+    shareLinksByToken[token]?.takeIf { System.currentTimeMillis()-it.second.createdAtMs in 0 until 1800000L }
 
   fun verifyShareAccess(token: String, plainPassword: String?): Boolean {
-    val cfg = shareLinksByToken[token]?.second ?: return false
+    val cfg = resolveShareToken(token)?.second ?: return false
     val expectedHash = cfg.passwordHashSha256 ?: return true
-    val actual = plainPassword?.trim()?.let { hashPasswordSha256(it) } ?: return false
-    return actual == expectedHash
+    return FileNotebookRepository.verifyPin(plainPassword?.trim() ?: return false,expectedHash)
   }
 
+  fun clear() {
+    shareLinksByToken.clear()
+    shareTokensByNotebook.clear()
+    opsByNotebook.clear()
+    seenIdsByNotebook.clear()
+  }
+  private fun invalidate(token:String) {
+    shareLinksByToken.remove(token)
+    MirrorAccess.clients.value.forEach { (ticket,client) ->
+      if(client.invitation==token) MirrorAccess.disconnect(ticket)
+    }
+  }
+  fun revoke(id:String) { shareTokensByNotebook.remove(id)?.let(::invalidate) }
   fun encodeOpsJson(ops: List<CollabOp>): String = json.encodeToString(ops)
   fun decodeOpJson(raw: String): CollabOp = json.decodeFromString(CollabOp.serializer(), raw)
   fun decodeOpsListJson(raw: String): List<CollabOp> = json.decodeFromString(raw)

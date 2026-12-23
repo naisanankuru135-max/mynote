@@ -33,12 +33,57 @@ internal fun inspectBundle(file:File):Map<String,Long> {
       require(crc.value==item.crc)
       if(item.name.matches(Regex("notebooks/[^/]+/meta[.]json"))) {
         val doc=zip.getInputStream(item).use { json.decodeFromStream<NotebookDocument>(it) }
-        require(doc.meta.id==item.name.split('/')[1] && doc.pages.isNotEmpty())
+        doc.checkedDocument(item.name.split('/')[1])
+        require(doc.pages.isNotEmpty())
         versions[doc.meta.id]=doc.meta.updatedAtMs
       }
     }
     versions
   }
+}
+
+// Compare page content without extracting or modifying the archive. Count
+// differences only, so a locked book's title or text cannot appear here.
+internal suspend fun compareBackupPages(zip:File,repo:NotebookRepository,books:List<NotebookMeta>):String {
+  var changed=0
+  var history=0
+  var compared=0
+  val buffer=ByteArray(65536)
+  suspend fun signatures(root:File):Map<String,Long> {
+    val folder=root.within("pages")
+    if(!folder.isDirectory) return emptyMap()
+    return folder.walkTopDown().onEnter {it.absoluteFile==it.canonicalFile}.filter {
+      it.isFile && it.name.endsWith(".json") && it.absoluteFile==it.canonicalFile
+    }.associate { file ->
+      currentCoroutineContext().ensureActive()
+      val crc=java.util.zip.CRC32()
+      file.inputStream().use { data ->
+        while(true) {
+          val n=data.read(buffer)
+          if(n<0) break
+          crc.update(buffer,0,n)
+        }
+      }
+      file.relativeTo(folder).invariantSeparatorsPath to crc.value
+    }
+  }
+  ZipFile(zip).use { source ->
+    val byBook=source.entries().asSequence().filter {
+      it.name.startsWith("notebooks/") && it.name.substringAfter("notebooks/").substringAfter('/').startsWith("pages/") &&
+        it.name.endsWith(".json")
+    }.groupBy {it.name.split('/')[1]}
+    for(book in books) {
+      if(source.getEntry("notebooks/"+book.id+"/meta.json")==null) continue
+      val directory=repo.getNotebookDir(book.id)
+      val pages=byBook[book.id].orEmpty().associate { it.name.substringAfter("/pages/") to it.crc }
+      if(signatures(directory)!=pages) changed++
+      val latest=SnapshotHistoryManager.listSnapshots(directory).firstOrNull() ?: continue
+      val saved=SnapshotHistoryManager.snapshotsDir(directory).within(latest.id)
+      if(signatures(saved)!=pages) history++
+      compared++
+    }
+  }
+  return "ZIPとページデータが異なるのは現在版で${changed}冊、最新の端末内履歴で${compared}冊中${history}冊です。用紙・添付・同期世代は別途ご確認ください。"
 }
 
 @Composable internal fun MigrationCheck(books:List<NotebookMeta>) {
@@ -52,19 +97,19 @@ internal fun inspectBundle(file:File):Map<String,Long> {
     if(uri!=null) scope.launch {
       busy=true
       try {
-        val versions=withContext(Dispatchers.IO) {
+        val (versions,difference)=withContext(Dispatchers.IO) {
           val temp=File.createTempFile("check",".zip",context.cacheDir)
           try {
             requireNotNull(context.contentResolver.openInputStream(uri)).use { source ->
               temp.outputStream().use { dest -> source.copyTo(dest) }
             }
-            inspectBundle(temp)
+            inspectBundle(temp) to compareBackupPages(temp,FileNotebookRepository.getInstance(context),books)
           } finally {temp.delete()}
         }
         last=System.currentTimeMillis()
         prefs.edit().putLong("time",last).apply()
         val missing=books.count { (versions[it.id] ?: Long.MIN_VALUE)<it.updatedAtMs }
-        message="ZIP内 ${versions.size}冊。未収録または更新が新しいノート $missing 冊。"
+        message="ZIP内 ${versions.size}冊。未収録または更新が新しいノート $missing 冊。$difference"
       } catch(e:Exception) {
         message="検証できませんでした。全冊ZIPと空き容量を確認してください。原本は変更していません。"
       } finally {busy=false}

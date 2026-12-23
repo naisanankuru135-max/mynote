@@ -833,9 +833,10 @@ data class PageCommentThread(
 
 @Serializable
 data class SharedWebLinkConfig(
-  val token: String = UUID.randomUUID().toString().take(10),
+  val token: String = UUID.randomUUID().toString(),
   val passwordHashSha256: String? = null,
   val allowGuestEdit: Boolean = true,
+  val commentOnly:Boolean=false,
   val createdAtMs: Long = System.currentTimeMillis(),
 )
 

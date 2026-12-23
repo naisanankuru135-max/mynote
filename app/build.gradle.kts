@@ -1,4 +1,5 @@
 import java.net.URI
+import java.security.MessageDigest
 
 plugins {
   alias(libs.plugins.android.application)
@@ -14,8 +15,8 @@ android {
     minSdk = 26
     targetSdk = 36
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    versionCode = 49
-    versionName = "7.5.0"
+    versionCode = 50
+    versionName = "7.6.0"
   }
 
   buildTypes {
@@ -32,8 +33,8 @@ android {
         signingConfig = signingConfigs.getByName("debug")
       }
       // Keep release code and resources intact for the startup compatibility build.
-      isMinifyEnabled = false
-      isShrinkResources = false
+      isMinifyEnabled = providers.gradleProperty("mynoteR8Trial").orNull == "true"
+      isShrinkResources = isMinifyEnabled
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }
@@ -44,7 +45,7 @@ android {
   buildFeatures {
     compose = true
     aidl = false
-    buildConfig = false
+    buildConfig = true
     shaders = false
   }
 
@@ -72,7 +73,22 @@ kotlin {
 val sherpaOnnxVersion = "2.0.4"
 val sherpaOnnxAarName = "sherpa-onnx-static-link-onnxruntime-$sherpaOnnxVersion.aar"
 val sherpaOnnxAarFile = file("libs/$sherpaOnnxAarName")
-if (!sherpaOnnxAarFile.exists() || sherpaOnnxAarFile.length() < 10_000_000L) {
+fun verifySherpa(file: File) {
+  val digest = MessageDigest.getInstance("SHA-256")
+  file.inputStream().use { stream ->
+    val block = ByteArray(65536)
+    while (true) {
+      val count = stream.read(block)
+      if (count < 0) break
+      digest.update(block, 0, count)
+    }
+  }
+  check(digest.digest().joinToString("") { "%02x".format(it) } ==
+    "0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087") {
+    "sherpa-onnx AAR checksum mismatch"
+  }
+}
+if (!sherpaOnnxAarFile.exists()) {
   sherpaOnnxAarFile.parentFile.mkdirs()
   val aarUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v$sherpaOnnxVersion/$sherpaOnnxAarName"
   val tmpAar = file("libs/$sherpaOnnxAarName.tmp")
@@ -80,11 +96,14 @@ if (!sherpaOnnxAarFile.exists() || sherpaOnnxAarFile.length() < 10_000_000L) {
   URI(aarUrl).toURL().openStream().use { input ->
     tmpAar.outputStream().use { output -> input.copyTo(output) }
   }
+  verifySherpa(tmpAar)
   if (!tmpAar.renameTo(sherpaOnnxAarFile)) {
     tmpAar.copyTo(sherpaOnnxAarFile, overwrite = true)
     tmpAar.delete()
   }
 }
+
+verifySherpa(sherpaOnnxAarFile)
 
 dependencies {
   implementation(files("libs/$sherpaOnnxAarName"))

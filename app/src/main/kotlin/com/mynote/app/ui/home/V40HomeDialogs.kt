@@ -175,13 +175,13 @@ fun EinkAndCompanionDialog(
         }
         } else {
         Text("Windows / Mac / Web コンパニオンサーバー", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-        Text("同一 Wi-Fi 上の PC・Mac ブラウザから全ノート閲覧・全文検索・ライブ追記・PDF取得ができます。", style = MaterialTheme.typography.bodySmall)
+        Text("同一 Wi-Fi 上の PC・Mac ブラウザから施錠していないノートの閲覧・検索・ライブ追記・PDF取得ができます。", style = MaterialTheme.typography.bodySmall)
         Button(onClick = onToggleCompanionServer, modifier = Modifier.fillMaxWidth()) {
           Text(if (isServerRunning) "コンパニオンサーバーを停止" else "コンパニオンサーバーを起動")
         }
         if (isServerRunning) {
-          val pin = com.mynote.app.data.LocalHttpMirrorServer.sessionToken
-          val companionUrl = "$serverUrl/companion?token=$pin"
+          com.mynote.app.ui.MirrorControls(null,true)
+          val companionUrl = "$serverUrl/companion"
           Surface(
             color = MaterialTheme.colorScheme.secondaryContainer,
             shape = RoundedCornerShape(8.dp),
@@ -189,7 +189,7 @@ fun EinkAndCompanionDialog(
               .fillMaxWidth()
               .clickable { clipboard.setText(AnnotatedString(companionUrl)) },
           ) {
-            Text("PC/Web URL (認証PIN: $pin / タップでコピー):\n$companionUrl", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
+            Text("PC/Web URL（タップでコピー）:\n$companionUrl", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
           }
         }
       }

@@ -422,6 +422,12 @@ class NotebookListViewModel(
   )
 
   init {
+    viewModelScope.launch {
+      com.mynote.app.data.LocalHttpMirrorServer.running.collect { active ->
+        remoteState.update { it.copy(isCompanionRunning=active,
+          companionUrl=if(active) com.mynote.app.data.LocalHttpMirrorServer.getMirrorUrl() else "") }
+      }
+    }
     reloadShelf()
   }
 
@@ -1374,7 +1380,7 @@ class NotebookListViewModel(
         val updatedPages = doc.pages.mapIndexed { idx, p ->
           if (idx == 0) p.copy(customSvgTemplate = preset.svgContent) else p
         }
-        repository.saveNotebookDocument(doc.copy(pages = updatedPages))
+        repository.saveEditorSnapshot(doc,doc.copy(pages = updatedPages))
       }
       onCreated(created.id)
     }
@@ -1944,9 +1950,12 @@ class NotebookListViewModel(
       remoteState.update { it.copy(isCompanionRunning = false, companionUrl = "") }
       reportStatus("PC / Web コンパニオンサーバーを停止しました")
     } else {
-      val url = com.mynote.app.data.LocalHttpMirrorServer.start(repository)
+      viewModelScope.launch {
+      val url = withContext(Dispatchers.IO) {com.mynote.app.data.LocalHttpMirrorServer.start(repository)}
+      if(url.isBlank()){reportStatus("Wi-Fi接続と端末の鍵をご確認ください");return@launch}
       remoteState.update { it.copy(isCompanionRunning = true, companionUrl = url) }
       reportStatus("PC / Web コンパニオン起動: $url/companion")
+      }
     }
   }
 

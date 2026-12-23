@@ -50,6 +50,9 @@ internal data class Commit(val id: String, val parent: String, val other: String
   fun verifier() = MessageDigest.getInstance("SHA-256").apply { update("$id/$parent/$other/".toByteArray()) }
 }
 
+internal data class BranchBook(val tip:String,val anchor:VaultAnchor,val book:String,val branch:Int,
+  val label:String,val time:Long,val pages:Int)
+
 // Each part contains only the bytes appended by VaultPlanner (new page files and the
 // new index). The second parent records a merged branch, never another byte range.
 internal class FolderVault(private val tree: SyncTree, private val cache: File,
@@ -106,6 +109,37 @@ internal class FolderVault(private val tree: SyncTree, private val cache: File,
   }
 
   fun checkDestination() { heads() }
+
+  // Inspect only verified heads. Do not publish a merge or acknowledge receipt.
+  suspend fun review(repo:FileNotebookRepository,choice:BranchBook?=null):List<BranchBook> {
+    val tips=heads()
+    if(choice!=null) vaultCheck(choice.tip in tips,"同期先が更新されました。候補を確認し直してください")
+    val result=mutableListOf<BranchBook>()
+    val visible=repo.listNotebooks().filter { it.folderId==null && !it.isLocked }.associateBy {it.id}
+    for((number,tip) in tips.withIndex()) {
+      if(choice!=null && tip!=choice.tip) continue
+      val side=temp()
+      try {
+        materialize(chain(tip),side,null)
+        RandomAccessFile(side,"r").use { handle ->
+          val vault=VaultFile(handle.channel,handle.channel,guard)
+          val rev=vault.revision()
+          if(choice!=null) {
+            vaultCheck(choice.anchor==rev.anchor(),"候補が変わりました。もう一度確認してください")
+            VaultEngine(repo,vault,guard).restore(rev,choice.book)
+          } else {
+            rev.head.books.entries.forEachIndexed { index,(id,files) ->
+              guard()
+              val doc=vault.document(id,files)
+              val title=visible[id]?.title?.takeIf { doc.meta.folderId==null && !doc.meta.isLocked }
+              result+=BranchBook(tip,rev.anchor(),id,number+1,title ?: "ノート ${index+1}",doc.meta.updatedAtMs,doc.pages.size)
+            }
+          }
+        }
+      } finally {side.delete()}
+    }
+    return result
+  }
 
   // Only closed history is eligible. Keep eight generations loose on every
   // recently merged branch. Never collect an unreferenced or unfinished upload.

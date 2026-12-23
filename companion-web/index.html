@@ -28,7 +28,7 @@
 <body>
   <header>
     <h1>MyNote Companion</h1>
-    <input id="serverUrl" type="url" placeholder="http://192.168.x.x:8765" style="min-width:220px" />
+    <input id="serverUrl" type="url" placeholder="https://192.168.x.x:8765" style="min-width:220px" />
     <button onclick="connectServer()">LAN接続</button>
     <input id="searchBox" type="search" placeholder="全ノート検索..." oninput="searchNotes()" />
     <span id="status" style="font-size:13px;color:#475569">待機中（同一Wi-FiのMyNote URLを入力、またはローカル.md/.jsonを読込）</span>
@@ -62,7 +62,15 @@
       base = document.getElementById('serverUrl').value.trim().replace(/\/+$/, '');
       if (!base) return;
       try {
+        const destination = new URL(base);
+        if (destination.protocol !== 'https:' || destination.username || destination.password) throw Error('端末のHTTPSアドレスを入力してください');
+        if (destination.origin !== location.origin) {
+          location.assign(destination.origin + '/companion');
+          return;
+        }
+        base = destination.origin;
         const res = await fetch(base + '/api/notebooks');
+        if (!res.ok) {location.assign('/companion'); return;}
         notebooks = await res.json();
         renderList(notebooks);
         document.getElementById('status').textContent = '接続完了 (' + notebooks.length + '冊)';
@@ -181,7 +189,7 @@
       };
       r.readAsText(f);
     }
-    if (base) connectServer();
+    if (base && location.pathname === '/companion') connectServer();
   </script>
 </body>
 </html>

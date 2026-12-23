@@ -332,6 +332,13 @@ fun AiWorkspaceSidePanel(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                   ) {
+                    TextButton(onClick={
+                      webViewRef?.let { view ->
+                        view.clearHistory()
+                        android.net.Uri.parse(targetUrl).host?.let { android.webkit.WebStorage.getInstance().deleteOrigin("https://"+it) }
+                        view.reload()
+                      }
+                    }){ Text("履歴消去") }
                     Text(targetUrl, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                     OutlinedButton(onClick = onCopyLassoForBrowserAi, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
                       Text("選択範囲コピー", style = MaterialTheme.typography.labelSmall)
@@ -340,6 +347,19 @@ fun AiWorkspaceSidePanel(
                       Icon(Icons.Filled.Refresh, contentDescription = "再読込", modifier = Modifier.size(16.dp))
                     }
                   }
+                }
+
+                val browserContext=androidx.compose.ui.platform.LocalContext.current
+                if(panelAddress(targetUrl)=="about:blank") {
+                  Text("HTTPSのURLを指定してください", color=MaterialTheme.colorScheme.error)
+                } else {
+                  TextButton(onClick={
+                    runCatching {
+                      browserContext.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(targetUrl)))
+                    }.onFailure {
+                      android.widget.Toast.makeText(browserContext,"ブラウザを開けませんでした",android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                  }) { Text("ログインが必要な場合はブラウザで続ける") }
                 }
 
                 val hideCssJs = remember(hermesHideSidebar, activeTab) {
@@ -385,7 +405,7 @@ fun AiWorkspaceSidePanel(
                       } else {
                         WebView(ctx).apply {
                           CookieManager.getInstance().setAcceptCookie(true)
-                          CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                          CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
                           settings.javaScriptEnabled = true
                           settings.domStorageEnabled = true
                           settings.allowFileAccess = false
@@ -395,25 +415,34 @@ fun AiWorkspaceSidePanel(
                           settings.builtInZoomControls = true
                           settings.displayZoomControls = false
                           settings.cacheMode = WebSettings.LOAD_DEFAULT
-                          settings.userAgentString = settings.userAgentString
-                            .replace("; wv", "")
-                            .replace("Version/4.0 ", "")
+                          settings.mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW
                           webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                               loadProgress = newProgress
                             }
                           }
                           webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                              val uri=request?.url ?: return true
+                              if(uri.scheme!="https" || uri.host.isNullOrBlank()) return true
+                              val external=uri.host.equals("accounts.google.com",true) ||
+                                uri.path.orEmpty().contains("/oauth",true) ||
+                                uri.host!=android.net.Uri.parse(view?.tag as? String ?: "").host
+                              if(external && request.isForMainFrame) {
+                                runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,uri)) }
+                                return true
+                              }
+                              return false
+                            }
                             override fun onPageFinished(view: WebView?, url: String?) {
                               super.onPageFinished(view, url)
-                              if (latestActiveTab == AiWorkspaceTab.HERMES) {
+                              if (latestActiveTab == AiWorkspaceTab.HERMES && url!=null && samePanelSite(view,url)) {
                                 view?.evaluateJavascript(latestHideCssJs, null)
                               }
                             }
                           }
                           tag = targetUrl
-                          loadUrl(targetUrl)
+                          loadUrl(panelAddress(targetUrl))
                           tabWebViews[activeTab] = this
                           webViewRef = this
                         }
@@ -423,9 +452,9 @@ fun AiWorkspaceSidePanel(
                       webViewRef = view
                       if (view.tag != targetUrl) {
                         view.tag = targetUrl
-                        view.loadUrl(targetUrl)
+                        view.loadUrl(panelAddress(targetUrl))
                       }
-                      if (activeTab == AiWorkspaceTab.HERMES) {
+                      if (activeTab == AiWorkspaceTab.HERMES && samePanelSite(view,view.url.orEmpty())) {
                         view.evaluateJavascript(hideCssJs, null)
                       }
                     },
@@ -464,4 +493,16 @@ fun AiWorkspaceSidePanel(
       }
     }
   }
+}
+
+private fun panelAddress(value:String):String {
+  val uri=android.net.Uri.parse(value)
+  return if(uri.scheme=="https" && !uri.host.isNullOrBlank() && uri.userInfo==null &&
+      !uri.host.equals("accounts.google.com",true)) value else "about:blank"
+}
+private fun samePanelSite(view:WebView?,value:String):Boolean {
+  val base=view?.tag as? String ?: return false
+  val host=android.net.Uri.parse(base).host ?: return false
+  return panelAddress(value)!="about:blank" && android.net.Uri.parse(value).host==host &&
+    android.net.Uri.parse(view.url.orEmpty()).host==host
 }

@@ -387,18 +387,7 @@ internal fun EditorDirectory(
     key == "録音を開始" && !microphone && !state.audioState.isRecording -> "タップしてマイクの使用を許可してから録音"
     else -> state.actionHint(key)
   }
-  fun unavailable(key: String) = when (key) {
-    "外部発表ミラー" -> mirror?.label != "発表ミラー終了" && !monitorReady
-    "元に戻す" -> !state.canUndo
-    "やり直し" -> !state.canRedo
-    "整列・均等配置" -> !alignable
-    "PDFページ抽出" -> state.currentPage?.pdfPageIndex == null
-    "タイムラプス", "筆順インク再生" -> !state.inkReplayActive && state.layerStrokes.values.all { it.isEmpty() }
-    "テープ一括開閉" -> state.pages.size==1 && state.pageObjects.tapes.isEmpty()
-    "ジャンプ元へ戻る" -> state.jumpBackStack.isEmpty()
-    "ジャンプ先へ進む" -> state.jumpForwardStack.isEmpty()
-    else -> false
-  }
+  fun unavailable(key:String) = state.pageActionUnavailable(storeFeature(key),monitorReady,mirror?.label=="発表ミラー終了") { alignable }
   val instant = setOf("左へ90°回転","90°回転","元に戻す","やり直し","録音を開始","テープ一括開閉","ジャンプ元へ戻る","ジャンプ先へ進む","筆順インク再生","集中モード","閲覧モード")
   fun verb(action: PanelAction) = when (featureKey(action.label)) {
     "録音を開始" -> if (state.audioState.isRecording) "録音を停止" else "録音を開始"
@@ -714,3 +703,17 @@ internal val optionHints=listOf(
   OptionHint("menu.008","setting.35","ズーム ロック HUD","上下2本をオフにすると表示されます"),
   OptionHint("menu.009","settings.dimming","夜間 明るさ 減光","時間帯で温色・減光をオンにしてください")
 )
+
+internal fun EditorUiState.pageActionUnavailable(id:String,monitorReady:Boolean,mirrorActive:Boolean,alignable:()->Boolean):Boolean =
+  when (readFeature(id)) {
+    "外部発表ミラー" -> !mirrorActive && !monitorReady
+    "元に戻す" -> !canUndo
+    "やり直し" -> !canRedo
+    "整列・均等配置" -> !alignable()
+    "PDFページ抽出" -> currentPage?.pdfPageIndex == null
+    "タイムラプス", "筆順インク再生" -> !inkReplayActive && layerStrokes.values.all { it.isEmpty() }
+    "テープ一括開閉" -> pages.size==1 && pageObjects.tapes.isEmpty()
+    "ジャンプ元へ戻る" -> jumpBackStack.isEmpty()
+    "ジャンプ先へ進む" -> jumpForwardStack.isEmpty()
+    else -> false
+  }

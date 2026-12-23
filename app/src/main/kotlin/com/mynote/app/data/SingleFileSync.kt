@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 
 internal data class VaultStatus(
+  val candidates:List<BranchBook> = emptyList(),
   val storage: StorageUsage? = null, val organizedAt: Long = 0,
   val name: String = "", val automatic: Boolean = true, val wifi: Boolean = false,
   val busy: Boolean = false, val message: String = "端末内のみ", val last: Long = 0,
@@ -682,6 +683,9 @@ internal object SingleFileSync {
   fun organize(context: Context) {
     scope.launch { run(context.applicationContext,manual = true,organize = true) }
   }
+  fun reviewBranches(context:Context,choice:BranchBook?=null) {
+    scope.launch { run(context.applicationContext,manual=true,review=true,choice=choice) }
+  }
   fun now(context: Context, history: Boolean = false, restore: VaultAnchor? = null,only:String?=null) {
     val c = context.applicationContext
     scope.launch {
@@ -808,7 +812,7 @@ internal object SingleFileSync {
   }
 
   suspend fun run(c: Context, manual: Boolean = false, history: Boolean = false, restore: VaultAnchor? = null,
-    organize: Boolean = false,only:String?=null): Boolean =
+    organize: Boolean = false,only:String?=null,review:Boolean=false,choice:BranchBook?=null): Boolean =
     withContext(Dispatchers.IO) {
       mutex.withLock {
         val p = prefs(c)
@@ -840,7 +844,8 @@ internal object SingleFileSync {
         }
         try {
           guard()
-          status.update { it.copy(busy = true,failed = false,diagnosis = "",message = "同期ファイルを確認中…",history = emptyList()) }
+          if(review) vaultCheck(kind=="folder" && !auto,"自動同期をオフにしてから候補を確認してください")
+          status.update { it.copy(busy = true,failed = false,diagnosis = "",message = "同期ファイルを確認中…",history = emptyList(),candidates=emptyList()) }
           val repo = FileNotebookRepository.getInstance(c)
           val anchor = p.getString("anchor",null)?.let { vaultJson.decodeFromString<VaultAnchor>(it) }
           var create = p.getBoolean("create",false)
@@ -898,6 +903,16 @@ internal object SingleFileSync {
               }
               folderListing = null
               val folder = FolderVault(packed,folderArchive(c),writer,::guard)
+              if(review) {
+                val items=folder.review(repo,choice)
+                val message=when {
+                  choice!=null -> "別冊を追加しました。元の同期先に変更はありません"
+                  items.isEmpty() -> "復元できるノートはありません"
+                  else -> "統合前の候補です。必要な版を別冊にしてから同期できます"
+                }
+                status.update {it.copy(message=message,candidates=items)}
+                return@withLock true
+              }
               val exchange = folder.sync(repo,anchor,tag,unchanged = !manual && before == lastEpoch,acknowledge=true)
               // Record a successful transfer even if optional housekeeping cannot finish.
               val stats = try {
