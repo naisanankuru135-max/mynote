@@ -40,9 +40,11 @@ jobs:
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" -p "MyNote-v$VERSION-release.apk" -O app.apk
           sha256sum app.apk
-          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          test -x "$signer" || "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"
           verify_identity() {
-            "$signer" verify --print-certs "$1" > cert.txt
+            "$signer" verify --print-certs "$1" > cert.txt || { cat cert.txt; exit 1; }
+            cat cert.txt
             grep -Fx 'Signer #1 certificate SHA-256 digest: de9a152b3d3935d02518d75f34324e1b33ba838e02391ea8736a882ac02b2335' cert.txt
           }
           verify_identity app.apk
