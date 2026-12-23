@@ -61,7 +61,7 @@ internal class InkTail(private val root: File, private val json: Json,
     val parts = path.split('/')
     if (parts.size != 5 || parts[1] != "pages" || parts[3] != "layers" ||
       !parts[4].endsWith(".json") || parts.any { it.isBlank() || it == ".." || it == "." || '\\' in it }) return null
-    return File(library, path)
+    return runCatching { library.within(*parts.toTypedArray()) }.getOrNull()
   }
 
   private fun copyPrefix(file: File, length: Long, output: OutputStream?): Long {

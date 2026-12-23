@@ -1066,9 +1066,11 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
   }
 
   private fun markContentEdit(id: String) {
-    val clock = File(File(notebooksDir,id),"edit-clock.tmp")
-    if (!clock.exists()) clock.createNewFile()
-    clock.setLastModified(System.currentTimeMillis())
+    // File timestamp precision varies by filesystem. Store the clock as one
+    // fixed-size write, retaining mtime as fallback for older installations.
+    val clock=File(File(notebooksDir,component(id)),"edit-clock.tmp")
+    val now=System.currentTimeMillis()
+    clock.outputStream().use { it.write(java.nio.ByteBuffer.allocate(8).putLong(now).array()) }
   }
 
   override suspend fun saveNotebookDocument(document: NotebookDocument) = saveEditorSnapshot(null,document)
@@ -1091,7 +1093,7 @@ class FileNotebookRepository(private val rootDir: File) : NotebookRepository {
         }
         val next = document.copy(meta = document.meta.copy(pageIds = document.pages.map { it.id }))
         val edited = if (prior != null && prior.editContent() == next.editContent())
-          maxOf(prior.meta.updatedAtMs, File(File(notebooksDir,id),"edit-clock.tmp").lastModified())
+          maxOf(prior.meta.updatedAtMs, File(notebooksDir,id).contentEditTime())
           else System.currentTimeMillis()
         val updatedMeta = next.meta.copy(updatedAtMs = edited)
         val updatedDoc = next.copy(meta = updatedMeta)

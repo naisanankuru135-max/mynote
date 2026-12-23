@@ -114,35 +114,7 @@ jobs:
               echo "build=$version trial=$i $(grep TotalTime start.txt | tr -d '\r') $(grep 'TOTAL PSS:' mem.txt | head -1)"
             done
           }
-          if [[ -f previous.apk ]]; then
-            adb install previous.apk
-            adb shell am start -W -n com.mynote.app/.MainActivity -a android.intent.action.MAIN -c android.intent.category.LAUNCHER || true
-            sleep 12
-            measure "$PREVIOUS"
-            adb shell am force-stop com.mynote.app
-          fi
-          adb install -r app.apk
-          if [[ -f previous.apk ]]; then measure "$VERSION"; fi
-          adb logcat -c
-          for attempt in 1 2; do
-            adb shell am force-stop com.mynote.app
-            adb shell am start -W -n com.mynote.app/.MainActivity -a android.intent.action.MAIN -c android.intent.category.LAUNCHER
-            sleep 12
-            adb logcat -b crash -d
-            adb shell pidof com.mynote.app
-            capture_home
-            if [[ -f previous.apk && "$attempt" == 1 ]] && grep -q "ホームを開く" home.xml; then
-              python3 - <<'PY'
-          import re, subprocess, xml.etree.ElementTree as ET
-          node = next(n for n in ET.parse("home.xml").iter("node") if n.get("text") == "ホームを開く")
-          x, y, r, b = map(int, re.findall(r"\d+", node.get("bounds")))
-          subprocess.run(["adb", "shell", "input", "tap", str((x+r)//2), str((y+b)//2)], check=True)
-          PY
-              sleep 12
-              capture_home
-            fi
-            grep -q 'すぐ書く\|ノートを作成\|作成' home.xml || { head -c 3000 home.xml; exit 1; }
-            if [[ "$attempt" == 2 ]]; then
+          create_grid() {
               pid=$(adb shell pidof com.mynote.app)
               python3 - <<'PY'
           import re, subprocess, xml.etree.ElementTree as ET
@@ -172,6 +144,66 @@ jobs:
               adb pull /sdcard/editor.xml .
               grep -q 'content-desc="戻る"' editor.xml || { head -c 3000 editor.xml; exit 1; }
               test "$pid" = "$(adb shell pidof com.mynote.app)"
+          }
+          if [[ -f previous.apk ]]; then
+            adb install previous.apk
+            adb shell am start -W -n com.mynote.app/.MainActivity -a android.intent.action.MAIN -c android.intent.category.LAUNCHER || true
+            sleep 12
+            measure "$PREVIOUS"
+            if [[ "$PREVIOUS" == 7.5.0 ]]; then
+              capture_home
+              if grep -q "ホームを開く" home.xml; then
+              python3 - <<'PY'
+          import re, subprocess, xml.etree.ElementTree as ET
+          node = next(n for n in ET.parse("home.xml").iter("node") if n.get("text") == "ホームを開く")
+          x, y, r, b = map(int, re.findall(r"\d+", node.get("bounds")))
+          subprocess.run(["adb", "shell", "input", "tap", str((x+r)//2), str((y+b)//2)], check=True)
+          PY
+              sleep 12
+              capture_home
+              fi
+              create_grid
+              python3 - <<'PY'
+          import re, subprocess, xml.etree.ElementTree as ET
+          node = next(n for n in ET.parse("editor.xml").iter("node") if n.get("content-desc") == "戻る")
+          x, y, r, b = map(int, re.findall(r"\d+", node.get("bounds")))
+          subprocess.run(["adb", "shell", "input", "tap", str((x+r)//2), str((y+b)//2)], check=True)
+          PY
+              sleep 6
+              capture_home
+              grep -oE 'メモ [0-9]+/[0-9]+ [0-9]+:[0-9]+' home.xml | head -1 > seed-title.txt
+              test -s seed-title.txt
+              echo "Created a 7.5 notebook before in-place upgrade"
+            fi
+            adb shell am force-stop com.mynote.app
+          fi
+          adb install -r app.apk
+          if [[ -f previous.apk ]]; then measure "$VERSION"; fi
+          adb logcat -c
+          for attempt in 1 2; do
+            adb shell am force-stop com.mynote.app
+            adb shell am start -W -n com.mynote.app/.MainActivity -a android.intent.action.MAIN -c android.intent.category.LAUNCHER
+            sleep 12
+            adb logcat -b crash -d
+            adb shell pidof com.mynote.app
+            capture_home
+            if [[ -f previous.apk && "$attempt" == 1 ]] && grep -q "ホームを開く" home.xml; then
+              python3 - <<'PY'
+          import re, subprocess, xml.etree.ElementTree as ET
+          node = next(n for n in ET.parse("home.xml").iter("node") if n.get("text") == "ホームを開く")
+          x, y, r, b = map(int, re.findall(r"\d+", node.get("bounds")))
+          subprocess.run(["adb", "shell", "input", "tap", str((x+r)//2), str((y+b)//2)], check=True)
+          PY
+              sleep 12
+              capture_home
+            fi
+            grep -q 'すぐ書く\|ノートを作成\|作成' home.xml || { head -c 3000 home.xml; exit 1; }
+            if [[ -s seed-title.txt ]]; then
+              grep -Fq "$(cat seed-title.txt)" home.xml
+              echo "Previous notebook still present after upgrade (launch $attempt)"
+            fi
+            if [[ "$attempt" == 2 ]]; then
+              create_grid
             fi
           done
       - name: Diagnose failed launch on empty emulator

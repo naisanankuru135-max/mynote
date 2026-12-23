@@ -103,6 +103,22 @@ class Safety76Test {
     assertTrue(runCatching { repo.saveNotebookDocument(doc) }.isFailure)
     assertNotNull(repo.salvage(doc.meta.id))
   }
+  @Test fun preserveRootAliasAndRejectEscapingChild() {
+    val root=temp.newFolder()
+    val alias=File(root,".")
+    assertEquals(File(alias,"pages/page"),alias.within("pages","page"))
+    assertTrue(runCatching {alias.within("..","page")}.isFailure)
+  }
+  @Test fun editClockSurvivesRoundedFileTimeAndLegacyFiles() {
+    val root=temp.newFolder()
+    val clock=File(root,"edit-clock.tmp")
+    val now=1700000000123L
+    clock.writeBytes(java.nio.ByteBuffer.allocate(8).putLong(now).array())
+    assertTrue(clock.setLastModified(now-123))
+    assertEquals(now,root.contentEditTime())
+    clock.writeBytes(byteArrayOf())
+    assertEquals(clock.lastModified(),root.contentEditTime())
+  }
   @Test fun absentAndMissingAreDifferent()=runBlocking {
     val repo=old()
     val doc=checkOld(repo)

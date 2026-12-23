@@ -50,7 +50,7 @@ internal suspend fun compareBackupPages(zip:File,repo:NotebookRepository,books:L
   var compared=0
   val buffer=ByteArray(65536)
   suspend fun signatures(root:File):Map<String,Long> {
-    val folder=root.within("pages")
+    val folder=root.within("pages").canonicalFile
     if(!folder.isDirectory) return emptyMap()
     return folder.walkTopDown().onEnter {it.absoluteFile==it.canonicalFile}.filter {
       it.isFile && it.name.endsWith(".json") && it.absoluteFile==it.canonicalFile

@@ -17,7 +17,10 @@ internal fun File.within(vararg names:String):File {
     require(child.canonicalFile==child.absoluteFile) { "保存先を確認できません" }
     base=child
   }
-  return base
+  // Keep the caller's spelling after checking each component. Android can
+  // expose /data/user/0 and /data/data aliases for the same private directory.
+  // InkTail and LayerDelta require the same lexical root for relative keys.
+  return names.fold(this) { parent,name -> File(parent,name) }
 }
 
 internal fun NotebookDocument.checkedDocument(expected:String?=null):NotebookDocument {

@@ -18,6 +18,15 @@ internal data class VaultPlan(
   val removed: Set<String>, val conflicts: Int, val upload: Boolean,
 )
 
+internal fun File.contentEditTime():Long {
+  val clock=File(this,"edit-clock.tmp")
+  if(clock.length()==8L) {
+    val value=runCatching { java.io.DataInputStream(clock.inputStream()).use { it.readLong() } }.getOrNull()
+    if(value!=null && value>0L && kotlin.math.abs(value-clock.lastModified())<60000L) return value
+  }
+  return clock.lastModified()
+}
+
 internal fun NotebookDocument.editContent() = copy(meta = meta.copy(updatedAtMs = 0, driveSyncedAtMs = 0,
   lastViewedPageIndex = 0, lastCenterX = null, lastCenterY = null, lastZoom = null, lastScrollYDp = 0f,
   lastPageLayout = PageLayoutMode.VERTICAL_CONTINUOUS))
@@ -161,7 +170,7 @@ internal class VaultPlanner(
       vaultCheck(name.split('/').all(::safeVaultName) && file.canonicalFile.toPath().startsWith(dir.canonicalFile.toPath()))
       paths[name] = disk(file)
     }
-    val edited = maxOf(meta.updatedAtMs, File(dir,"edit-clock.tmp").lastModified())
+    val edited = maxOf(meta.updatedAtMs, dir.contentEditTime())
     return Book(doc.copy(meta = meta.copy(updatedAtMs = edited)),paths)
   }
 
